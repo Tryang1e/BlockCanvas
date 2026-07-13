@@ -76,6 +76,55 @@ export async function getAdminUserProfile(ref: { id?: string | null; name?: stri
   }
 }
 
+// 카테고리 사용량(각 카테고리를 참조하는 게시물 수) + 미분류(orphan) 집계. (#31)
+export async function getCategoryUsage() {
+  try {
+    await requireSuperAdmin()
+    const [cats, grouped, totalProjects] = await Promise.all([
+      prisma.category.findMany({ orderBy: { created_at: 'asc' } }),
+      prisma.project.groupBy({ by: ['category_id'], _count: { _all: true } }),
+      prisma.project.count(),
+    ])
+    const countByKey = new Map<string, number>()
+    for (const g of grouped) if (g.category_id) countByKey.set(g.category_id, g._count._all)
+    const knownKeys = new Set<string>()
+    const usage = cats.map((c) => {
+      // category_id 는 Category.id 또는 (레거시) slug 로 저장돼 있을 수 있어 둘 다 합산.
+      const byId = countByKey.get(c.id) ?? 0
+      const bySlug = countByKey.get(c.slug) ?? 0
+      knownKeys.add(c.id); knownKeys.add(c.slug)
+      return { id: c.id, name: c.name, slug: c.slug, count: byId + bySlug }
+    })
+    // 어떤 카테고리에도 매칭 안 되는 category_id(고아).
+    let orphan = 0
+    for (const g of grouped) if (g.category_id && !knownKeys.has(g.category_id)) orphan += g._count._all
+    return { success: true as const, usage, orphan, totalProjects }
+  } catch (e: unknown) {
+    return { success: false as const, error: e instanceof Error ? e.message : String(e), usage: [], orphan: 0, totalProjects: 0 }
+  }
+}
+
+/** 카테고리 병합 — from 의 게시물을 to 로 재배정(category_id) 후 from 삭제. (#31) */
+export async function mergeCategoryAction(fromId: string, toId: string) {
+  try {
+    const admin = await requireSuperAdmin()
+    if (fromId === toId) return { error: '같은 카테고리로는 병합할 수 없습니다.' }
+    const [from, to] = await Promise.all([
+      prisma.category.findUnique({ where: { id: fromId } }),
+      prisma.category.findUnique({ where: { id: toId } }),
+    ])
+    if (!from || !to) return { error: '카테고리를 찾을 수 없습니다.' }
+    // from 을 id 또는 slug 로 참조하던 게시물을 모두 to.id 로 재배정.
+    const moved = await prisma.project.updateMany({ where: { category_id: { in: [from.id, from.slug] } }, data: { category_id: to.id } })
+    await prisma.category.delete({ where: { id: fromId } })
+    await prisma.auditLog.create({ data: { admin_name: admin, action: 'CATEGORY_MERGE', target_id: fromId, details: `'${from.name}' → '${to.name}' (게시물 ${moved.count}개 재배정)` } }).catch(() => {})
+    revalidatePath('/adminpage/categories')
+    return { success: true, message: `'${from.name}' 을(를) '${to.name}' 로 병합했습니다. (게시물 ${moved.count}개 이동)` }
+  } catch (e: unknown) {
+    return { error: e instanceof Error ? e.message : '병합 실패' }
+  }
+}
+
 export async function deleteUserAction(id: string) {
   try {
     const admin = await requireSuperAdmin()

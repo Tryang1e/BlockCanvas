@@ -7,6 +7,8 @@ import {
   Gift,
   ReceiptText,
   Globe2,
+  Gavel,
+  Gauge,
   FileText,
   Tags,
   Blocks,
@@ -57,6 +59,8 @@ export const ADMIN_NAV: AdminNavGroup[] = [
       { href: '/adminpage/grants', label: '지급 · 선물', icon: Gift, super: true },
       { href: '/adminpage/settlements', label: '결제 정산', icon: ReceiptText, super: true },
       { href: '/adminpage/worlds', label: '월드 콘솔', icon: Globe2 },
+      { href: '/adminpage/plots', label: '플롯 경매 감독', icon: Gavel },
+      { href: '/adminpage/transfers', label: '전송 스로틀 모니터', icon: Gauge, super: true },
     ],
   },
   {

@@ -137,7 +137,37 @@ class FairThrottle {
       return;
     }
   }
+
+  // 읽기 전용 스냅샷(모니터링용) — 상태를 바꾸지 않는다(핫패스 무영향).
+  snapshot(): ThrottleSnapshot {
+    this.refill();
+    const users = new Map<string, { sessions: number; weight: number }>();
+    let anon = 0;
+    for (const s of this.sessions) {
+      if (typeof s.user === "symbol") { anon++; continue; }
+      const cur = users.get(s.user) ?? { sessions: 0, weight: s.weight };
+      cur.sessions++;
+      users.set(s.user, cur);
+    }
+    return {
+      rateBps: this.bytesPerSec,
+      capacity: this.capacity,
+      tokens: Math.round(this.tokens),
+      activeSessions: this.sessions.size,
+      anonSessions: anon,
+      users: [...users.entries()].map(([user, v]) => ({ user, sessions: v.sessions, weight: v.weight })),
+    };
+  }
 }
+
+export type ThrottleSnapshot = {
+  rateBps: number;
+  capacity: number;
+  tokens: number;
+  activeSessions: number;
+  anonSessions: number;
+  users: { user: string; sessions: number; weight: number }[];
+};
 
 // 프로세스 전역 스케줄러(방향별 하나씩) — 동시 전송 N개의 **합계**가 env 값으로 제한되고, 그 안에서
 // 세션 가중치 비율로 공평 배분된다. env 는 최초 사용 시 한 번 읽는다(변경=재시작 반영).
@@ -169,6 +199,20 @@ export function openDownloadSession(weight = 1, userKey?: string): ThrottleSessi
     logGate("다운로드 송신", bps);
   }
   return downloadScheduler ? downloadScheduler.open(weight, userKey) : null;
+}
+
+// 전송 스로틀 현황(모니터링용) — 설정 상한 + 활성 스케줄러 스냅샷(있으면). 단일 프로세스 인메모리 관점.
+export function getThrottleStats() {
+  return {
+    upload: {
+      configuredBps: uploadThrottleBytesPerSec(),
+      active: uploadScheduler ? uploadScheduler.snapshot() : null,
+    },
+    download: {
+      configuredBps: downloadThrottleBytesPerSec(),
+      active: downloadScheduler ? downloadScheduler.snapshot() : null,
+    },
+  };
 }
 
 // 다운로드 응답 Readable 을 세션 속도로 페이싱한다 — 각 청크를 내보내기 전 토큰을 소비(응답 생산을 늦춤)해

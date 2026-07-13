@@ -12,6 +12,7 @@ import { isSuperAdmin } from '@/lib/roles'
 import UserManageClient from './UserManageClient'
 import UserEconomyControls from './UserEconomyControls'
 import UserSecurityPanels from './UserSecurityPanels'
+import UserSchematics from './UserSchematics'
 
 export const dynamic = 'force-dynamic'
 
@@ -175,6 +176,8 @@ export default async function AdminUserDetailPage({ params }: { params: Promise<
         notifications={notifications.map((n) => ({ id: n.id, category: n.category, title: n.title, sender: n.sender_name, isRead: n.is_read, createdAt: n.created_at.toISOString() }))}
         inquiries={sentInquiries.map((m) => ({ id: m.id, toCreator: m.creator.creator_name, message: m.message, replied: !!m.reply, createdAt: m.created_at.toISOString() }))}
       />
+
+      <UserSchematics userId={data.id} mcLinked={!!profile.minecraft_uuid} />
     </div>
   )
 }

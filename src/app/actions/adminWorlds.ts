@@ -6,8 +6,11 @@ import { revalidatePath } from "next/cache";
 import { requireStaff, requireSuperAdmin } from "@/lib/admin-auth";
 import { backupCore, type WorldActor } from "@/lib/worldManage";
 import { archiveWorld, unlinkAllBackups } from "@/lib/worldLifecycle";
-import { importMinecraftWorld, deleteMinecraftWorld } from "@/lib/minecraft";
+import { importMinecraftWorld, deleteMinecraftWorld, cancelAuction } from "@/lib/minecraft";
 import { evaluateQuota } from "@/lib/worldQuotaEnforcement";
+import { walkSchematics, deletePlayerSchematic } from "@/lib/schematics";
+import { formatBytes } from "@/lib/worldQuota";
+import { getThrottleStats } from "@/lib/uploadThrottle";
 
 // 전역 월드 관리 콘솔 액션 — 소유자 게이트를 우회하는 관리자 대행(강제 백업/아카이브/복구/삭제 + 쿼터 재평가).
 // 열람·백업·아카이브·복구·재평가 = staff. 영구 삭제 = super 전용(파괴적).
@@ -143,6 +146,132 @@ export async function adminSetExploreSuspended(worldId: string, suspended: boole
     return { success: true, message: suspended ? "탐방 공유를 정지했습니다." : "탐방 공유 정지를 해제했습니다." };
   } catch (e: unknown) {
     return { error: e instanceof Error ? e.message : "처리 실패" };
+  }
+}
+
+// ── 플롯 경매·양도 감독(#33) — 진행 중 경매 일람 + 강제 취소 + 양도 대기 감사 ──
+export async function adminListPlotSupervision() {
+  try {
+    await requireStaff();
+    const [auctions, transfers] = await Promise.all([
+      prisma.minecraftPlot.findMany({
+        where: { auction_price: { not: null } },
+        orderBy: { updated_at: "desc" },
+        take: 200,
+        select: { id: true, plot_id: true, world: true, alias: true, auction_price: true, owner: { select: { id: true, creator_name: true } } },
+      }),
+      prisma.pendingTransfer.findMany({
+        where: { status: "pending" },
+        orderBy: { created_at: "desc" },
+        take: 200,
+        select: { id: true, plot_id: true, world: true, target_name: true, created_at: true, from: { select: { id: true, creator_name: true } } },
+      }),
+    ]);
+    return {
+      success: true as const,
+      auctions: auctions.map((a) => ({ cacheId: a.id, plotId: a.plot_id, world: a.world, alias: a.alias, price: a.auction_price ?? 0, ownerId: a.owner.id, ownerName: a.owner.creator_name })),
+      transfers: transfers.map((t) => ({ id: t.id, plotId: t.plot_id, world: t.world, target: t.target_name, fromId: t.from.id, fromName: t.from.creator_name, at: t.created_at.getTime() })),
+    };
+  } catch (e: unknown) {
+    return { success: false as const, error: e instanceof Error ? e.message : String(e), auctions: [], transfers: [] };
+  }
+}
+
+/** 경매 강제 취소 — 판매자 uuid 로 대행 취소(플러그인 /api/plot/auction/cancel) 후 웹 캐시 정리. */
+export async function adminCancelPlotAuction(cacheId: string, reason?: string) {
+  try {
+    const admin = await requireStaff();
+    const plot = await prisma.minecraftPlot.findUnique({
+      where: { id: cacheId },
+      select: { plot_id: true, world: true, auction_price: true, owner: { select: { id: true, creator_name: true, minecraft_uuid: true } } },
+    });
+    if (!plot) return { error: "플롯을 찾을 수 없습니다." };
+    if (plot.auction_price == null) return { error: "경매 중이 아닌 플롯입니다." };
+    if (!plot.owner.minecraft_uuid) return { error: "소유자 마크 미연동 — 인게임 취소 불가." };
+
+    const res = await cancelAuction(plot.plot_id, plot.owner.minecraft_uuid, plot.world);
+    if (!res.success) return { error: `인게임 경매 취소 실패(서버 오프라인/권한). status=${res.status}` };
+    // 웹 캐시 정리(플러그인이 역동기화하지만 즉시 반영).
+    await prisma.minecraftPlot.update({ where: { id: cacheId }, data: { auction_price: null } }).catch(() => {});
+    await prisma.notification
+      .create({ data: { recipient_id: plot.owner.id, sender_name: admin, category: "moderation", title: "플롯 경매 취소", body: `플롯 ${plot.plot_id} 경매가 관리자에 의해 취소되었습니다.${reason ? `\n사유: ${reason}` : ""}` } })
+      .catch(() => {});
+    await audit(admin, "PLOT_AUCTION_CANCEL", cacheId, `${plot.owner.creator_name}/${plot.plot_id} · ${reason || "관리자 취소"}`);
+    revalidatePath("/adminpage/plots");
+    return { success: true, message: "경매를 강제 취소했습니다." };
+  } catch (e: unknown) {
+    return { error: e instanceof Error ? e.message : "취소 실패" };
+  }
+}
+
+// ── 스키매틱 클라우드 파일 감사(#37) — 저작권 위반 파일 테이크다운·용량 조사 ──
+export async function adminListUserSchematics(userId: string) {
+  try {
+    await requireStaff();
+    const p = await prisma.profile.findUnique({ where: { id: userId }, select: { minecraft_uuid: true } });
+    if (!p) return { success: false as const, error: "회원을 찾을 수 없습니다.", files: [] };
+    if (!p.minecraft_uuid) return { success: false as const, error: "마크 미연동 회원입니다.", files: [] };
+    const files = await walkSchematics(p.minecraft_uuid);
+    return {
+      success: true as const,
+      files: files.slice(0, 500).map((f) => ({ name: f.name, path: f.path, sizeLabel: formatBytes(f.bytes), bytes: f.bytes, mtime: f.mtime })),
+      total: files.length,
+    };
+  } catch (e: unknown) {
+    return { success: false as const, error: e instanceof Error ? e.message : String(e), files: [] };
+  }
+}
+
+/** 스키매틱 파일 삭제(관리자 테이크다운) — 사유 필수(소유자 통지). 삭제 후 쿼터 재평가. */
+export async function adminDeleteUserSchematic(userId: string, relPath: string, reason: string) {
+  try {
+    const admin = await requireStaff();
+    if (!reason || !reason.trim()) return { error: "삭제 사유를 입력해주세요(소유자 안내)." };
+    const p = await prisma.profile.findUnique({ where: { id: userId }, select: { minecraft_uuid: true, creator_name: true } });
+    if (!p) return { error: "회원을 찾을 수 없습니다." };
+    if (!p.minecraft_uuid) return { error: "마크 미연동 회원입니다." };
+    const ok = await deletePlayerSchematic(p.minecraft_uuid, relPath);
+    if (!ok) return { error: "파일을 찾을 수 없거나 삭제에 실패했습니다." };
+    try { await evaluateQuota(userId); } catch { /* 평가 실패 무시 */ }
+    await prisma.notification
+      .create({ data: { recipient_id: userId, sender_name: admin, category: "moderation", title: "스키매틱 파일 삭제", body: `클라우드 스키매틱 '${relPath}' 이(가) 관리자에 의해 삭제되었습니다.\n사유: ${reason.trim()}` } })
+      .catch(() => {});
+    await audit(admin, "SCHEMATIC_DELETE", userId, `${p.creator_name}/${relPath} · ${reason.trim()}`);
+    revalidatePath(`/adminpage/users/${userId}`);
+    return { success: true, message: "스키매틱 파일을 삭제했습니다." };
+  } catch (e: unknown) {
+    return { error: e instanceof Error ? e.message : "삭제 실패" };
+  }
+}
+
+// ── 전송 스로틀 모니터(#40) — 활성 업로드/다운로드 세션·대역 현황(단일 프로세스 인메모리) ──
+export async function adminGetTransferStats() {
+  try {
+    await requireSuperAdmin();
+    const stats = getThrottleStats();
+    // 활성 세션의 userKey(프로필 id)를 이름으로 해석.
+    const ids = [
+      ...(stats.upload.active?.users.map((u) => u.user) ?? []),
+      ...(stats.download.active?.users.map((u) => u.user) ?? []),
+    ];
+    const profiles = ids.length
+      ? await prisma.profile.findMany({ where: { id: { in: [...new Set(ids)] } }, select: { id: true, creator_name: true } })
+      : [];
+    const nameById = new Map(profiles.map((p) => [p.id, p.creator_name]));
+    const mapDir = (d: { configuredBps: number; active: { rateBps: number; tokens: number; activeSessions: number; anonSessions: number; users: { user: string; sessions: number; weight: number }[] } | null }) => ({
+      configuredMbps: d.configuredBps > 0 ? +(d.configuredBps / 1048576).toFixed(1) : 0,
+      active: d.active
+        ? {
+            rateMbps: +(d.active.rateBps / 1048576).toFixed(1),
+            activeSessions: d.active.activeSessions,
+            anonSessions: d.active.anonSessions,
+            users: d.active.users.map((u) => ({ name: nameById.get(u.user) || u.user.slice(0, 8), sessions: u.sessions, weight: u.weight })).sort((a, b) => b.sessions - a.sessions),
+          }
+        : null,
+    });
+    return { success: true as const, upload: mapDir(stats.upload), download: mapDir(stats.download) };
+  } catch (e: unknown) {
+    return { success: false as const, error: e instanceof Error ? e.message : String(e), upload: null, download: null };
   }
 }
 
