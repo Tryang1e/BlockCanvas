@@ -140,10 +140,11 @@ export async function listGalleryPosts(opts?: ListGalleryOpts) {
       ...(q ? { OR: [{ title: { contains: q } }, { description: { contains: q } }] } : {}),
       ...(tag ? { tags: { contains: `"${tag}"` } } : {}),
     };
+    // 편집자 큐레이션: 추천(featured) 게시물을 항상 최상단에 고정한 뒤 선택 정렬 적용.
     const orderBy =
       opts?.sort === "popular"
-        ? [{ download_count: "desc" as const }, { created_at: "desc" as const }]
-        : [{ created_at: "desc" as const }];
+        ? [{ featured: "desc" as const }, { featured_at: "desc" as const }, { download_count: "desc" as const }, { created_at: "desc" as const }]
+        : [{ featured: "desc" as const }, { featured_at: "desc" as const }, { created_at: "desc" as const }];
     const me = await sessionProfile(); // 게스트면 null — 둘러보기는 공개
     const [rows, total] = await Promise.all([
       prisma.blueprintPost.findMany({ where, orderBy, take, skip, select: cardSelect }),
@@ -618,6 +619,117 @@ export async function resolveBlueprintReportAction(reportId: string, action: "re
       .create({ data: { admin_name: staff, action: "BLUEPRINT_REPORT_DISMISS", target_id: post.id, details: reason || "" } })
       .catch(() => {});
     return { success: true as const, message: restore ? "신고를 기각하고 게시물을 다시 공개했습니다." : "신고를 기각했습니다." };
+  } catch (e: unknown) {
+    return { success: false as const, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+// ── 전체 카탈로그 모더레이션(신고 무관) — 모든 갤러리 게시물 목록/검색/필터 + 선제 숨김/제거 ──
+export async function adminListBlueprints(opts?: { q?: string; status?: string; paid?: string; page?: number }) {
+  try {
+    await requireStaff();
+    const take = 30;
+    const page = Math.max(1, Number(opts?.page) || 1);
+    const where: Record<string, unknown> = {};
+    if (opts?.status && ["published", "hidden", "removed"].includes(opts.status)) where.status = opts.status;
+    if (opts?.paid === "paid") where.price = { gt: 0 };
+    else if (opts?.paid === "free") where.price = 0;
+    const q = (opts?.q || "").trim();
+    if (q) where.OR = [{ title: { contains: q } }, { author: { creator_name: { contains: q } } }];
+
+    const [total, rows] = await Promise.all([
+      prisma.blueprintPost.count({ where }),
+      prisma.blueprintPost.findMany({
+        where,
+        orderBy: { created_at: "desc" },
+        take,
+        skip: (page - 1) * take,
+        select: {
+          id: true, title: true, ext: true, cover_path: true, status: true, price: true, featured: true,
+          download_count: true, reaction_count: true, report_count: true, created_at: true, removal_reason: true,
+          author: { select: { creator_name: true, display_name: true, minecraft_username: true } },
+          _count: { select: { purchases: true } },
+        },
+      }),
+    ]);
+    return {
+      success: true as const,
+      total,
+      page,
+      pageCount: Math.max(1, Math.ceil(total / take)),
+      posts: rows.map((p) => ({
+        id: p.id,
+        title: p.title,
+        ext: p.ext,
+        coverUrl: p.cover_path,
+        status: p.status,
+        price: p.price,
+        featured: p.featured,
+        downloads: p.download_count,
+        reactions: p.reaction_count,
+        reportCount: p.report_count,
+        sales: p._count.purchases,
+        removalReason: p.removal_reason,
+        createdAt: p.created_at.getTime(),
+        authorName: p.author.minecraft_username || p.author.display_name || p.author.creator_name,
+        authorHandle: p.author.creator_name,
+      })),
+    };
+  } catch (e: unknown) {
+    return { success: false as const, error: e instanceof Error ? e.message : String(e), posts: [], total: 0, page: 1, pageCount: 1 };
+  }
+}
+
+/** 추천(featured) 토글 — 갤러리 상단 고정(편집자 큐레이션). */
+export async function adminSetBlueprintFeatured(postId: string, featured: boolean) {
+  try {
+    const staff = await requireStaff();
+    const post = await prisma.blueprintPost.findUnique({ where: { id: postId }, select: { id: true, title: true, status: true } });
+    if (!post) return { success: false as const, error: "게시물을 찾을 수 없습니다." };
+    if (featured && post.status !== "published") return { success: false as const, error: "공개 상태의 게시물만 추천할 수 있습니다." };
+    await prisma.blueprintPost.update({ where: { id: postId }, data: { featured, featured_at: featured ? new Date() : null } });
+    await prisma.auditLog.create({ data: { admin_name: staff, action: featured ? "BLUEPRINT_FEATURE" : "BLUEPRINT_UNFEATURE", target_id: postId, details: post.title } }).catch(() => {});
+    return { success: true as const, message: featured ? "갤러리 상단에 추천 고정했습니다." : "추천을 해제했습니다." };
+  } catch (e: unknown) {
+    return { success: false as const, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/** 카탈로그 모더레이션 — hide(숨김·복구가능) / unhide(공개) / remove(하드 제거·파일+Discord 삭제). */
+export async function adminModerateBlueprintAction(postId: string, action: "hide" | "unhide" | "remove", reason?: string) {
+  try {
+    const staff = await requireStaff();
+    const post = await prisma.blueprintPost.findUnique({
+      where: { id: postId },
+      select: { id: true, title: true, status: true, author_id: true, discord_message_id: true },
+    });
+    if (!post) return { success: false as const, error: "게시물을 찾을 수 없습니다." };
+    const r = (reason || "").trim().slice(0, 500) || null;
+
+    if (action === "remove") {
+      await prisma.blueprintPost.delete({ where: { id: post.id } });
+      await deleteGalleryFiles(post.id);
+      await deleteBlueprintDiscordMessage(post.discord_message_id).catch(() => {});
+      await prisma.notification
+        .create({ data: { recipient_id: post.author_id, sender_name: staff, category: "moderation", title: "블루프린트 게시물 제거", body: `공유한 블루프린트 '${post.title}' 이(가) 제거되었습니다. 사유: ${r || "관리자 문의"}` } })
+        .catch(() => {});
+      await prisma.auditLog.create({ data: { admin_name: staff, action: "BLUEPRINT_REMOVE", target_id: post.id, details: r || "카탈로그 제거" } }).catch(() => {});
+      return { success: true as const, message: "게시물을 제거했습니다." };
+    }
+
+    if (action === "hide") {
+      await prisma.blueprintPost.update({ where: { id: post.id }, data: { status: "hidden", removal_reason: r } });
+      await prisma.notification
+        .create({ data: { recipient_id: post.author_id, sender_name: staff, category: "moderation", title: "블루프린트 게시물 숨김", body: `공유한 블루프린트 '${post.title}' 이(가) 숨김 처리되었습니다.${r ? ` 사유: ${r}` : ""}` } })
+        .catch(() => {});
+      await prisma.auditLog.create({ data: { admin_name: staff, action: "BLUEPRINT_HIDE", target_id: post.id, details: r || "" } }).catch(() => {});
+      return { success: true as const, message: "게시물을 숨겼습니다." };
+    }
+
+    // unhide
+    await prisma.blueprintPost.update({ where: { id: post.id }, data: { status: "published", removal_reason: null } });
+    await prisma.auditLog.create({ data: { admin_name: staff, action: "BLUEPRINT_UNHIDE", target_id: post.id, details: "" } }).catch(() => {});
+    return { success: true as const, message: "게시물을 다시 공개했습니다." };
   } catch (e: unknown) {
     return { success: false as const, error: e instanceof Error ? e.message : String(e) };
   }

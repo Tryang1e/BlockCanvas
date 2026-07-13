@@ -1,6 +1,8 @@
 // Discord 웹훅 게시 유틸 — 갤러리 공유 등 자동 알림. 봇/discord.js 의존 없이 raw fetch + 임베드 JSON.
 // best-effort: 실패해도 호출측 본동작(게시 등)을 막지 않는다. (worldQuotaEnforcement.postDiscord 패턴 일반화)
 
+import { resolveWebhookUrl } from "@/lib/webhookConfig";
+
 /** 임베드 페이로드를 웹훅으로 전송. ?wait=true 로 게시 메시지 id 를 회수(저장용). 실패 시 ok:false. */
 export async function postToDiscordWebhook(
   url: string,
@@ -53,7 +55,7 @@ export async function deleteBlueprintDiscordMessage(messageId: string | null | u
   }
 
   // 2) 웹훅 메시지 삭제(일반 채널 / 봇 토큰 미설정). 포럼이면 메시지만 지워지고 빈 스레드가 남을 수 있음.
-  const url = process.env.DISCORD_GALLERY_WEBHOOK_URL || process.env.DISCORD_WEBHOOK_URL;
+  const url = await resolveWebhookUrl("gallery");
   if (!url) return false;
   const base = url.split("?")[0];
   try {
@@ -99,7 +101,7 @@ export interface BlueprintShareEmbedInput {
 export async function postBlueprintShare(
   input: BlueprintShareEmbedInput
 ): Promise<{ ok: boolean; messageId?: string }> {
-  const url = process.env.DISCORD_GALLERY_WEBHOOK_URL || process.env.DISCORD_WEBHOOK_URL;
+  const url = await resolveWebhookUrl("gallery");
   if (!url) return { ok: false };
 
   const link = `${input.origin}/gallery/${input.postId}`;

@@ -10,6 +10,8 @@ import { getModerationState } from '@/lib/moderation'
 import { currentAdminRole } from '@/lib/admin-auth'
 import { isSuperAdmin } from '@/lib/roles'
 import UserManageClient from './UserManageClient'
+import UserEconomyControls from './UserEconomyControls'
+import UserSecurityPanels from './UserSecurityPanels'
 
 export const dynamic = 'force-dynamic'
 
@@ -26,11 +28,22 @@ export default async function AdminUserDetailPage({ params }: { params: Promise<
   const viewerRole = await currentAdminRole()
   const canSuper = isSuperAdmin(viewerRole)
 
-  const [projectCount, plots, worlds, modLogs] = await Promise.all([
+  const [projectCount, plots, worlds, modLogs, coinLedger, purchases, notifications, sentInquiries] = await Promise.all([
     prisma.project.count({ where: { creator_id: id } }),
     prisma.minecraftPlot.findMany({ where: { owner_id: id }, orderBy: { updated_at: 'desc' } }),
     prisma.minecraftWorld.findMany({ where: { owner_id: id }, orderBy: { created_at: 'desc' } }),
     prisma.moderationAction.findMany({ where: { target_id: id }, orderBy: { created_at: 'desc' }, take: 30 }),
+    prisma.coinAward.findMany({ where: { profile_id: id }, orderBy: { created_at: 'desc' }, take: 40 }),
+    prisma.purchase.findMany({ where: { profile_id: id }, orderBy: { created_at: 'desc' } }),
+    prisma.notification.findMany({ where: { recipient_id: id }, orderBy: { created_at: 'desc' }, take: 20 }),
+    profile.email
+      ? prisma.contactMessage.findMany({
+          where: { email: profile.email },
+          orderBy: { created_at: 'desc' },
+          take: 10,
+          include: { creator: { select: { creator_name: true } } },
+        })
+      : Promise.resolve([]),
   ])
 
   // 마크 연동 시 인게임 데이터(코인·스키매틱)는 best-effort — 서버 오프라인이어도 페이지는 렌더.
@@ -109,6 +122,16 @@ export default async function AdminUserDetailPage({ params }: { params: Promise<
     worldQuotaState: profile.world_quota_state,
   }
 
+  const ledger = coinLedger.map((c) => ({
+    id: c.id,
+    amount: c.amount,
+    source: c.source,
+    direction: c.direction,
+    reason: c.reason,
+    delivered: c.delivered,
+    created_at: c.created_at.toISOString(),
+  }))
+
   const history = modLogs.map((m) => ({
     id: m.id,
     type: m.type,
@@ -132,6 +155,25 @@ export default async function AdminUserDetailPage({ params }: { params: Promise<
         history={history}
         projectCount={projectCount}
         canSuper={canSuper}
+      />
+
+      <UserEconomyControls
+        userId={data.id}
+        canSuper={canSuper}
+        mcLinked={!!profile.minecraft_uuid}
+        subscriptionUntil={data.subscription_until}
+        roleGrantedBySub={profile.role_granted_by_sub}
+        ledger={ledger}
+      />
+
+      <UserSecurityPanels
+        userId={data.id}
+        userName={data.creator_name}
+        canSuper={canSuper}
+        activeTitle={profile.active_title}
+        purchases={purchases.map((p) => ({ itemKey: p.item_key, kind: p.kind, price: p.price, createdAt: p.created_at.toISOString() }))}
+        notifications={notifications.map((n) => ({ id: n.id, category: n.category, title: n.title, sender: n.sender_name, isRead: n.is_read, createdAt: n.created_at.toISOString() }))}
+        inquiries={sentInquiries.map((m) => ({ id: m.id, toCreator: m.creator.creator_name, message: m.message, replied: !!m.reply, createdAt: m.created_at.toISOString() }))}
       />
     </div>
   )

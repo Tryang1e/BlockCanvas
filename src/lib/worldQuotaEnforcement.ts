@@ -4,6 +4,7 @@ import { subscriptionQuotaBonus } from "@/lib/subscription";
 import { archiveWorld } from "@/lib/worldLifecycle";
 import { getMinecraftWorldInfo, notifyMinecraftPlayer } from "@/lib/minecraft";
 import { playerSchematicsBytes } from "@/lib/schematics";
+import { resolveWebhookUrl } from "@/lib/webhookConfig";
 
 // 월드 클라우드 쿼터 enforcement.
 //   사용량 = 그 유저의 모든 월드(활성+비활성) size_bytes 합 + 스키매틱 폴더 용량(공동 풀) → 비활성화로는 안 줄고, 삭제해야 줄어든다.
@@ -48,7 +49,7 @@ export async function getQuotaUsage(ownerId: string): Promise<{ usedBytes: numbe
 }
 
 async function postDiscord(profile: OwnerProfile, kind: QuotaKind, used: number, total: number) {
-  const url = process.env.DISCORD_WEBHOOK_URL;
+  const url = await resolveWebhookUrl("general");
   if (!url) return;
   const titles: Record<QuotaKind, string> = {
     warned: "⚠️ 클라우드 용량 경고 (90%)",

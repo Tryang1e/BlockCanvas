@@ -11,11 +11,23 @@ function fromAddress(): string {
   return process.env.EMAIL_FROM || 'craftopia <noreply@craftopia.work>'
 }
 
-/** 단일 메일 발송. 성공 시 { ok:true }, 실패 시 { ok:false, error }. */
+// 발송 결과를 EmailLog 에 남긴다(어드민 발송 가시성·재발송 근거). 로깅 실패는 발송 결과에 영향 없음(best-effort).
+// prisma 를 지연 import — 이 모듈을 쓰는 어떤 경로에서도 클라이언트 번들에 prisma 가 끌려가지 않게 한다.
+async function logEmail(to: string, subject: string, kind: string, ok: boolean, error?: string): Promise<void> {
+  try {
+    const { prisma } = await import('@/lib/prisma')
+    await prisma.emailLog.create({
+      data: { to_email: to, subject: subject.slice(0, 200), kind, status: ok ? 'sent' : 'failed', error: error ? error.slice(0, 300) : null },
+    })
+  } catch { /* 로깅 실패 무시 */ }
+}
+
+/** 단일 메일 발송. 성공 시 { ok:true }, 실패 시 { ok:false, error }. kind 는 EmailLog 분류용. */
 export async function sendEmail(
   to: string,
   subject: string,
-  html: string
+  html: string,
+  kind: string = 'other'
 ): Promise<{ ok: boolean; error?: string }> {
   const key = process.env.RESEND_API_KEY
   if (!key) return { ok: false, error: 'not_configured' }
@@ -29,11 +41,16 @@ export async function sendEmail(
     })
     if (!res.ok) {
       const t = await res.text().catch(() => '')
-      return { ok: false, error: `resend_${res.status}: ${t.slice(0, 200)}` }
+      const err = `resend_${res.status}: ${t.slice(0, 200)}`
+      await logEmail(to, subject, kind, false, err)
+      return { ok: false, error: err }
     }
+    await logEmail(to, subject, kind, true)
     return { ok: true }
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : String(e) }
+    const err = e instanceof Error ? e.message : String(e)
+    await logEmail(to, subject, kind, false, err)
+    return { ok: false, error: err }
   }
 }
 

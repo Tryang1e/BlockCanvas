@@ -1,8 +1,11 @@
 'use client'
 
 import React, { useState } from 'react'
-import { markMessageAsRead, deleteContactMessage, replyToContactMessage, deleteContactMessageReply } from '@/app/actions/contact'
-import { Check, Trash2, Search, Eye, Loader2 } from 'lucide-react'
+import { markMessageAsRead, deleteContactMessage, deleteContactMessageReply } from '@/app/actions/contact'
+import { adminReplyToInquiry, adminUpdateTicket, type TicketStatus } from '@/app/actions/adminSupport'
+import { Check, Trash2, Search, Eye, Loader2, Inbox, Bell, MessageSquare, Lightbulb, UserRound } from 'lucide-react'
+import { StatCard, StatGrid, Badge } from '@/components/admin/ui'
+import { useAdminUserModal } from '@/components/admin/AdminUserModal'
 
 interface Inquiry {
   id: string
@@ -15,9 +18,19 @@ interface Inquiry {
   created_at: string
   typeLabel: string
   typeCode: 'support' | 'feedback'
+  adminStatus: string
+  assignedTo: string | null
+}
+
+const TICKET_META: Record<string, { label: string; tone: 'neutral' | 'primary' | 'warning' | 'success' }> = {
+  open: { label: '접수', tone: 'primary' },
+  pending: { label: '보류', tone: 'warning' },
+  resolved: { label: '해결', tone: 'success' },
+  closed: { label: '종결', tone: 'neutral' },
 }
 
 export default function AdminInquiriesClient({ initialInquiries }: { initialInquiries: Inquiry[] }) {
+  const { open: openUser } = useAdminUserModal()
   const [inquiries, setInquiries] = useState<Inquiry[]>(initialInquiries)
   const [selectedTypeFilter, setSelectedTypeFilter] = useState<'all' | 'support' | 'feedback'>('all')
   const [selectedReadFilter, setSelectedReadFilter] = useState<'all' | 'unread' | 'read'>('all')
@@ -77,34 +90,20 @@ export default function AdminInquiriesClient({ initialInquiries }: { initialInqu
     if (!selectedInquiry || !replyText.trim()) return
     setSubmittingReply(true)
     try {
-      const res = await replyToContactMessage(selectedInquiry.id, replyText)
+      // 서버측 발송(Resend 메일 + 회원이면 인앱 알림). mailto(관리자 로컬 메일앱) 의존 제거.
+      const res = await adminReplyToInquiry(selectedInquiry.id, replyText)
       if (res.success) {
         const nowIso = new Date().toISOString()
-        setInquiries(prev => 
-          prev.map(item => item.id === selectedInquiry.id 
-            ? { ...item, reply: replyText, replied_at: nowIso, is_read: true } 
+        setInquiries(prev =>
+          prev.map(item => item.id === selectedInquiry.id
+            ? { ...item, reply: replyText, replied_at: nowIso, is_read: true, adminStatus: 'resolved' }
             : item
           )
         )
-        setSelectedInquiry(prev => prev ? { ...prev, reply: replyText, replied_at: nowIso, is_read: true } : null)
-
-        // Open mailto link pre-populated
-        const subject = encodeURIComponent(`[BlockCanvas 고객지원] 문의주신 내용에 대한 답변입니다.`)
-        const body = encodeURIComponent(
-          `안녕하세요, ${selectedInquiry.name}님.\n` +
-          `BlockCanvas 고객지원 센터입니다.\n\n` +
-          `문의하신 내용:\n` +
-          `"${selectedInquiry.message}"\n\n` +
-          `----------------------------------------\n\n` +
-          `답변 내용:\n` +
-          `${replyText}\n\n` +
-          `감사합니다.\n` +
-          `BlockCanvas 운영팀 드림`
-        )
-        window.open(`mailto:${selectedInquiry.email}?subject=${subject}&body=${body}`, '_blank')
-
+        setSelectedInquiry(prev => prev ? { ...prev, reply: replyText, replied_at: nowIso, is_read: true, adminStatus: 'resolved' } : null)
         setReplyText('')
         setIsReplying(false)
+        alert(res.message || '답변을 발송했습니다.')
       } else {
         alert(res.error || '답변 등록 중 실패했습니다.')
       }
@@ -112,6 +111,34 @@ export default function AdminInquiriesClient({ initialInquiries }: { initialInqu
       alert('오류: ' + (err?.message || '처리 중 에러가 발생했습니다.'))
     } finally {
       setSubmittingReply(false)
+    }
+  }
+
+  // 티켓 상태 변경(접수/보류/해결/종결).
+  const handleTicketStatus = async (id: string, status: TicketStatus) => {
+    setActionLoading(id + '-ticket')
+    try {
+      const res = await adminUpdateTicket(id, { status })
+      if (res.success) {
+        setInquiries(prev => prev.map(item => item.id === id ? { ...item, adminStatus: status } : item))
+        if (selectedInquiry?.id === id) setSelectedInquiry(prev => prev ? { ...prev, adminStatus: status } : null)
+      } else {
+        alert(res.error || '상태 변경 실패')
+      }
+    } finally {
+      setActionLoading(null)
+    }
+  }
+
+  const handleResendReply = async (inq: Inquiry) => {
+    if (!inq.reply) return
+    if (!confirm(`${inq.email} 로 기존 답변을 다시 발송할까요?`)) return
+    setActionLoading(inq.id + '-resend')
+    try {
+      const res = await adminReplyToInquiry(inq.id, inq.reply)
+      alert(res.success ? (res.message || '재발송했습니다.') : (res.error || '재발송 실패'))
+    } finally {
+      setActionLoading(null)
     }
   }
 
@@ -164,24 +191,12 @@ export default function AdminInquiriesClient({ initialInquiries }: { initialInqu
   return (
     <div className="flex flex-col gap-6 font-sans">
       {/* Stats Summary cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-        <div className="bg-white p-5 rounded-lg border border-neutral-200 flex flex-col shadow-sm">
-          <h3 className="text-neutral-500 text-xs font-bold uppercase tracking-wider mb-1">총 수신 메시지</h3>
-          <p className="text-2xl font-black text-neutral-800">{totalCount.toLocaleString()}</p>
-        </div>
-        <div className="bg-white p-5 rounded-lg border border-neutral-200 flex flex-col shadow-sm">
-          <h3 className="text-neutral-500 text-xs font-bold uppercase tracking-wider mb-1">미확인(읽지않음)</h3>
-          <p className="text-2xl font-black text-blue-600">{unreadCount.toLocaleString()}</p>
-        </div>
-        <div className="bg-white p-5 rounded-lg border border-neutral-200 flex flex-col shadow-sm">
-          <h3 className="text-neutral-500 text-xs font-bold uppercase tracking-wider mb-1">1:1 문의 건수</h3>
-          <p className="text-2xl font-black text-neutral-800">{supportCount.toLocaleString()}</p>
-        </div>
-        <div className="bg-white p-5 rounded-lg border border-neutral-200 flex flex-col shadow-sm">
-          <h3 className="text-neutral-500 text-xs font-bold uppercase tracking-wider mb-1">의견 제안 건수</h3>
-          <p className="text-2xl font-black text-violet-600">{feedbackCount.toLocaleString()}</p>
-        </div>
-      </div>
+      <StatGrid cols={4}>
+        <StatCard tone="neutral" icon={<Inbox className="h-5 w-5" />} label="총 수신 메시지" value={totalCount.toLocaleString()} />
+        <StatCard tone="primary" icon={<Bell className="h-5 w-5" />} label="미확인(읽지않음)" value={unreadCount.toLocaleString()} />
+        <StatCard tone="info" icon={<MessageSquare className="h-5 w-5" />} label="1:1 문의 건수" value={supportCount.toLocaleString()} />
+        <StatCard tone="purple" icon={<Lightbulb className="h-5 w-5" />} label="의견 제안 건수" value={feedbackCount.toLocaleString()} />
+      </StatGrid>
 
       {/* Control panel (Filter & Search) */}
       <div className="bg-white p-4 rounded-lg border border-neutral-200 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-sm">
@@ -297,13 +312,26 @@ export default function AdminInquiriesClient({ initialInquiries }: { initialInqu
                             답변완료
                           </span>
                         )}
+                        <Badge tone={(TICKET_META[inquiry.adminStatus] || TICKET_META.open).tone}>
+                          {(TICKET_META[inquiry.adminStatus] || TICKET_META.open).label}
+                        </Badge>
                       </div>
                     </td>
                     <td className="px-6 py-4 font-bold text-neutral-800 max-w-[120px] truncate" title={inquiry.name}>
                       {inquiry.name}
                     </td>
                     <td className="px-6 py-4 text-neutral-500 font-mono text-xs">
-                      {inquiry.email}
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="truncate">{inquiry.email}</span>
+                        <button
+                          type="button"
+                          onClick={() => openUser({ email: inquiry.email })}
+                          title="이 발신자 회원 조회"
+                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-neutral-400 transition-colors hover:bg-blue-50 hover:text-blue-600"
+                        >
+                          <UserRound className="h-3.5 w-3.5" />
+                        </button>
+                      </span>
                     </td>
                     <td className="px-6 py-4 text-neutral-600 max-w-[250px] truncate" title={inquiry.message}>
                       {inquiry.message}
@@ -319,6 +347,18 @@ export default function AdminInquiriesClient({ initialInquiries }: { initialInqu
                     </td>
                     <td className="px-6 py-4 text-right">
                       <div className="inline-flex items-center gap-1">
+                        <select
+                          value={inquiry.adminStatus}
+                          onChange={(e) => handleTicketStatus(inquiry.id, e.target.value as TicketStatus)}
+                          disabled={actionLoading === inquiry.id + '-ticket'}
+                          title="티켓 상태"
+                          className="mr-1 rounded-md border border-neutral-200 bg-white px-1.5 py-1 text-[11px] font-bold text-neutral-600 focus:outline-none focus:ring-1 focus:ring-blue-500 disabled:opacity-40"
+                        >
+                          <option value="open">접수</option>
+                          <option value="pending">보류</option>
+                          <option value="resolved">해결</option>
+                          <option value="closed">종결</option>
+                        </select>
                         <button
                           onClick={() => {
                             setSelectedInquiry(inquiry)
@@ -443,24 +483,11 @@ export default function AdminInquiriesClient({ initialInquiries }: { initialInqu
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        const subject = encodeURIComponent(`[BlockCanvas 고객지원] 문의주신 내용에 대한 답변입니다.`)
-                        const body = encodeURIComponent(
-                          `안녕하세요, ${selectedInquiry.name}님.\n` +
-                          `BlockCanvas 고객지원 센터입니다.\n\n` +
-                          `문의하신 내용:\n` +
-                          `"${selectedInquiry.message}"\n\n` +
-                          `----------------------------------------\n\n` +
-                          `답변 내용:\n` +
-                          `${selectedInquiry.reply}\n\n` +
-                          `감사합니다.\n` +
-                          `BlockCanvas 운영팀 드림`
-                        )
-                        window.open(`mailto:${selectedInquiry.email}?subject=${subject}&body=${body}`, '_blank')
-                      }}
-                      className="text-xs text-blue-600 hover:text-blue-500 font-bold underline"
+                      onClick={() => handleResendReply(selectedInquiry)}
+                      disabled={actionLoading === selectedInquiry.id + '-resend'}
+                      className="text-xs text-blue-600 hover:text-blue-500 font-bold underline disabled:opacity-40"
                     >
-                      이메일 다시 작성하기
+                      {actionLoading === selectedInquiry.id + '-resend' ? '재발송 중…' : '답변 메일 재발송'}
                     </button>
                   </div>
                 </div>
@@ -482,7 +509,7 @@ export default function AdminInquiriesClient({ initialInquiries }: { initialInqu
                       <textarea
                         value={replyText}
                         onChange={(e) => setReplyText(e.target.value)}
-                        placeholder="이곳에 유저에게 전송할 답변 내용을 구체적으로 적어주세요. 전송 완료 시 이메일 클라이언트가 열립니다."
+                        placeholder="유저에게 전송할 답변을 구체적으로 적어주세요. 발송 시 등록된 이메일로 메일이 전송되고, 회원이면 사이트 알림함에도 전달됩니다."
                         rows={4}
                         required
                         disabled={submittingReply}
@@ -505,10 +532,10 @@ export default function AdminInquiriesClient({ initialInquiries }: { initialInqu
                           {submittingReply ? (
                             <>
                               <Loader2 size={13} className="animate-spin" />
-                              <span>전송 중...</span>
+                              <span>발송 중...</span>
                             </>
                           ) : (
-                            <span>답장 등록 & 메일 열기</span>
+                            <span>답변 발송 (메일 + 알림)</span>
                           )}
                         </button>
                       </div>

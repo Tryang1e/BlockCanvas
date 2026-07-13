@@ -19,6 +19,7 @@ import {
   listBlocksAction,
   type AddBlockInput,
 } from "@/app/actions/blocklist";
+import { AdminPageHeader } from "@/components/admin/ui";
 
 type BlockType = "minecraft_uuid" | "discord_id" | "email";
 
@@ -172,15 +173,11 @@ export default function BlocklistClient() {
 
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight flex items-center gap-2">
-          <Ban size={22} className="text-rose-600" /> 접근 차단 목록
-        </h1>
-        <p className="text-sm text-neutral-500 mt-1">
-          제재 회피(부계정 재가입)를 막기 위해 마크 UUID·Discord ID·이메일을 차단합니다. 식별자는 단방향 해시로 저장되며(원문 미보관),
-          차단 시 연동된 계정은 무기한 이용정지됩니다.
-        </p>
-      </div>
+      <AdminPageHeader
+        icon={<Ban className="h-5 w-5" />}
+        title="접근 차단 목록"
+        description="제재 회피(부계정 재가입)를 막기 위해 마크 UUID·Discord ID·이메일을 차단합니다. 식별자는 단방향 해시로 저장되며(원문 미보관), 차단 시 연동된 계정은 무기한 이용정지됩니다."
+      />
 
       {toast && (
         <div

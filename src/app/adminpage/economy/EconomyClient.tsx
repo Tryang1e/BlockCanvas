@@ -7,6 +7,8 @@ import {
 } from "lucide-react";
 import { saveEconomyConfig, exportCoinLedger, type EconomyStats, type EconomySourceRow, type EconomyUserRow } from "@/app/actions/economy";
 import type { EconomyConfig } from "@/lib/economyConfig";
+import { AdminPageHeader } from "@/components/admin/ui";
+import { useAdminUserModal } from "@/components/admin/AdminUserModal";
 
 const GROUPS: { group: string; note?: string; items: { key: keyof EconomyConfig; label: string; unit: string }[] }[] = [
   {
@@ -136,6 +138,7 @@ function SourceBars({ title, rows }: { title: string; rows: EconomySourceRow[] }
 }
 
 function UserRanks({ title, rows, tone }: { title: string; rows: EconomyUserRow[]; tone: "emerald" | "rose" }) {
+  const { open: openUser } = useAdminUserModal();
   const color = tone === "emerald" ? "text-emerald-600" : "text-rose-600";
   return (
     <div className="bg-white rounded-2xl border border-neutral-200 p-4">
@@ -147,10 +150,15 @@ function UserRanks({ title, rows, tone }: { title: string; rows: EconomyUserRow[
           {rows.map((r, i) => (
             <div key={(r.profileId ?? "x") + i} className="flex items-center gap-2 text-sm">
               <span className="w-5 text-center text-[11px] font-bold text-neutral-400 shrink-0">{i + 1}</span>
-              <span className="flex-1 min-w-0">
-                <span className="block text-neutral-700 truncate">{r.name}</span>
-                {r.uuid && <span className="block text-[10px] text-neutral-400 font-mono truncate" title={r.uuid}>{r.uuid}</span>}
-              </span>
+              <button
+                type="button"
+                onClick={() => openUser({ id: r.profileId, name: r.name })}
+                title="회원 상세 보기"
+                className="group min-w-0 flex-1 text-left"
+              >
+                <span className="block truncate text-neutral-700 group-hover:text-blue-600 group-hover:underline">{r.name}</span>
+                {r.uuid && <span className="block truncate font-mono text-[10px] text-neutral-400" title={r.uuid}>{r.uuid}</span>}
+              </button>
               <span className={`shrink-0 tabular-nums font-bold ${color}`}>{fmt(r.amount)}코인</span>
             </div>
           ))}
@@ -207,10 +215,11 @@ export default function EconomyClient({ config, stats, canEdit }: { config: Econ
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">경제 관리</h1>
-        <p className="text-sm text-neutral-500 mt-1">코인 유입·유출·순증감을 추적하고, 보상·가격·인플레이션 통제를 한 곳에서 관리합니다.</p>
-      </div>
+      <AdminPageHeader
+        icon={<Coins className="h-5 w-5" />}
+        title="경제 관리"
+        description="코인 유입·유출·순증감을 추적하고, 보상·가격·인플레이션 통제를 한 곳에서 관리합니다."
+      />
 
       {/* 경제순환 분석 */}
       <section className="space-y-3">

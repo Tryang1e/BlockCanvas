@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { Loader2, Flag, Trash2, Check, ExternalLink, ShieldAlert, CheckCircle2, FileBox } from "lucide-react";
 import { adminListBlueprintReports, resolveBlueprintReportAction } from "@/app/actions/gallery";
+import { AdminPageHeader } from "@/components/admin/ui";
 
 const REASON_LABEL: Record<string, string> = {
   stolen: "도용",
@@ -90,10 +91,11 @@ export default function BlueprintReportsClient() {
 
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">블루프린트 신고</h1>
-        <p className="text-sm text-neutral-500 mt-1">이용약관 위반으로 신고된 갤러리 게시물을 검토하고 제거/기각합니다.</p>
-      </div>
+      <AdminPageHeader
+        icon={<Flag className="h-5 w-5" />}
+        title="블루프린트 신고"
+        description="이용약관 위반으로 신고된 갤러리 게시물을 검토하고 제거/기각합니다."
+      />
 
       <div className="flex items-center rounded-xl border border-neutral-200 bg-white overflow-hidden text-sm font-bold w-fit">
         <button onClick={() => setTab("pending")} className={`px-4 py-2 ${tab === "pending" ? "bg-neutral-900 text-white" : "text-neutral-500 hover:bg-neutral-50"}`}>

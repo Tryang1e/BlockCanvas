@@ -1,5 +1,9 @@
 import { prisma } from '@/lib/prisma'
+import { Megaphone } from 'lucide-react'
 import BroadcastComposer from './BroadcastComposer'
+import BroadcastRecall from './BroadcastRecall'
+import ScheduledBroadcasts from './ScheduledBroadcasts'
+import { AdminPageHeader, Panel, PanelHeader, EmptyState, Badge } from '@/components/admin/ui'
 
 export const dynamic = 'force-dynamic'
 
@@ -13,36 +17,47 @@ export default async function AnnouncementsPage() {
 
   return (
     <div className="max-w-3xl">
-      <h2 className="text-2xl font-bold mb-1 tracking-tight">공지 및 메시지</h2>
-      <p className="text-sm text-neutral-500 mb-6">전체 회원 또는 특정 역할에게 공지를 발송합니다. 개인 메시지(DM)는 회원 상세 관리에서 보낼 수 있습니다.</p>
+      <AdminPageHeader
+        icon={<Megaphone className="h-5 w-5" />}
+        title="공지 · 메시지"
+        description="전체 회원 또는 특정 역할에게 공지를 발송합니다. 개인 메시지(DM)는 회원 상세 관리에서 보낼 수 있습니다."
+      />
 
       <BroadcastComposer />
 
-      <div className="mt-8 bg-white rounded-2xl border border-neutral-200 shadow-sm overflow-hidden">
-        <div className="p-5 border-b border-neutral-100">
-          <h3 className="text-sm font-bold text-neutral-800">최근 발송 이력</h3>
-        </div>
-        <div className="divide-y divide-neutral-100 max-h-[420px] overflow-y-auto">
+      <Panel className="mt-8 overflow-hidden">
+        <ScheduledBroadcasts />
+      </Panel>
+
+      <Panel className="mt-8 overflow-hidden">
+        <BroadcastRecall />
+      </Panel>
+
+      <Panel className="mt-8 overflow-hidden">
+        <PanelHeader title="최근 발송 이력" description={`최근 ${history.length}건`} />
+        <div className="max-h-[420px] divide-y divide-neutral-100 overflow-y-auto">
           {history.length === 0 ? (
-            <div className="p-8 text-center text-neutral-400 font-medium">발송 이력이 없습니다.</div>
+            <EmptyState icon={<Megaphone className="h-8 w-8" />} title="발송 이력이 없습니다." />
           ) : (
             history.map((h) => (
-              <div key={h.id} className="p-4 flex items-start justify-between gap-3">
+              <div key={h.id} className="flex items-start justify-between gap-3 px-5 py-4">
                 <div className="min-w-0">
-                  <span className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold uppercase mr-2 ${h.action === 'BROADCAST' ? 'bg-indigo-100 text-indigo-700' : 'bg-blue-100 text-blue-700'}`}>
-                    {h.action === 'BROADCAST' ? '전체 공지' : '개인 DM'}
+                  <span className="mr-2 inline-block align-middle">
+                    <Badge tone={h.action === 'BROADCAST' ? 'info' : 'primary'}>
+                      {h.action === 'BROADCAST' ? '전체 공지' : '개인 DM'}
+                    </Badge>
                   </span>
-                  <span className="text-sm text-neutral-700 break-words">{h.details}</span>
+                  <span className="align-middle text-sm text-neutral-700 break-words">{h.details}</span>
                 </div>
-                <div className="text-right shrink-0">
+                <div className="shrink-0 text-right">
                   <div className="text-xs text-neutral-400">{new Date(h.created_at).toLocaleString('ko-KR')}</div>
-                  <div className="text-[11px] text-neutral-500 font-medium">{h.admin_name}</div>
+                  <div className="text-[11px] font-medium text-neutral-500">{h.admin_name}</div>
                 </div>
               </div>
             ))
           )}
         </div>
-      </div>
+      </Panel>
     </div>
   )
 }

@@ -1,8 +1,10 @@
 import { prisma } from '@/lib/prisma'
 import { redirect } from 'next/navigation'
+import { Settings } from 'lucide-react'
 import { currentAdminIdentity } from '@/lib/admin-auth'
 import { isSuperAdmin } from '@/lib/roles'
 import AdminSettingsForm from './AdminSettingsForm'
+import { AdminPageHeader, Panel, PanelHeader } from '@/components/admin/ui'
 
 export const dynamic = 'force-dynamic'
 
@@ -31,15 +33,17 @@ export default async function AdminSettingsPage() {
 
   return (
     <div>
-      <h2 className="text-2xl font-bold mb-6 tracking-tight">사이트 전체 설정</h2>
-      <div className="bg-white rounded-md border border-neutral-200 shadow-sm max-w-3xl">
-        <div className="p-4 border-b border-neutral-200 bg-neutral-50/80">
-          <h3 className="text-sm font-bold text-neutral-800">글로벌 서비스 설정</h3>
-        </div>
+      <AdminPageHeader
+        icon={<Settings className="h-5 w-5" />}
+        title="사이트 설정"
+        description="사이트 전역에 적용되는 글로벌 서비스 설정을 관리합니다."
+      />
+      <Panel className="max-w-3xl">
+        <PanelHeader title="글로벌 서비스 설정" />
         <div className="p-6">
           <AdminSettingsForm initialSettings={settingsObj} availableCreators={creators} />
         </div>
-      </div>
+      </Panel>
     </div>
   )
 }

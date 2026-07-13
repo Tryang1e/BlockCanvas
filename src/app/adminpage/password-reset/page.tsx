@@ -1,8 +1,9 @@
-import React from 'react'
 import { prisma } from '@/lib/prisma'
+import { KeyRound } from 'lucide-react'
 import { currentAdminIdentity } from '@/lib/admin-auth'
 import { isSuperAdmin, isAdminPanelAccess } from '@/lib/roles'
 import PasswordResetForm from './PasswordResetForm'
+import { AdminPageHeader, Panel } from '@/components/admin/ui'
 
 export const dynamic = 'force-dynamic'
 
@@ -44,34 +45,16 @@ export default async function PasswordResetPage() {
   })).filter(u => u.email !== '')
 
   return (
-    <div className="max-w-2xl mx-auto py-6">
-      
-      {/* 🧭 헤더 내비게이션 경로 */}
-      <div className="flex items-center gap-2 text-xs font-semibold text-neutral-400 dark:text-neutral-500 mb-3">
-        <span>Admin Dashboard</span>
-        <span>/</span>
-        <span className="text-rose-500 font-bold">비밀번호 관리</span>
-      </div>
+    <div className="mx-auto max-w-2xl">
+      <AdminPageHeader
+        icon={<KeyRound className="h-5 w-5" />}
+        title="비밀번호 초기화"
+        description="크리에이터 계정의 비밀번호를 이메일로 조회해 즉시 재설정합니다. 초기화 즉시 관리자 활동 로그에 기록됩니다."
+      />
 
-      <div className="bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200/80 dark:border-neutral-800/80 p-8 sm:p-10 shadow-[0_24px_80px_rgba(0,0,0,0.04)] dark:shadow-[0_24px_80px_rgba(0,0,0,0.25)] relative overflow-hidden">
-        
-        {/* 🎆 탑 엠비언트 오라 데코레이션 */}
-        <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-rose-500 via-purple-500 to-blue-500 pointer-events-none" />
-
-        <div className="mb-8">
-          <h2 className="text-2xl font-extrabold tracking-tight text-neutral-900 dark:text-white flex items-center gap-2">
-            🔑 사용자 비밀번호 초기화 마스터
-          </h2>
-          <p className="text-xs text-neutral-400 dark:text-neutral-500 mt-2 font-medium leading-relaxed">
-            특정 크리에이터의 계정 비밀번호 분실 시, 이메일을 조회하여 즉각 새 비밀번호로 안전하게 초기화합니다.
-            비밀번호를 초기화하는 즉시 **관리자 활동 로그(Audit Log)**에 이력이 엄격히 기록됩니다.
-          </p>
-        </div>
-
-        {/* 📝 클라이언트 인터랙티브 비밀번호 초기화 폼 카드 마운트 */}
+      <Panel className="p-6 sm:p-8">
         <PasswordResetForm userList={userList} />
-
-      </div>
+      </Panel>
     </div>
   )
 }

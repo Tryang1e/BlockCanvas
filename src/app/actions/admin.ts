@@ -6,7 +6,7 @@ import { revalidatePath } from 'next/cache'
 import { hashPassword } from '@/lib/hash'
 import { deleteUserPhysicalFiles } from '@/lib/file-delete'
 import { signSession } from '@/lib/session'
-import { roleToLpGroup, isAdminPanelAccess } from '@/lib/roles'
+import { roleToLpGroup, isAdminPanelAccess, isSuperAdmin } from '@/lib/roles'
 import { setMinecraftLuckPermsGroup } from '@/lib/minecraft'
 import { requireStaff, requireSuperAdmin, currentAdminIdentity, assertCanActOn } from '@/lib/admin-auth'
 
@@ -25,6 +25,54 @@ async function getDynamicConfig() {
     baseDomain: isLocal ? 'localhost:3000' : 'craftopia.work',
     // 터널 개발 환경(craftopia.work)에서는 서브도메인 간 세션 공유를 위해 쿠키 도메인을 '.craftopia.work'로 설정하고, 순수 localhost인 경우에만 도메인을 생략합니다.
     cookieDomain: isLocal ? undefined : '.craftopia.work'
+  }
+}
+
+// 공용 회원 상세 모달용 — id/닉네임/이메일 중 하나로 프로필을 해석해 직렬화 반환.
+// 게시물·문의·경제 등 유저가 등장하는 어디서든 동일한 상세 모달을 띄우기 위한 조회 진입점(requireStaff 게이트).
+export async function getAdminUserProfile(ref: { id?: string | null; name?: string | null; email?: string | null }) {
+  try {
+    await requireStaff()
+    const where = ref.id
+      ? { id: ref.id }
+      : ref.name
+        ? { creator_name: ref.name }
+        : ref.email
+          ? { email: ref.email }
+          : null
+    if (!where) return { error: '조회 대상이 지정되지 않았습니다.' }
+
+    const p = await prisma.profile.findFirst({
+      where,
+      include: { portfolios: { select: { is_published: true } } },
+    })
+    if (!p) return { error: '해당 사용자를 찾을 수 없습니다. (미가입 또는 삭제된 계정)' }
+
+    const me = await currentAdminIdentity()
+    return {
+      canSuper: isSuperAdmin(me?.role),
+      profile: {
+        id: p.id,
+        creator_name: p.creator_name,
+        display_name: p.display_name,
+        avatar_url: p.avatar_url,
+        email: p.email,
+        role: p.role,
+        discord_id: p.discord_id,
+        discord_username: p.discord_username,
+        minecraft_uuid: p.minecraft_uuid,
+        minecraft_username: p.minecraft_username,
+        two_factor_enabled: p.two_factor_enabled,
+        created_at: p.created_at.toISOString(),
+        last_seen_at: p.last_seen_at ? p.last_seen_at.toISOString() : null,
+        status: p.status,
+        suspended_until: p.suspended_until ? p.suspended_until.toISOString() : null,
+        muted_until: p.muted_until ? p.muted_until.toISOString() : null,
+        portfolio_published: p.portfolios?.is_published ?? false,
+      },
+    }
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : '조회 실패' }
   }
 }
 

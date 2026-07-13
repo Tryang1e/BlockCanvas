@@ -9,6 +9,8 @@ import { sweepExpiredSubscriptions } from "@/lib/subscriptionLifecycle";
 import { sweepImportParts } from "@/lib/importParts";
 import { sweepWeeklyShowcaseWinner } from "@/lib/forumWeekly";
 import { sweepDiscordGuildMembership } from "@/lib/discordGuildSweep";
+import { sweepScheduledBroadcasts } from "@/lib/scheduledBroadcast";
+import { recordSweepRun } from "@/lib/opsAudit";
 
 export const runtime = "nodejs";
 
@@ -29,11 +31,16 @@ export async function POST(request: Request) {
   // 각 sweep 을 개별 격리 — 한 단계가 던져도(예: 일시적 SQLITE_BUSY) 나머지 단계는 계속 실행된다.
   // 예전엔 단일 try/catch 라 초기 단계 실패 시 법정 90일 로그 퍼지·구독 강등·조각 정리까지 한 사이클 통째로 스킵됐다.
   const errors: Record<string, string> = {};
+  // 각 잡 실행 결과를 SweepRun 대장에 1행씩 남긴다(개인정보보호법 제21조 파기 사실의 관리·입증).
   const run = async <T,>(name: string, fn: () => Promise<T>): Promise<T | Record<string, never>> => {
+    const startedAt = new Date();
     try {
-      return await fn();
+      const res = await fn();
+      await recordSweepRun({ job: name, ok: true, summary: JSON.stringify(res).slice(0, 500), startedAt });
+      return res;
     } catch (e) {
       errors[name] = e instanceof Error ? e.message : String(e);
+      await recordSweepRun({ job: name, ok: false, summary: errors[name], startedAt });
       return {};
     }
   };
@@ -46,6 +53,7 @@ export async function POST(request: Request) {
   const parts = await run("importParts", sweepImportParts); // 미완료 청크 업로드 조각(6h+) 정리
   const weekly = await run("weekly", sweepWeeklyShowcaseWinner); // 전시관 주간 최다 반응 보상(주당 1회·멱등)
   const guild = await run("discordGuild", sweepDiscordGuildMembership); // Discord 길드 이탈/재가입 재조정(건축권한 회수/복구)
+  const scheduled = await run("scheduledBroadcast", sweepScheduledBroadcasts); // 예약 공지 도래분 발송
 
   const failed = Object.keys(errors).length > 0;
   if (failed) {
@@ -55,7 +63,7 @@ export async function POST(request: Request) {
   return NextResponse.json(
     {
       success: !failed,
-      ...lifecycle, ...quota, schemPurged: schem.purged, ...retention, ...sub, ...parts, ...weekly, ...guild,
+      ...lifecycle, ...quota, schemPurged: schem.purged, ...retention, ...sub, ...parts, ...weekly, ...guild, ...scheduled,
       ...(failed ? { errors } : {}),
     },
     { status: failed ? 207 : 200 },

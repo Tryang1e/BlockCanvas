@@ -1,4 +1,6 @@
 import { prisma } from '@/lib/prisma'
+import { ScrollText } from 'lucide-react'
+import { AdminPageHeader, Panel, PanelHeader, EmptyState, Badge, TableShell, Thead, Th, Tbody, Tr, Td } from '@/components/admin/ui'
 
 export const dynamic = 'force-dynamic'
 
@@ -10,55 +12,53 @@ export default async function AuditLogsPage() {
 
   return (
     <div>
-      <h2 className="text-2xl font-bold mb-6 tracking-tight">관리자 활동 로그</h2>
-      <p className="text-neutral-500 text-sm mb-6">최근 관리자의 주요 활동 기록 100건을 보여줍니다. (보안 목적)</p>
+      <AdminPageHeader
+        icon={<ScrollText className="h-5 w-5" />}
+        title="관리자 활동 로그"
+        description="최근 관리자의 주요 활동 기록 100건 (보안 감사 목적)."
+      />
 
-      <div className="bg-white rounded-md border border-neutral-200 overflow-hidden shadow-sm">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left align-middle border-collapse">
-            <thead className="bg-neutral-50/80 text-neutral-500 border-b border-neutral-200 text-[11px] tracking-wider uppercase">
+      <Panel className="overflow-hidden">
+        <PanelHeader title="활동 기록" description={`${logs.length}건`} />
+        {logs.length === 0 ? (
+          <EmptyState icon={<ScrollText className="h-8 w-8" />} title="기록된 로그가 없습니다." />
+        ) : (
+          <TableShell>
+            <Thead>
               <tr>
-                <th className="px-6 py-4 font-bold">시간</th>
-                <th className="px-6 py-4 font-bold">관리자 계정</th>
-                <th className="px-6 py-4 font-bold">작업 유형</th>
-                <th className="px-6 py-4 font-bold">상세 내용</th>
-                <th className="px-6 py-4 font-bold text-right">대상 ID</th>
+                <Th>시간</Th>
+                <Th>관리자 계정</Th>
+                <Th>작업 유형</Th>
+                <Th>상세 내용</Th>
+                <Th align="right">대상 ID</Th>
               </tr>
-            </thead>
-            <tbody className="divide-y divide-neutral-100 bg-white">
-              {logs.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="p-10 text-center text-neutral-400 font-medium">기록된 로그가 없습니다.</td>
-                </tr>
-              ) : (
-                logs.map(log => (
-                  <tr key={log.id} className="hover:bg-neutral-50/50 transition-colors">
-                    <td className="px-6 py-4 whitespace-nowrap text-xs text-neutral-400 font-medium">
-                      {new Date(log.created_at).toLocaleString('ko-KR', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}
-                    </td>
-                    <td className="px-6 py-4">
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-purple-50 text-purple-700 rounded-md text-xs font-bold ring-1 ring-purple-500/20">
-                        {log.admin_name}
-                      </span>
-                    </td>
-                    <td className="px-6 py-4">
-                      <span className="text-xs font-black tracking-wide uppercase text-neutral-700">
-                        {log.action.replace('_', ' ')}
-                      </span>
-                    </td>
-                    <td className="px-6 py-4 text-neutral-600 font-medium max-w-sm truncate" title={log.details || ''}>
-                      {log.details || '-'}
-                    </td>
-                    <td className="px-6 py-4 text-right text-xs text-neutral-400 font-mono">
-                      {log.target_id ? log.target_id.slice(0, 8) + '...' : '-'}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+            </Thead>
+            <Tbody>
+              {logs.map(log => (
+                <Tr key={log.id}>
+                  <Td className="whitespace-nowrap text-xs text-neutral-400">
+                    {new Date(log.created_at).toLocaleString('ko-KR', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}
+                  </Td>
+                  <Td>
+                    <Badge tone="purple">{log.admin_name}</Badge>
+                  </Td>
+                  <Td>
+                    <span className="text-xs font-semibold tracking-wide text-neutral-700">
+                      {log.action.replaceAll('_', ' ')}
+                    </span>
+                  </Td>
+                  <Td className="max-w-sm truncate text-neutral-600" title={log.details || ''}>
+                    {log.details || '-'}
+                  </Td>
+                  <Td align="right" className="font-mono text-xs text-neutral-400">
+                    {log.target_id ? log.target_id.slice(0, 8) + '...' : '-'}
+                  </Td>
+                </Tr>
+              ))}
+            </Tbody>
+          </TableShell>
+        )}
+      </Panel>
     </div>
   )
 }

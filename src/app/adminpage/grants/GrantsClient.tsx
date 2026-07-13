@@ -4,6 +4,7 @@ import { useState, useMemo } from "react";
 import { roleLabel } from "@/lib/roles";
 import { grantCoinsToUsers, grantSubscriptionToUsers, grantPlotSlotsToUsers, type GrantSummary } from "@/app/actions/adminGrants";
 import { Coins, CalendarClock, Map as MapIcon, Search, Gift, CheckCircle2, ShieldAlert, Loader2 } from "lucide-react";
+import { AdminPageHeader } from "@/components/admin/ui";
 
 interface UserRow {
   id: string; name: string; display: string | null; role: string;
@@ -81,13 +82,11 @@ export default function GrantsClient({ users, subscriptionDays, plotSlotMax }: {
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center gap-3">
-        <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-fuchsia-500 to-indigo-500 text-white flex items-center justify-center shadow-sm"><Gift className="size-5" /></div>
-        <div>
-          <h1 className="text-xl font-black text-neutral-900">지급 · 선물</h1>
-          <p className="text-xs text-neutral-500 font-medium">회원을 선택하고 코인 · 구독권 · 플롯 확장권을 지급합니다. (1명 또는 여러 명 동시)</p>
-        </div>
-      </div>
+      <AdminPageHeader
+        icon={<Gift className="h-5 w-5" />}
+        title="지급 · 선물"
+        description="회원을 선택하고 코인 · 구독권 · 플롯 확장권을 지급합니다. (1명 또는 여러 명 동시)"
+      />
 
       <div className="grid lg:grid-cols-[1fr_400px] gap-5 items-start">
         {/* 좌: 유저 다중선택 */}

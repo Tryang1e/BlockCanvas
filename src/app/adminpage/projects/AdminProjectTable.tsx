@@ -2,7 +2,9 @@
 
 import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
+import { UserRound } from 'lucide-react'
 import { deleteProjectAdminAction, toggleProjectPublishAdminAction } from '@/app/actions/admin'
+import { useAdminUserModal } from '@/components/admin/AdminUserModal'
 import Image from 'next/image'
 
 const cleanProjectTitle = (title: string) => {
@@ -26,8 +28,9 @@ export default function AdminProjectTable({
   currentStatus: string
 }) {
   const router = useRouter()
+  const { open: openUser } = useAdminUserModal()
   const [loading, setLoading] = useState<string | null>(null)
-  
+
   // Local state for search to avoid excessive routing on every keystroke
   const [searchValue, setSearchValue] = useState(currentSearch)
 
@@ -196,12 +199,22 @@ export default function AdminProjectTable({
                   </td>
                   <td className="px-6 py-5">
                     {project.creator?.creator_name ? (
-                      <button 
-                        onClick={() => applyFilters(project.creator.creator_name, 'all', 1)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-neutral-50 hover:bg-blue-50 rounded-md text-xs font-bold text-neutral-700 hover:text-blue-700 transition-colors text-left border border-neutral-100 hover:border-blue-200"
-                      >
-                        <span className="text-neutral-400 font-normal">@</span>{project.creator.creator_name}
-                      </button>
+                      <span className="inline-flex items-center gap-1">
+                        <button
+                          onClick={() => applyFilters(project.creator.creator_name, 'all', 1)}
+                          title="이 크리에이터로 필터"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-neutral-50 hover:bg-blue-50 rounded-md text-xs font-bold text-neutral-700 hover:text-blue-700 transition-colors text-left border border-neutral-100 hover:border-blue-200"
+                        >
+                          <span className="text-neutral-400 font-normal">@</span>{project.creator.creator_name}
+                        </button>
+                        <button
+                          onClick={() => openUser({ name: project.creator.creator_name })}
+                          title="회원 상세 보기"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-neutral-100 bg-neutral-50 text-neutral-400 transition-colors hover:bg-blue-50 hover:text-blue-600"
+                        >
+                          <UserRound className="h-3.5 w-3.5" />
+                        </button>
+                      </span>
                     ) : (
                       <div className="inline-flex items-center px-3 py-1.5 bg-neutral-50 rounded-md text-xs font-bold text-neutral-400 border border-neutral-100">
                         알수없음

@@ -2,7 +2,10 @@ import { prisma } from '@/lib/prisma'
 import { verifySession } from '@/lib/session'
 import { cookies } from 'next/headers'
 import { redirect } from 'next/navigation'
+import { Inbox } from 'lucide-react'
+import { isAdminPanelAccess } from '@/lib/roles'
 import AdminInquiriesClient from './AdminInquiriesClient'
+import { AdminPageHeader } from '@/components/admin/ui'
 
 export const dynamic = 'force-dynamic'
 
@@ -15,18 +18,18 @@ export default async function AdminInquiriesPage() {
     redirect('/login')
   }
 
-  // Double check admin credentials
-  let isAdmin = session === 'admin'
-  if (!isAdmin) {
+  // 스태프(admin·manager) 접근 허용 — 문의 응대를 매니저에게 위임(SLA·부하 분산). 슈퍼계정은 무조건 통과.
+  let canView = session === 'admin'
+  if (!canView) {
     const profile = await prisma.profile.findUnique({
       where: { creator_name: session }
     })
-    if (profile && profile.role?.toLowerCase() === 'admin') {
-      isAdmin = true
+    if (profile && isAdminPanelAccess(profile.role)) {
+      canView = true
     }
   }
 
-  if (!isAdmin) {
+  if (!canView) {
     redirect('/login')
   }
 
@@ -66,18 +69,19 @@ export default async function AdminInquiriesPage() {
       replied_at: inquiry.replied_at ? inquiry.replied_at.toISOString() : null,
       created_at: inquiry.created_at.toISOString(),
       typeLabel,
-      typeCode
+      typeCode,
+      adminStatus: inquiry.admin_status,
+      assignedTo: inquiry.assigned_to,
     }
   })
 
   return (
     <div>
-      <div className="mb-6">
-        <h2 className="text-2xl font-bold tracking-tight text-neutral-900">고객 문의 및 피드백 관리</h2>
-        <p className="text-neutral-500 text-sm mt-1">
-          사용자들이 고객지원 센터를 통해 보낸 1:1 고객문의와 서비스 개선 의견을 한곳에서 모니터링하고 관리합니다.
-        </p>
-      </div>
+      <AdminPageHeader
+        icon={<Inbox className="h-5 w-5" />}
+        title="고객 문의"
+        description="사용자가 보낸 1:1 고객문의와 서비스 개선 의견을 한곳에서 모니터링·관리합니다."
+      />
 
       <AdminInquiriesClient initialInquiries={initialInquiries} />
     </div>

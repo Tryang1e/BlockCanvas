@@ -14,6 +14,7 @@ import { validatePassword } from '@/lib/password-policy'
 import { getModerationState, blockedMessage } from '@/lib/moderation'
 import { isAdminPanelAccess } from '@/lib/roles'
 import { currentAdminIdentity, assertCanActOn } from '@/lib/admin-auth'
+import { recordLoginAttempt } from '@/lib/opsAudit'
 
 /**
  * Get dynamic domain and protocol based on the current request host
@@ -43,6 +44,7 @@ export async function login(formData: FormData) {
   const _h = await headers()
   const _ip = (_h.get('cf-connecting-ip') || (_h.get('x-forwarded-for') || '').split(',')[0] || '').trim()
   if (!rateLimit('login:' + _ip, 10, 15 * 60 * 1000)) {
+    await recordLoginAttempt(email, _ip, false, 'rate_limited')
     return { error: '로그인 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요.' }
   }
 
@@ -51,22 +53,26 @@ export async function login(formData: FormData) {
   })
 
   if (!profile) {
+    await recordLoginAttempt(email, _ip, false, 'unknown_user')
     return { error: '이메일 또는 비밀번호가 일치하지 않습니다. 입력 내용을 다시 확인해 주세요.' }
   }
 
   // 비밀번호 미설정 계정(소셜 전용 등)은 비밀번호 로그인 불가 — password 가 null/빈값이면 검증을
   // 건너뛰어 '아무 비번이나 통과'하는 인증우회가 생기지 않도록 명시적으로 차단한다(메시지는 동일=열거 방지).
   if (!profile.password) {
+    await recordLoginAttempt(email, _ip, false, 'no_password')
     return { error: '이메일 또는 비밀번호가 일치하지 않습니다. 입력 내용을 다시 확인해 주세요.' }
   }
   const isMatch = await verifyPassword(password, profile.password)
   if (!isMatch) {
+    await recordLoginAttempt(email, _ip, false, 'bad_password')
     return { error: '이메일 또는 비밀번호가 일치하지 않습니다. 입력 내용을 다시 확인해 주세요.' }
   }
 
   // 제재 게이트: 이용정지/영구차단 계정은 로그인을 차단(쿠키 미발급). 2FA 단계 진입 전에 막는다.
   const modState = getModerationState(profile)
   if (modState.isBlocked) {
+    await recordLoginAttempt(email, _ip, false, 'blocked')
     return { error: blockedMessage(modState) }
   }
 
@@ -90,6 +96,8 @@ export async function login(formData: FormData) {
     domain: cookieDomain,
     maxAge: 60 * 60 * 24 * 30 // 30 days
   })
+
+  await recordLoginAttempt(email, _ip, true, 'ok')
 
   // 사용자(크리에이터) 핵심 액션 기록: 로그인. (로깅 실패가 로그인 자체를 막지 않도록 격리)
   try {
@@ -166,7 +174,7 @@ export async function signup(formData: FormData) {
   // 인증 메일 발송(링크는 메인 도메인 기준)
   const { protocol, baseDomain } = await getDynamicConfig()
   const verifyUrl = `${protocol}://${baseDomain}/api/auth/verify-email?token=${token}`
-  const sent = await sendEmail(email, 'craftopia 이메일 인증', verificationEmailHtml(verifyUrl))
+  const sent = await sendEmail(email, 'craftopia 이메일 인증', verificationEmailHtml(verifyUrl), 'verification')
   if (!sent.ok) {
     // 메일을 못 보내면 대기열을 정리(미인증 잔여 방지)하고 오류 반환
     await prisma.emailVerification.deleteMany({ where: { email } }).catch(() => {})
@@ -235,7 +243,7 @@ export async function addEmailToAccount(formData: FormData) {
 
   const { protocol, baseDomain } = await getDynamicConfig()
   const verifyUrl = `${protocol}://${baseDomain}/api/auth/verify-email?token=${token}`
-  const sent = await sendEmail(email, 'craftopia 이메일 인증', verificationEmailHtml(verifyUrl))
+  const sent = await sendEmail(email, 'craftopia 이메일 인증', verificationEmailHtml(verifyUrl), 'verification')
   if (!sent.ok) {
     await prisma.emailVerification.deleteMany({ where: { email } }).catch(() => {})
     if (sent.error === 'not_configured') {
@@ -284,7 +292,7 @@ export async function requestPasswordReset(formData: FormData) {
 
   const { protocol, baseDomain } = await getDynamicConfig()
   const resetUrl = `${protocol}://${baseDomain}/reset-password?token=${token}`
-  const sent = await sendEmail(email, 'craftopia 비밀번호 재설정', passwordResetEmailHtml(resetUrl))
+  const sent = await sendEmail(email, 'craftopia 비밀번호 재설정', passwordResetEmailHtml(resetUrl), 'password_reset')
   if (!sent.ok) console.error('Password reset email send failed:', sent.error)
 
   return generic
@@ -352,7 +360,7 @@ export async function findMyHandle(formData: FormData) {
 
   const { protocol, baseDomain } = await getDynamicConfig()
   const siteUrl = `${protocol}://${profile.creator_name}.${baseDomain}`
-  const sent = await sendEmail(email, 'craftopia 아이디(핸들) 안내', findHandleEmailHtml(profile.creator_name, siteUrl))
+  const sent = await sendEmail(email, 'craftopia 아이디(핸들) 안내', findHandleEmailHtml(profile.creator_name, siteUrl), 'find_handle')
   if (!sent.ok) console.error('Find-handle email send failed:', sent.error)
 
   return generic

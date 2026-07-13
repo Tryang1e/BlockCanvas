@@ -1,5 +1,7 @@
 import { prisma } from '@/lib/prisma'
+import { FileText } from 'lucide-react'
 import AdminProjectTable from './AdminProjectTable'
+import { AdminPageHeader, Panel } from '@/components/admin/ui'
 
 export const dynamic = 'force-dynamic'
 
@@ -18,7 +20,7 @@ export default async function AdminProjectsPage({
 
   // Build where clause
   const where: any = {}
-  
+
   if (search) {
     where.OR = [
       { title: { contains: search } },
@@ -49,18 +51,22 @@ export default async function AdminProjectsPage({
 
   return (
     <div>
-      <h2 className="text-2xl font-bold mb-6 tracking-tight">전체 게시물 관리</h2>
-      
-      <div className="bg-white rounded-md border border-neutral-200 overflow-hidden shadow-sm">
-        <AdminProjectTable 
-          projects={projects} 
-          currentPage={page} 
-          totalPages={totalPages} 
+      <AdminPageHeader
+        icon={<FileText className="h-5 w-5" />}
+        title="게시물 관리"
+        description="전체 크리에이터의 작품을 검색·필터하고 공개/비공개·삭제를 관리합니다."
+      />
+
+      <Panel className="overflow-hidden">
+        <AdminProjectTable
+          projects={projects}
+          currentPage={page}
+          totalPages={totalPages}
           totalCount={totalCount}
           currentSearch={search}
           currentStatus={status}
         />
-      </div>
+      </Panel>
     </div>
   )
 }

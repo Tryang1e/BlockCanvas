@@ -114,6 +114,7 @@ model PortfolioSection {
   show_title     Boolean   @default(true)
   is_visible     Boolean   @default(true)
   animation_type String    @default("fade-in")
+  content_width  Int?      // 텍스트 섹션 본문 최대 폭(px). null이면 레거시 기본값(1280 = max-w-7xl)
   creator        Profile   @relation(fields: [creator_id], references: [id], onDelete: Cascade)
   projects       Project[]
 
@@ -268,8 +269,14 @@ model ContactMessage {
   created_at  DateTime  @default(now())
   creator     Profile   @relation(fields: [creator_id], references: [id], onDelete: Cascade)
 
+  // --- 어드민 지원 티켓 워크플로우(2026-07-12, 어드민 문의함 전용 — 크리에이터 커미션함은 미사용) ---
+  admin_status  String  @default("open") // open | pending(보류/대기) | resolved(해결) | closed(종결)
+  assigned_to   String? // 담당 스태프 creator_name (null=미배정)
+  internal_note String? // 내부 메모(유저 비노출)
+
   @@index([creator_id, created_at]) // 크리에이터별 메시지함 최신순
   @@index([email, created_at]) // 이메일 기준 레이트리밋 조회
+  @@index([admin_status, created_at]) // 어드민 티켓함 상태별 조회
 }
 
 model WipLog {
@@ -433,6 +440,8 @@ model BlueprintPost {
   reaction_bonus_paid      Int                 @default(0) // (보너스 트랙) 지급 완료한 반응 보너스 마일스톤 횟수(floor(고유반응/bonusStep))
   removal_reason           String? // 스태프 제거/자동숨김 사유(작성자 안내·감사용)
   discord_message_id       String? // 웹훅으로 게시된 Discord 메시지 id(있으면)
+  featured                 Boolean             @default(false) // 편집자 큐레이션 — 갤러리 상단 고정(관리자 지정). 자동정렬보다 우선.
+  featured_at              DateTime? // 추천 지정 시각(추천 내 정렬용)
   created_at               DateTime            @default(now())
   updated_at               DateTime            @updatedAt
   author                   Profile             @relation(fields: [author_id], references: [id], onDelete: Cascade)
@@ -633,4 +642,88 @@ model BlockedIdentity {
   @@unique([type, value_hash]) // 같은 식별자 중복 등록 방지
   @@index([type, value_hash]) // 인증 게이트 조회(핫패스)
   @@index([created_at]) // 관리 목록 최신순
+}
+
+// ============================================================
+//  어드민 운영 확장 (2026-07-12) — 지원 티켓·이메일 로그·컴플라이언스 대장.
+//  전부 추가 전용(additive) — 기존 행/코드에 영향 없음. db push 로 적용.
+// ============================================================
+
+// 이메일 발송 로그 — 인증/비번재설정/문의답변 등 트랜잭션 메일의 성공·실패 기록(발송 가시성·재발송 근거).
+model EmailLog {
+  id         String   @id @default(uuid())
+  to_email   String
+  subject    String
+  kind       String   @default("other") // verification | password_reset | inquiry_reply | other
+  status     String // sent | failed
+  error      String? // 실패 사유(있으면)
+  created_at DateTime @default(now())
+
+  @@index([created_at]) // 최신순 조회
+  @@index([to_email, created_at]) // 수신자별 이력
+}
+
+// 보존·파기 스윕 실행 대장 — 개인정보보호법 제21조(파기 사실의 관리·입증) 대응.
+// world-sweep 이 각 잡(job) 실행 결과를 1행씩 남긴다(성공/실패·삭제 건수 요약).
+model SweepRun {
+  id          String   @id @default(uuid())
+  job         String // data_retention | quota | lifecycle | discord_guild | ...
+  ok          Boolean  @default(true)
+  summary     String? // 삭제/보정 건수 등 요약(JSON 또는 텍스트)
+  started_at  DateTime
+  finished_at DateTime @default(now())
+
+  @@index([job, finished_at]) // 잡별 최근 실행 조회
+  @@index([finished_at]) // 전체 최신순
+}
+
+// 개인정보 열람·정정·삭제 요청(DSAR) 처리 대장 — 개인정보보호법 제35·36·38조(요청 접수·처리·기록) 대응.
+// 법정 기한(10일) 관리를 위해 due_at 을 접수 시 계산해 저장한다.
+model DsarRequest {
+  id          String    @id @default(uuid())
+  profile_id  String? // 요청자 Profile.id (탈퇴/비회원 요청이면 null — FK 아님, 처리 기록은 보존)
+  email       String // 요청자 연락 이메일(필수 — 처리 결과 통지)
+  type        String // access(열람) | correct(정정) | delete(삭제)
+  detail      String? // 요청 상세
+  status      String    @default("open") // open | processing | done | rejected
+  result_note String? // 처리 결과/거부 사유(기록 의무)
+  handled_by  String? // 처리 관리자 creator_name
+  due_at      DateTime // 법정 처리 기한(접수 +10일)
+  created_at  DateTime  @default(now())
+  resolved_at DateTime?
+
+  @@index([status, due_at]) // 미처리 기한순
+  @@index([created_at])
+}
+
+// 로그인 시도 기록 — 무차별 대입·탈취 시도 사후 분석(안전성 확보조치의 접근기록).
+// 성공/실패 모두 기록하되 비밀번호 등 민감값은 저장하지 않는다. 90일 후 파기(dataRetention 스윕 대상).
+model LoginAttempt {
+  id         String   @id @default(uuid())
+  email      String? // 시도된 로그인 식별자(이메일/아이디 — 존재 여부 무관 기록)
+  ip         String? // 요청 IP(프록시 헤더 기준)
+  success    Boolean  @default(false)
+  reason     String? // 실패 사유(unknown_user | bad_password | 2fa_failed | blocked | rate_limited ...)
+  created_at DateTime @default(now())
+
+  @@index([created_at]) // 최신순·파기 스윕
+  @@index([email, created_at]) // 계정별 시도 이력
+  @@index([ip, created_at]) // IP별 시도 이력
+}
+
+// 예약 공지 — 미래 시점에 발송할 전체/역할 공지. 스윕(/api/world/sweep)이 send_at 도래분을 발송한다.
+// ⚠ 발송 정밀도는 스윕 주기에 의존(도래 후 다음 스윕에 발송) — 점검 예고 등 대략적 예약용.
+model ScheduledBroadcast {
+  id         String    @id @default(uuid())
+  title      String
+  body       String
+  audience   String    @default("all") // all | user | creator | official | manager | admin
+  send_at    DateTime // 발송 예정 시각
+  sent_at    DateTime? // 실제 발송 시각(null=대기). set 되면 재발송 안 함(멱등).
+  recipients Int? // 발송된 수신자 수(발송 후 기록)
+  created_by String // 예약한 관리자 creator_name
+  created_at DateTime  @default(now())
+
+  @@index([sent_at, send_at]) // 스윕: 미발송 도래분 스캔
+  @@index([created_at])
 }
