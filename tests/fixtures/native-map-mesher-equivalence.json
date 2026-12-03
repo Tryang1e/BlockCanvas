@@ -1,0 +1,105 @@
+{
+  "method": "Frozen production renderer; float64 geometry arrays including signed zero and exact BCM2 bytes",
+  "frozenFiles": [
+    {
+      "file": "model-mesh.ts",
+      "sha256": "588b043ed26e91ec9020518dab4cc88170a9035d5aa03475b42d2cc9e5469864"
+    },
+    {
+      "file": "mesh-binary.ts",
+      "sha256": "c95ea4cd0eeb41ea284a3354b3f94bdfbf04903fd95a9047aeb7a6ba658b51c8"
+    }
+  ],
+  "cases": [
+    {
+      "name": "empty",
+      "geometry": "1465a10b7ecf713a318b03049231f431ee16be85b6b09e4936ef0f95b796000a",
+      "binary": "6264547fbb6ee83becf31beb046c71bb37b86af9a06f52f09d419d9d547c5503",
+      "legacy": "99abf56cbae0a478c41e70e83dbf717db341a0a359d9e704845564057563c0d0"
+    },
+    {
+      "name": "solid-opaque",
+      "geometry": "01c307c50694edf47e1af588d597a1e5a45213db99c479ffc5ca4c73203bd5d9",
+      "binary": "789d2aaa86189730b734a29141ca860c0be6918e2c705dcb887928860623b3de",
+      "legacy": "a54529bde8486cdd501562d277e747c1838417e8892e25456f6d48bfc2d13a7a"
+    },
+    {
+      "name": "solid-fluid",
+      "geometry": "7a2b1977573887879d4950e4fca53767eb111374b52eabff4756891d3b0d15c7",
+      "binary": "2cff6a5c6749f4e133918085810d4fb659dd8179a7f5c43f1dcb31762969bb67",
+      "legacy": "d6df381467102f5a61c786d61c617a0bffcf09f27e13854e5dad4cc8007fcd09"
+    },
+    {
+      "name": "sealed-cave",
+      "geometry": "e6d022fdfeac64eea92ba1ef02ed17b421630ef446a8fc291660e098d37e0807",
+      "binary": "98204e0c71c125aed31ad51424f639983b6eceaf1f2551a98a36f8f8155920be",
+      "legacy": "f319acf606c986ad3532ace8c36aa8805b042ca2b7509f79fb24d271a489b427"
+    },
+    {
+      "name": "maximum-height-void-gaps",
+      "geometry": "f928e05927ddecdab4040bf89eb8574a7fcc1e1d86c99b4d464322ed304c1b94",
+      "binary": "57ed0f35428ec0c350c1b16c4fbc74372a502394616c96cdb88cc7ef8d9942ae",
+      "legacy": "46eefa4741d18f0cb6570ab0756305c482386dc7f03faaea2630a97554505776"
+    },
+    {
+      "name": "section-boundaries-partial-models",
+      "geometry": "e8b8f0a8319e0c8d3825a7eb8b507a9a9ce16786d526feea90003a209a627af3",
+      "binary": "ed578939e485317007a066dab396b7940c55d0bced213fad7e592623bd87d75a",
+      "legacy": "33478a72cb03606c680568c8492b6e8c114cb90832b7487ddcd86c67a04d2d39"
+    },
+    {
+      "name": "checkerboard-colors-and-occlusion",
+      "geometry": "db20443e9becb31bf84b039b60960f7dd643f4f201d2b955e59e32ec8ed88364",
+      "binary": "6d40447aa02336044d14db0fb62466eb6b787126ce48d1e21e1b299e76d07b6c",
+      "legacy": "e7d0d6e792889ca9e199efa34ab97c414cd1c467182c29c3e9d49b50cf922eff"
+    },
+    {
+      "name": "random-mixed-1",
+      "geometry": "ba42dd6182634f815c5d1ba8f9c04cf734bf75dda9e4db2b06a5ffd30f832c7d",
+      "binary": "1cf9d062ed2868d2f45e9e426f9b245ff7d2d62428f6a443dd59ef29e1a4b418",
+      "legacy": "ad70f8e4e056d841e78168559fa6b7beef96be3bc79c6129d2b44b8bb0100540"
+    },
+    {
+      "name": "random-mixed-2",
+      "geometry": "63879db130fb8095ba254184b4039bba9e024b1c509b30b59da3b6d68f28f40b",
+      "binary": "69a750c73fee339ba9942af8d8a44ee5724a44767eff7740d640e4e4f40a1ead",
+      "legacy": "cde8464cb8f171507a02cd804912a0f3c29163ad68aab468a31dacdae3a80882"
+    },
+    {
+      "name": "random-mixed-3",
+      "geometry": "ece931df0c1e58d57417f4d03b0398bd1a75aefdea5432e2441a11e0b8582301",
+      "binary": "09b075347efb821edf994a68bfd7be99e76339eb7ff18685c5c706f8537c6558",
+      "legacy": "6caf291caf246ee19b4d1581417d488e2594f5d5619291fb6e5cf348f321d8ee"
+    },
+    {
+      "name": "random-mixed-4",
+      "geometry": "04152c779d5cf7a6c27d56d95a3cc2e9e5d49edd799f726d48f2f9287dfa1ddc",
+      "binary": "6dd62da752a8ee2f3e5c9fdb7e0266f7c7b5198ee3be6c898b5c8e08a5ae3bd2",
+      "legacy": "174e77d02d58d087da610a819d36a33ab92764bf1c704bdc004067c7ac25fa35"
+    },
+    {
+      "name": "random-mixed-5",
+      "geometry": "17afc372c10572313cfca6b43763b8308af5a185a4cf500076d8e3982d27da83",
+      "binary": "c97d0624a6a0c691ee68704b8dd08d5542916807750b088e791cfd8b738d9595",
+      "legacy": "9e6c49b75061936d6b90ed9e72ef0711c6e3468d432989cc792ce69bd42cb2fa"
+    },
+    {
+      "name": "random-mixed-6",
+      "geometry": "9d438e7578a3d88a954fd4631e21c57ca621380c04c0563a63a466c4a04a8e70",
+      "binary": "24f5c5fa6deebba4f1e29258e4e60b0c272600a59871671a94393ba029a05b6a",
+      "legacy": "dee28b2acd1dfa72548af6f87b58a033a21ad5bc39cb311086bd3b174f5b31f0"
+    },
+    {
+      "name": "random-mixed-7",
+      "geometry": "78ec58d752b3bbb5f7918b1bddba709d111e74d53a4bd5db7bcc9b92640e788f",
+      "binary": "de8efe5cedc8ba9bbc8ad10e1909356c6687fc299646c49669503a4f5a055917",
+      "legacy": "d0c584f28e05a4501b47f73c581c1519e4579781ddd9c5b760c1c0066d4ebc8a"
+    },
+    {
+      "name": "random-mixed-8",
+      "geometry": "db8199784a73cf8db4c15e715ea625991ad558ca80a32aec3ce6d57799250237",
+      "binary": "38d55b2f43ac7ab563dad8b97e4a4bce975f3e09609962ec7cdf1cc98d66dc99",
+      "legacy": "0af9221f6f144f2a7713e6113333091a0a65cd7a36eaa916fc6bd134d70a29b9"
+    }
+  ]
+}
