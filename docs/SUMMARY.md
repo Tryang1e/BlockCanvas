@@ -1,26 +1,38 @@
-# 목차
+# 위키 전체 목차
 
-* [소개](README.md)
+## 처음 시작하기
 
-## 시작하기
+- [처음 이용하는 분께](/wiki/getting-started)
+- [회원가입과 로그인](/wiki/getting-started/signup)
+- [Minecraft·Discord 연결](/wiki/getting-started/account-linking)
+- [서버에 접속하기](/wiki/getting-started/connecting)
 
-* [개요](getting-started/README.md)
-* [회원가입](getting-started/signup.md)
-* [계정 연동](getting-started/account-linking.md)
-* [서버 접속](getting-started/connecting.md)
+## 건축 공간
 
-## 건축
+- [건축 대시보드 사용법](/wiki/building)
+- [플롯 관리](/wiki/building/plots)
+- [스키매틱 보관과 공유](/wiki/building/schematics)
+- [개인 월드 관리](/wiki/building/world-cloud)
 
-* [영토(플롯)](building/plots.md)
-* [월드 클라우드](building/world-cloud.md)
+## 사이트 이용
 
-## 레퍼런스
+- [내 대시보드](/wiki/website/dashboard)
+- [포트폴리오와 작품 공개](/wiki/website/portfolio)
+- [크리에이터 탐색](/wiki/website/explore)
+- [블루프린트 갤러리](/wiki/website/blueprints)
 
-* [인게임 명령어](reference/commands.md)
-* [등급·권한](reference/ranks.md)
+## 내 계정
 
-## 커뮤니티
+- [프로필 및 설정](/wiki/account/profile)
+- [계정과 보안](/wiki/account/security)
 
-* [코인](community/coins.md)
-* [규칙·매너](community/rules.md)
-* [도움말·문의](community/help.md)
+## 함께 이용하기
+
+- [코인과 상점](/wiki/community/coins)
+- [이용 규칙](/wiki/community/rules)
+- [문제 해결과 문의](/wiki/community/help)
+
+## 명령어와 권한
+
+- [인게임 명령어](/wiki/reference/commands)
+- [등급과 이용 권한](/wiki/reference/ranks)

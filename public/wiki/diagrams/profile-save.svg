@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="278" viewBox="0 0 760 278" role="img" aria-labelledby="save-title save-desc" focusable="false">
+  <title id="save-title">프로필 및 설정의 변경사항 저장 순서</title>
+  <desc id="save-desc">이름, 소개, 테마 등의 정보를 수정합니다. 컴퓨터 화면 오른쪽 아래에 나타나는 변경사항 저장하기 버튼을 누르고, 설정이 성공적으로 저장되었습니다라는 안내를 확인합니다. 수정한 값이 있을 때 저장 버튼이 나타나며, 버튼을 눌러야 변경사항이 저장됩니다.</desc>
+  <defs>
+    <marker id="save-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1 8 5 1 9" fill="none" stroke="#4e6547" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <style>
+      text { font-family: system-ui, 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif; fill: #263424; }
+      .heading { font-size: 26px; font-weight: 700; }
+      .label { font-size: 26px; font-weight: 700; text-anchor: middle; }
+      .button { font-size: 24px; font-weight: 700; fill: #fafbf7; text-anchor: middle; }
+      .note { font-size: 20px; font-weight: 500; text-anchor: middle; }
+      .number { font-size: 20px; font-weight: 700; fill: #4e6547; text-anchor: middle; }
+      .flow, .check { fill: none; stroke: #4e6547; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: none; stroke-dashoffset: 0; animation: save-line 0.65s ease-out 0.2s 1 both; }
+      .second { animation-delay: 0.8s; }
+      .check { stroke-width: 3; animation-delay: 1.3s; }
+      .finish { animation: save-reveal 0.6s ease-out 0.9s 1 both; }
+      @keyframes save-line { from { stroke-dasharray: 40; stroke-dashoffset: 40; } to { stroke-dasharray: 40; stroke-dashoffset: 0; } }
+      @keyframes save-reveal { from { opacity: 0.45; } to { opacity: 1; } }
+      @media (prefers-reduced-motion: reduce) {
+        .flow, .check, .finish { animation: none; }
+        .flow, .check { stroke-dasharray: none; stroke-dashoffset: 0; }
+        .finish { opacity: 1; }
+      }
+    </style>
+  </defs>
+  <rect x="1" y="1" width="758" height="276" rx="22" fill="#fafbf7" stroke="#dce3d4"/>
+  <text x="28" y="39" class="heading">프로필 및 설정 저장 순서</text>
+  <rect x="28" y="66" width="190" height="154" rx="12" fill="#ffffff" stroke="#dce3d4" stroke-width="2"/>
+  <rect x="250" y="66" width="278" height="154" rx="12" fill="#eef2e8" stroke="#dce3d4" stroke-width="2"/>
+  <text x="123" y="98" class="number">1</text>
+  <text x="123" y="139" class="label">정보 수정</text>
+  <rect x="48" y="160" width="150" height="38" rx="7" fill="#fafbf7" stroke="#dce3d4"/>
+  <text x="123" y="186" class="note">이름 · 소개</text>
+  <text x="389" y="98" class="number">2</text>
+  <text x="389" y="128" class="note">화면 오른쪽 아래</text>
+  <rect x="266" y="145" width="246" height="54" rx="9" fill="#4e6547"/>
+  <text x="389" y="180" class="button">변경사항 저장하기</text>
+  <g class="finish">
+    <rect x="560" y="66" width="172" height="154" rx="12" fill="#ffffff" stroke="#dce3d4" stroke-width="2"/>
+    <text x="646" y="98" class="number">3</text>
+    <circle cx="646" cy="129" r="18" fill="#eef2e8"/>
+    <path class="check" d="m637 129 6 6 12-13"/>
+    <text x="646" y="172" class="label">저장 완료</text>
+    <text x="646" y="202" class="note">성공 안내 확인</text>
+  </g>
+  <path class="flow" d="M224 143 H243" marker-end="url(#save-arrow)"/>
+  <path class="flow second" d="M534 143 H553" marker-end="url(#save-arrow)"/>
+  <text x="380" y="254" class="note">수정한 값이 있을 때 저장 버튼이 나타납니다.</text>
+</svg>

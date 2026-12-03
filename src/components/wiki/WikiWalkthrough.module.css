@@ -1,0 +1,51 @@
+.walkthrough { margin: 28px 0; padding: 20px 0 14px; border-top: 1px solid #deddd8; border-bottom: 1px solid #deddd8; color: #252626; background: #faf9f6; }
+.header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 22px; }
+.walkthrough .header .title { margin: 0; color: #252626; font-size: 15px; font-weight: 700; line-height: 1.6; }
+.walkthrough .header .hint { margin: 3px 0 0; color: #777873; font-size: 12px; line-height: 1.7; }
+.playback { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; gap: 6px; min-height: 44px; padding: 8px 10px; border: 1px solid #deddd8; border-radius: 4px; color: #595a56; background: transparent; font-size: 11px; font-weight: 600; cursor: pointer; transition: border-color 140ms ease, color 140ms ease; }
+.playback:hover { color: #252626; border-color: #999b94; }
+.media { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; align-items: center; margin: 0 0 22px; }
+.scene { position: relative; grid-area: 1 / 1; width: 100%; min-width: 0; visibility: hidden; opacity: 0; pointer-events: none; transition: opacity 200ms ease, visibility 0s 200ms; }
+.scene[data-active] { visibility: visible; opacity: 1; pointer-events: auto; transition: opacity 200ms ease, visibility 0s; }
+.scene > img { display: block; width: 100%; height: auto; }
+.annotation { position: absolute; inset: 0; display: block; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.outline { stroke: #c84535; stroke-width: 1.5px; }
+.clickRing { opacity: 0; stroke: #c84535; stroke-width: 1.5px; }
+.pointer { opacity: 0; }
+.pointer path { fill: #252626; stroke: #faf9f6; stroke-width: 1.5px; stroke-linejoin: round; }
+.hotspot { position: absolute; display: block; min-width: 44px; min-height: 44px; padding: 0; transform: translate(-50%, -50%); border: 0; border-radius: 3px; background: transparent; cursor: pointer; -webkit-tap-highlight-color: #c8453515; }
+.tabs { position: relative; display: grid; grid-template-columns: repeat(var(--tab-count), minmax(0, 1fr)); gap: 0; border-bottom: 1px solid #deddd8; }
+.tabs::after { position: absolute; bottom: -1px; left: 0; width: calc(100% / var(--tab-count)); height: 2px; background: linear-gradient(#c84535, #c84535) center / calc(100% - 16px) 2px no-repeat; transform: translateX(calc(var(--selected-tab) * 100%)); pointer-events: none; content: ''; transition: transform 180ms ease-out; }
+.tabs > button { position: relative; min-width: 0; min-height: 48px; padding: 10px 8px; border: 0; background: transparent; color: #70716c; font-size: 13px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; cursor: pointer; transition: color 140ms ease, background-color 140ms ease; }
+.tabs > button:hover { color: #252626; background: #eeede820; }
+.tabs > button[aria-selected='true'] { color: #a83429; }
+.detail { min-height: 104px; padding: 16px 0 0; }
+.walkthrough .detail .description { margin: 0; color: #464743; font-size: 14px; line-height: 1.85; word-break: keep-all; overflow-wrap: anywhere; }
+.walkthrough .detail .docLink { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 5px 0; color: #a83429; font-size: 12px; font-weight: 600; text-decoration: none; }
+.walkthrough .detail .docLink:hover { text-decoration: underline; text-underline-offset: 3px; }
+.walkthrough .note { margin: 8px 0 0; color: #81827c; font-size: 11px; line-height: 1.7; }
+.walkthrough button:focus-visible, .walkthrough a:focus-visible { outline: 2px solid #c84535; outline-offset: 3px; }
+
+@media (max-width: 480px) {
+  .walkthrough { margin: 24px 0; padding-top: 16px; }
+  .header { gap: 8px; margin-bottom: 18px; }
+  .walkthrough .header .title { font-size: 14px; }
+  .playback { gap: 4px; padding: 8px; }
+  .tabs > button { padding: 10px 4px; font-size: 12px; }
+  .detail { min-height: 134px; }
+  .walkthrough[data-wiki-walkthrough='building'] .detail { min-height: 108px; }
+  .walkthrough .detail .description { font-size: 13px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .annotation[data-animate] .outline { animation: wiki-target 900ms ease-out both; }
+  .annotation[data-animate] .pointer { animation: wiki-pointer 1400ms ease both; }
+  .annotation[data-animate] .clickRing { animation: wiki-click 600ms ease-out 650ms both; }
+  @keyframes wiki-target { from { stroke-opacity: .25; } to { stroke-opacity: 1; } }
+  @keyframes wiki-pointer { 0% { opacity: 0; transform: translate(20px, 14px); } 25%, 65% { opacity: 1; transform: translate(0, 0); } 100% { opacity: 0; transform: translate(0, 0); } }
+  @keyframes wiki-click { 0% { opacity: .8; transform: scale(.4); } 100% { opacity: 0; transform: scale(1.5); } }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .walkthrough *, .walkthrough *::before, .walkthrough *::after { animation: none !important; transition: none !important; }
+}
