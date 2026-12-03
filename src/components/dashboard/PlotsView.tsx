@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useMemo, useRef, useId, type ReactNode } from "react";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import gsap from "gsap";
 import {
   RefreshCw,
@@ -50,6 +51,12 @@ import { useRevalidateOnFocus } from "./useRevalidateOnFocus";
 import { useWorkspaceJump } from "./useWorkspaceJump";
 import { recoverFromDeploySkew } from "@/lib/deploySkew";
 import styles from "./PlotsView.module.css";
+
+// 새 타일 지도(BLOCKCANVAS_MAP_TILES=1)일 때만 내려받는다 — 꺼져 있으면 렌더러·작업자 코드가 이 화면 번들에 들어오지 않는다.
+const TilePlotMap = dynamic(() => import("./TilePlotMap"), {
+  ssr: false,
+  loading: () => <div className="overflow-hidden rounded-2xl border border-neutral-200 bg-white"><div className={`flex items-center justify-center bg-neutral-100 text-sm text-neutral-500 ${styles.mapCanvas}`}>지도를 불러오는 중…</div></div>,
+});
 
 const PLOT_WORLD = "plotworld";
 interface PlotMember {
@@ -179,6 +186,7 @@ export default function PlotsView({
   readOnly = false,
   balance = null,
   active = true,
+  mapTiles = false,
 }: {
   focusPlotId?: string | null;
   /** 같은 플롯을 외부에서 다시 명시적으로 선택할 때만 증가시키는 트리거 */
@@ -191,6 +199,8 @@ export default function PlotsView({
   /** 코인 잔액(부모 ServerDashboard 소유) — 구매 확인 단계 표시용 */
   balance?: number | null;
   active?: boolean;
+  /** 새 타일 지도 사용(서버 BLOCKCANVAS_MAP_TILES=1). 끄면 기존 Dynmap 지도 그대로. */
+  mapTiles?: boolean;
 }) {
   const [plots, setPlots] = useState<Plot[]>([]);
   const [pending, setPending] = useState<PendingTransfer[]>([]);
@@ -642,7 +652,22 @@ export default function PlotsView({
         <section ref={mapAreaRef} id={`${listId}-map`} tabIndex={-1} className={styles.mapArea} aria-label="플롯 지도">
           <div className={styles.mapLabel}><h3>위치 확인</h3><span>{selected ? `${plotWorldTitle(selected.world)} · ${selected.id}` : "목록에서 플롯을 선택하세요"}</span></div>
           <div className={styles.mapSurface}>
-            <EmbeddedWorldMap
+            {mapTiles ? <TilePlotMap
+              active={active}
+              world={selected?.world ?? PLOT_WORLD}
+              plotId={selected?.id ?? null}
+              x={selected?.centerX ?? undefined}
+              z={selected?.centerZ ?? undefined}
+              focusKey={`${selectedUid ?? "overview"}:${focusSeq}:${mapFocusSeq}`}
+              className={styles.mapCanvas}
+              onMarketCount={setMarketCount}
+              title={selected ? `선택된 플롯: ${selected.alias || selected.id}` : "플롯 지도"}
+              onClaim={handleClaim}
+              onBuyAuction={handleBuyAuction}
+              onManage={handleManage}
+              readOnly={readOnly}
+              balance={balance}
+            /> : <EmbeddedWorldMap
               active={active}
               world={selected?.world ?? PLOT_WORLD}
               x={selected?.centerX ?? 0}
@@ -659,7 +684,7 @@ export default function PlotsView({
               onManage={handleManage}
               readOnly={readOnly}
               balance={balance}
-            />
+            />}
           </div>
         </section>
 

@@ -337,7 +337,7 @@ export class TileMapRenderer {
     // Bake targets pair a texture with a same-sized depth renderbuffer, so both limits apply.
     this.maxTexture = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE) as number, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number);
     this.initGl();
-    this.centerOn(options.world.center.x, options.world.center.z, 2 * (window.devicePixelRatio || 1));
+    this.placeCamera(options.world.center.x, options.world.center.z, 2 * (window.devicePixelRatio || 1));
     this.band = chooseBand(this.cam.scale);
     this.bindInput();
     // Opt-in diagnostics for development (?debug): exposes texture/tile inspection helpers. ?lod=0 ignores baked LOD.
@@ -348,7 +348,7 @@ export class TileMapRenderer {
     const view = search?.get("view")?.split(",").map(Number);
     if (view && view.length >= 3 && view.every(Number.isFinite)) {
       this.rotation = ((view[3] ?? 0) & 3) as Rotation;
-      this.centerOn(view[0], view[1], Math.min(MAX_SCALE, Math.max(MIN_SCALE, view[2])));
+      this.placeCamera(view[0], view[1], Math.min(MAX_SCALE, Math.max(MIN_SCALE, view[2])));
       this.band = chooseBand(this.cam.scale);
     }
     void this.start();
@@ -528,10 +528,21 @@ export class TileMapRenderer {
   }
 
   // ------------------------------------------------------------------ camera + input
-  /** Centres the camera on world (x, z) at y = 64 in the current rotation. */
-  private centerOn(x: number, z: number, scale = this.cam.scale) {
+  /** Puts the camera centre on world (x, z) at y = 64 in the current rotation; asks for no frame. */
+  private placeCamera(x: number, z: number, scale = this.cam.scale) {
     const [rx, rz] = rotateXZ(x, z, this.rotation);
     this.cam = { sx: rx - rz, sy: (rx + rz) / 2 - 64 * V, scale };
+  }
+
+  /**
+   * Centres the view on world (x, z) (at y = 64, the height the camera centre is kept at), at `scale`
+   * device pixels per screen unit (clamped to the zoom range) or the current scale. For a deep link or a
+   * selection: called right after construction, the first frame already draws this view.
+   */
+  centerOn(x: number, z: number, scale?: number) {
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return;
+    this.placeCamera(x, z, scale === undefined || !Number.isFinite(scale) ? this.cam.scale : Math.min(MAX_SCALE, Math.max(MIN_SCALE, scale)));
+    this.requestFrame();
   }
   private centerWorld(): [number, number] {
     const [rx, rz] = groundAt(this.cam.sx, this.cam.sy, 64);
@@ -583,7 +594,7 @@ export class TileMapRenderer {
   rotateBy(delta: number) {
     const [x, z] = this.centerWorld();
     this.rotation = (((this.rotation + delta) % 4) + 4) % 4 as Rotation;
-    this.centerOn(x, z);
+    this.placeCamera(x, z);
     this.visibleKey = "";
     this.requestFrame();
   }

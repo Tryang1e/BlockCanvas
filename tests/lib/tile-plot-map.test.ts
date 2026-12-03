@@ -1,0 +1,286 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import ts from "typescript";
+import React, { act, type ComponentType } from "react";
+import { JSDOM } from "jsdom";
+import * as plotsModule from "../../src/lib/map-tiles/client/plots.ts";
+import * as plotMapModule from "../../src/lib/map-tiles/client/plot-map.ts";
+import * as plotWorldsModule from "../../src/lib/plotWorlds.ts";
+import { V, rotateXZ, type Rotation } from "../../src/lib/map-tiles/client/projection.ts";
+import type { MapPlotOverlay } from "../../src/lib/map-explorer.ts";
+
+const require = createRequire(import.meta.url);
+type Status = MapPlotOverlay["status"];
+type Purchase = (plotId: string, world: string) => Promise<{ success: boolean; error?: string }>;
+
+/**
+ * The WebGL renderer replaced by a recorder: client point (x, y) is world (x, z) = (x, y), so picks are easy to
+ * aim, and view() is the view the real renderer would report for its camera centre.
+ */
+class FakeRenderer {
+  static instances: FakeRenderer[] = [];
+  readonly calls: unknown[][] = [];
+  center: [number, number];
+  scale = 2; rotation: Rotation = 0; destroyed = false;
+  constructor(readonly options: { world: { name: string; center: { x: number; z: number } }; onView: (view: unknown) => void; onStatus: (status: unknown) => void }) {
+    FakeRenderer.instances.push(this);
+    this.center = [options.world.center.x, options.world.center.z];
+  }
+  centerOn(x: number, z: number, scale?: number) { this.calls.push(["centerOn", x, z, scale]); this.center = [x, z]; if (scale !== undefined) this.scale = scale; }
+  zoomBy(factor: number) { this.calls.push(["zoomBy", factor]); this.scale *= factor; }
+  rotateBy(delta: number) { this.calls.push(["rotateBy", delta]); this.rotation = (((this.rotation + delta) % 4) + 4) % 4 as Rotation; }
+  worldAt(clientX: number, clientY: number) { return [clientX, clientY]; }
+  view() {
+    const [rx, rz] = rotateXZ(this.center[0], this.center[1], this.rotation);
+    return { sx: rx - rz, sy: (rx + rz) / 2 - 64 * V, scale: this.scale, rotation: this.rotation, width: 800, height: 600, dpr: 1 };
+  }
+  destroy() { this.destroyed = true; }
+}
+
+/** The plot feed (/api/map/plots every 15 s) replaced by a store the test publishes snapshots to. */
+const EMPTY: MapPlotOverlay[] = [];
+let snapshots: Record<string, MapPlotOverlay[]> = {};
+const listeners = new Set<() => void>();
+const hookCalls: [string | undefined, boolean][] = [];
+function publish(world: string, plots: MapPlotOverlay[]) { snapshots = { ...snapshots, [world]: plots }; for (const listener of listeners) listener(); }
+function useNativeMapPlots(world: string | undefined, enabled: boolean) {
+  const current = React.useSyncExternalStore(listener => { listeners.add(listener); return () => { listeners.delete(listener); }; }, () => snapshots);
+  hookCalls.push([world, enabled]);
+  return { plots: enabled && world ? current[world] ?? EMPTY : EMPTY, error: "", loading: false, refresh: () => {} };
+}
+
+/** The menu replaced by a recorder of its props: what it was given and the callbacks it would call. */
+let menuProps: Record<string, unknown> | null = null;
+const menuSelections = new Set<unknown>();
+function FakeMenu(props: Record<string, unknown>) {
+  menuProps = props;
+  menuSelections.add(props.selection);
+  return React.createElement("div", { "data-testid": "plot-menu" });
+}
+
+const TILE_WORLDS = [
+  { name: "plot_300", title: "plot_300", center: { x: 0, y: 64, z: 0 }, minY: -64, height: 384, bounds: null, tiles: 100 },
+  { name: "plotworld", title: "plotworld", center: { x: 10, y: 64, z: 20 }, minY: -64, height: 384, bounds: null, tiles: 100 },
+  { name: "w_private", title: "my world", center: { x: 0, y: 64, z: 0 }, minY: -64, height: 384, bounds: null, tiles: 5 },
+];
+
+// Loads the component with its renderer, plot feed and menu replaced; plot geometry and gesture rules are the real modules.
+function loadComponent() {
+  const source = readFileSync(new URL("../../src/components/dashboard/TilePlotMap.tsx", import.meta.url), "utf8");
+  const output = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const loaded = { exports: {} as { default: ComponentType<Record<string, unknown>> } };
+  const modules: Record<string, unknown> = {
+    "@/app/map/useNativeMapPlots": { useNativeMapPlots },
+    "@/lib/map-tiles/client/plots": plotsModule,
+    "@/lib/map-tiles/client/plot-map": plotMapModule,
+    "@/lib/map-tiles/client/renderer": { TileMapRenderer: FakeRenderer },
+    "@/lib/map-tiles/client/retry": { fetchWithRetry: async () => ({ ok: true, json: async () => ({ worlds: TILE_WORLDS }) }) },
+    "@/lib/plotWorlds": plotWorldsModule,
+    "./MapPlotContextMenu": { default: FakeMenu },
+  };
+  const localRequire = (name: string) => {
+    if (name in modules) return modules[name];
+    if (["react", "react/jsx-runtime", "lucide-react"].includes(name)) return require(name);
+    throw new Error(`Unexpected dependency: ${name}`);
+  };
+  new Function("require", "module", "exports", output)(localRequire, loaded, loaded.exports);
+  return loaded.exports.default;
+}
+
+const plot = (id: string, status: Status, minX: number, minZ: number, size = 300, world = "plot_300"): MapPlotOverlay =>
+  ({ id, world, status, owner: status === "empty" ? "" : "someone", price: status === "owned" ? 0 : 500, minX, minZ, maxX: minX + size, maxZ: minZ + size });
+// plot_300 in client coordinates (FakeRenderer.worldAt): 0;0 owned at 0..300, 1;0 for sale at 300..600, 2;0 auctioned at 600..900.
+const PLOT_300 = [plot("0;0", "owned", 0, 0), plot("1;0", "empty", 300, 0), plot("2;0", "auction", 600, 0)];
+
+test("tile plot map: deep link centring, picking by click / right click / long press / Enter, drags ignored, purchase flow", async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: "http://localhost", pretendToBeVisual: true });
+  const window = dom.window;
+  // The overlay's 2D context records strokes; the map canvas sits at (0, 0), 800 x 500 CSS px.
+  const strokes: { width: number; color: string }[] = [];
+  window.HTMLCanvasElement.prototype.getContext = function () {
+    const context = { lineWidth: 1, strokeStyle: "", fillStyle: "", font: "", textBaseline: "",
+      stroke() { strokes.push({ width: context.lineWidth, color: context.strokeStyle }); },
+      clearRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, fillRect() {}, fillText() {}, measureText: () => ({ width: 10 }) };
+    return context;
+  } as never;
+  window.HTMLCanvasElement.prototype.getBoundingClientRect = () => ({ left: 0, top: 0, right: 800, bottom: 500, width: 800, height: 500, x: 0, y: 0, toJSON() {} }) as DOMRect;
+  const globals = {
+    window, document: window.document, HTMLElement: window.HTMLElement, Node: window.Node, navigator: window.navigator,
+    requestAnimationFrame: window.requestAnimationFrame.bind(window), IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const previous = new Map(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(window.document.getElementById("root")!);
+  try {
+    const TilePlotMap = loadComponent();
+    const purchases: string[][] = [];
+    const markets: (number | null)[] = [];
+    let claimResult = { success: true };
+    const onClaim: Purchase = async (id, world) => { purchases.push(["claim", id, world]); return claimResult; };
+    const onBuyAuction: Purchase = async (id, world) => { purchases.push(["auction", id, world]); return { success: true }; };
+    const onMarketCount = (count: number | null) => { markets.push(count); };
+    const base = { world: "plot_300", plotId: "1;0", x: 451, z: 149, focusKey: "plot_300:1;0:0:1", active: true, onClaim, onBuyAuction, onMarketCount, balance: 900, readOnly: false };
+    const render = async (props: Record<string, unknown>) => { await act(async () => root.render(React.createElement(TilePlotMap, { ...base, ...props }))); await act(async () => {}); };
+    const canvas = () => window.document.querySelector<HTMLCanvasElement>("canvas[tabindex]")!;
+    const fire = async (event: Event) => { await act(async () => { canvas().dispatchEvent(event); }); return event; };
+    const down = (x: number, y: number, pointerType = "mouse", pointerId = 1, isPrimary = true, button = 0) =>
+      fire(new window.PointerEvent("pointerdown", { bubbles: true, clientX: x, clientY: y, pointerType, pointerId, isPrimary, button }));
+    const move = (x: number, y: number, pointerType = "mouse", pointerId = 1) => fire(new window.PointerEvent("pointermove", { bubbles: true, clientX: x, clientY: y, pointerType, pointerId, isPrimary: true }));
+    const up = (x: number, y: number, pointerType = "mouse", pointerId = 1) => fire(new window.PointerEvent("pointerup", { bubbles: true, clientX: x, clientY: y, pointerType, pointerId, isPrimary: true }));
+    const click = (x: number, y: number) => fire(new window.MouseEvent("click", { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 }));
+    const contextMenu = (x: number, y: number) => fire(new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 2 }));
+    const menuPlot = () => (menuProps && window.document.querySelector('[data-testid="plot-menu"]') ? (menuProps.selection as { plot: MapPlotOverlay }).plot : null);
+    const dismiss = async () => { await act(async () => (menuProps!.onDismiss as () => void)()); };
+    const renderer = () => FakeRenderer.instances.at(-1)!;
+
+    // Deep link (?p=plot_300:1;0): the first renderer is for the plot's world and goes to the list's centre before any frame...
+    await render({});
+    assert.equal(FakeRenderer.instances.length, 1);
+    assert.equal(renderer().options.world.name, "plot_300");
+    assert.deepEqual(renderer().calls, [["centerOn", 451, 149, undefined]]);
+    assert.ok(hookCalls.some(([world, enabled]) => world === "plot_300" && enabled), "the plot layer is on by default");
+    assert.ok(!window.document.body.textContent!.includes("my world"), "private worlds are not offered on the plot map");
+    // ...and, once the plot layer has the plot, to the plot's middle, fitted: 600 x 300 screen units in 800 x 500 px at 80%.
+    await act(async () => publish("plot_300", PLOT_300));
+    assert.deepEqual(renderer().calls.at(-1), ["centerOn", 450, 150, (800 * 0.8) / 600]);
+    assert.equal(markets.at(-1), 1, "one empty plot for sale");
+    const centred = renderer().calls.length;
+    await act(async () => publish("plot_300", [...PLOT_300]));
+    assert.equal(renderer().calls.length, centred, "a later snapshot does not pull the map back");
+
+    // A frame draws the outlines; the selected plot is the thick one.
+    await act(async () => renderer().options.onView(renderer().view()));
+    const overlay = window.document.querySelector<HTMLCanvasElement>('canvas[aria-hidden="true"]')!;
+    assert.equal(overlay.width, 800);
+    assert.ok(strokes.some(stroke => stroke.width === 3 && stroke.color === plotsModule.PLOT_COLORS.empty), "the selected (empty) plot is outlined thick");
+
+    // A still click opens the menu of the plot under it.
+    await down(350, 100); await up(350, 100); await click(350, 100);
+    assert.equal(menuPlot()?.id, "1;0");
+    assert.equal(menuProps!.balance, 900);
+    assert.deepEqual([(menuProps!.selection as { clientX: number }).clientX, (menuProps!.selection as { clientY: number }).clientY], [350, 100]);
+    await dismiss();
+    assert.equal(menuPlot(), null);
+    // A drag picks nothing, even one that returns to where it began; empty ground closes the menu.
+    await down(350, 100); await move(362, 100); await move(350, 100); await up(350, 100); await click(350, 100);
+    assert.equal(menuPlot(), null, "drag");
+    await down(650, 100); await up(650, 100); await click(650, 100);
+    assert.equal(menuPlot()?.id, "2;0");
+    await down(950, 100); await up(950, 100); await click(950, 100);
+    assert.equal(menuPlot(), null, "no plot there");
+    // A finger wobbles more than a mouse, and a second finger makes a pinch.
+    await down(350, 100, "touch"); await move(358, 100, "touch"); await up(358, 100, "touch"); await click(358, 100);
+    assert.equal(menuPlot()?.id, "1;0", "8px of finger wobble is a tap");
+    await dismiss();
+    await down(350, 100, "touch"); await down(500, 200, "touch", 2, false); await up(350, 100, "touch"); await click(350, 100);
+    assert.equal(menuPlot(), null, "pinch");
+
+    // A right click opens the menu instead of the browser's; a right-button drag does not.
+    await down(100, 100, "mouse", 1, true, 2); await up(100, 100);
+    assert.equal((await contextMenu(100, 100)).defaultPrevented, true);
+    assert.equal(menuPlot()?.id, "0;0");
+    await dismiss();
+    await down(100, 100, "mouse", 1, true, 2); await move(130, 100); await up(130, 100);
+    assert.equal((await contextMenu(130, 100)).defaultPrevented, true);
+    assert.equal(menuPlot(), null, "right-button drag");
+
+    // A finger held still opens the menu once: neither the browser's contextmenu nor the release click opens it again.
+    menuSelections.clear();
+    await down(400, 150, "touch");
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, plotMapModule.LONG_PRESS_MS + 80)); });
+    assert.equal(menuPlot()?.id, "1;0", "long press");
+    assert.equal((await contextMenu(400, 150)).defaultPrevented, true);
+    await up(400, 150, "touch"); await click(400, 150);
+    assert.equal(menuSelections.size, 1, "opened once");
+    await dismiss();
+    // A finger that moves before the hold is up is a drag.
+    await down(400, 150, "touch"); await move(430, 150, "touch");
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, plotMapModule.LONG_PRESS_MS + 80)); });
+    assert.equal(menuPlot(), null, "drag, not a long press");
+    await up(430, 150, "touch");
+
+    // Enter opens the menu of the plot in the middle of the view (client 400, 250 here).
+    const enter = await fire(new window.KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter" }));
+    assert.equal(enter.defaultPrevented, true);
+    assert.equal(menuPlot()?.id, "1;0");
+    assert.equal((await contextMenu(0, 0)).defaultPrevented, true);
+    assert.equal(menuPlot()?.id, "1;0", "the contextmenu a menu key may also send does not re-pick");
+    // Fullscreen shows only the map element, so the menu goes inside it there, and back to the page after.
+    assert.equal(menuProps!.container, null);
+    const holder = window.document.querySelector("[data-lenis-prevent]")!;
+    const fullscreen = async (element: Element | null) => {
+      Object.defineProperty(window.document, "fullscreenElement", { configurable: true, get: () => element });
+      await act(async () => { window.document.dispatchEvent(new window.Event("fullscreenchange")); });
+    };
+    await fullscreen(holder);
+    assert.equal(menuProps!.container, holder);
+    await fullscreen(null);
+    assert.equal(menuProps!.container, null);
+
+    // Purchase: the menu's buy goes to the dashboard's handler with the plot's own id and world...
+    claimResult = { success: false };
+    await act(async () => { await (menuProps!.onClaim as Purchase)("1;0", "plot_300"); });
+    assert.deepEqual(purchases.at(-1), ["claim", "1;0", "plot_300"]);
+    assert.equal(markets.at(-1), 1, "a failed purchase changes nothing");
+    claimResult = { success: true };
+    await act(async () => { await (menuProps!.onClaim as Purchase)("1;0", "plot_300"); });
+    // ...and a success shows the plot as owned at once, though the snapshot still shows it for sale.
+    assert.equal(markets.at(-1), 0, "bought: no longer offered");
+    await act(async () => publish("plot_300", [...PLOT_300]));
+    assert.equal(markets.at(-1), 0, "held while the snapshot is stale");
+    await act(async () => publish("plot_300", PLOT_300.map(entry => entry.id === "1;0" ? { ...entry, status: "owned" as const } : entry)));
+    await act(async () => publish("plot_300", [...PLOT_300]));
+    assert.equal(markets.at(-1), 1, "after the snapshot caught up, a plot for sale again shows as such");
+    await act(async () => { await (menuProps!.onBuyAuction as Purchase)("2;0", "plot_300"); });
+    assert.deepEqual(purchases.at(-1), ["auction", "2;0", "plot_300"]);
+
+    // A new selection (another world) closes the menu, shows that world and centres its plot.
+    await render({ world: "plotworld", plotId: "3;3", x: 70, z: 70, focusKey: "plotworld:3;3:0:2" });
+    assert.equal(menuPlot(), null);
+    const plotworld = renderer();
+    assert.equal(plotworld.options.world.name, "plotworld");
+    assert.equal(FakeRenderer.instances[0].destroyed, true, "the previous world's renderer is gone");
+    assert.deepEqual(plotworld.calls, [["centerOn", 70, 70, undefined]]);
+    await act(async () => publish("plotworld", [plot("3;3", "owned", 48, 48, 42, "plotworld")]));
+    assert.deepEqual(plotworld.calls.at(-1), ["centerOn", 69, 69, 4], "a small plot is not zoomed closer than the cap");
+
+    // A world picked by hand keeps its own view: rotated and moved, left, and come back to.
+    await fire(new window.PointerEvent("pointerdown", { bubbles: true, clientX: 5, clientY: 5, pointerType: "mouse", pointerId: 1, isPrimary: true }));
+    const rotate = window.document.querySelector<HTMLButtonElement>('button[aria-label="오른쪽으로 회전 (E)"]')!;
+    await act(async () => renderer().options.onStatus({ phase: "ready", visible: 1, baked: 1, rotation: 0, center: { x: 0, z: 0 } }));
+    await act(async () => rotate.click());
+    assert.deepEqual(plotworld.calls.at(-1), ["rotateBy", 1]);
+    plotworld.center = [123, 456];
+    const select = window.document.querySelector<HTMLSelectElement>('select[aria-label="플롯 지도 월드"]')!;
+    assert.deepEqual([...select.options].map(option => option.value), ["plotworld", "plot_300"]);
+    await act(async () => { select.value = "plot_300"; select.dispatchEvent(new window.Event("change", { bubbles: true })); });
+    assert.equal(plotworld.destroyed, true);
+    assert.equal(renderer().options.world.name, "plot_300");
+    await act(async () => { select.value = "plotworld"; select.dispatchEvent(new window.Event("change", { bubbles: true })); });
+    const back = renderer().calls;
+    assert.deepEqual(back[0], ["rotateBy", 1]);
+    assert.equal(back[1][0], "centerOn");
+    assert.ok(Math.abs((back[1][1] as number) - 123) < 1e-9 && Math.abs((back[1][2] as number) - 456) < 1e-9, "back where it was left");
+
+    // Closing the tab drops the map and the count; a world without tiles says so instead of drawing.
+    await render({ world: "plotworld", plotId: "3;3", x: 70, z: 70, focusKey: "plotworld:3;3:0:2", active: false });
+    assert.equal(renderer().destroyed, true);
+    assert.equal(markets.at(-1), null);
+    const count = FakeRenderer.instances.length;
+    await render({ world: "plot_1000", plotId: "0;0", x: 500, z: 500, focusKey: "plot_1000:0;0:0:3" });
+    assert.equal(FakeRenderer.instances.length, count, "no renderer without tiles");
+    assert.match(window.document.body.textContent!, /1000×1000 플롯 지도는 아직 준비되지 않았습니다/);
+  } finally {
+    await act(async () => root.unmount());
+    dom.window.close();
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+});

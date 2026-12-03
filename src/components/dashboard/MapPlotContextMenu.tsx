@@ -29,6 +29,7 @@ export default function MapPlotContextMenu({
   onManage,
   readOnly = false,
   balance = null,
+  container = null,
 }: {
   selection: MapPlotSelection;
   onDismiss: () => void;
@@ -40,6 +41,8 @@ export default function MapPlotContextMenu({
   readOnly?: boolean;
   /** 코인 잔액(null=미연동/미확인) — 구매 확인 단계에 표시. 최종 검증은 서버가 한다. */
   balance?: number | null;
+  /** 메뉴를 붙일 요소(기본 document.body). 전체 화면인 지도는 그 요소 밖이 보이지 않아 지도 요소를 넘긴다. */
+  container?: Element | null;
 }) {
   const menu = { ...selection.plot, plotId: selection.plot.id };
   const menuRef = useRef<HTMLDivElement>(null);
@@ -252,7 +255,7 @@ export default function MapPlotContextMenu({
           </>
         )}
       </div>
-    </div>, document.body
+    </div>, container ?? document.body
   );
 }
 

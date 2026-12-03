@@ -117,6 +117,8 @@ export default async function MinecraftStudioPage({
       viewAs={viewAs}
       readOnly={!isOwner}
       initial={initial}
+      // 새 타일 지도(시험 단계) — 켜져 있을 때만 플롯 지도가 Dynmap 대신 이것을 쓴다(운영 기본값은 꺼짐).
+      mapTiles={process.env.BLOCKCANVAS_MAP_TILES === '1'}
     />
   )
 }

@@ -254,6 +254,7 @@ export default function ServerDashboard({
   viewAs,
   readOnly = false,
   initial = null,
+  mapTiles = false,
 }: {
   userName: string;
   userHandle: string;
@@ -267,6 +268,8 @@ export default function ServerDashboard({
   readOnly?: boolean;
   // page.tsx SSR 프리페치(DB-only 5조회) — 있으면 첫 렌더부터 목록이 채워진 채 시작.
   initial?: ServerDashboardInitial | null;
+  // 플롯 지도를 새 타일 지도로(서버 BLOCKCANVAS_MAP_TILES=1). 끄면 기존 Dynmap 지도.
+  mapTiles?: boolean;
 }) {
   // 등급 전송속도 배수(creator 이상 2배) — 업로드 페이싱·ETA 표시에 반영. 다운로드는 서버 라우트가 재적용(권위).
   const speedMult = transferMultiplier(userRole);
@@ -1326,7 +1329,7 @@ export default function ServerDashboard({
           {/* PlotsView 는 탭 전환 시 언마운트하지 않고 hidden 토글(keep-alive) —
               지도·플롯 데이터·필터 상태가 유지돼 되돌아와도 재로딩이 없다. */}
           <section id="build-panel-plots" data-plot-panel role="tabpanel" aria-labelledby="build-tab-plots" tabIndex={0} hidden={view !== "plots"} className={workspaceStyles.panel}>
-            <PlotsView active={view === "plots"} focusPlotId={focusPlotId} onSelectionChange={setFocusPlotId} onClaimed={load} viewAs={viewAs} readOnly={readOnly} balance={balance} />
+            <PlotsView active={view === "plots"} focusPlotId={focusPlotId} onSelectionChange={setFocusPlotId} onClaimed={load} viewAs={viewAs} readOnly={readOnly} balance={balance} mapTiles={mapTiles} />
           </section>
           {!readOnly && <section id="build-panel-schematic" role="tabpanel" aria-labelledby="build-tab-schematic" tabIndex={0} hidden={view !== "schematic"} className={workspaceStyles.panel}>
             {schematicsVisited && <SchematicsView active={view === "schematic"} />}
