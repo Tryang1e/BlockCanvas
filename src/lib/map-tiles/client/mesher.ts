@@ -85,6 +85,14 @@ export type TileMesh = {
 export const VERTEX_BYTES = 20;
 const SHADE_TOP = 1, SHADE_BOTTOM = 0.5, SHADE_X = 0.6, SHADE_Z = 0.8;
 const VIEW_X = D, VIEW_Y = 0.5, VIEW_Z = D; // unit vector toward the camera (projection.ts VIEW_DIR)
+/**
+ * visitFaces view for meshes drawn from any free-camera angle (camera.ts: any yaw, pitch 30° to 90°):
+ * corners stay unrotated and every face such a camera can see is kept — all but the ones facing down
+ * more steeply than the lowest pitch looks up at them (bottom faces).
+ */
+export const ANY_VIEW = 4;
+export type FaceView = Rotation | typeof ANY_VIEW;
+const LOW_PITCH_SIN = 0.5, LOW_PITCH_COS = Math.sqrt(3) / 2;
 
 // Record flags (native/map-extract/README.md): bit0 topmost block of its column, bit1 waterlogged.
 const RECORD_TOP = 1, RECORD_WATERLOGGED = 2;
@@ -205,7 +213,7 @@ const closeBounds = (b: Bounds, faces: number): Bounds => (faces ? b : { sx0: 0,
 
 /** One face handed to visitFaces callbacks. The same object is overwritten for every face. */
 export type VisibleFace = {
-  /** x', y, z' of 4 corners in rotated tile-local space (projection.ts rotateLocal). */
+  /** x', y, z' of 4 corners in rotated tile-local space (projection.ts rotateLocal); unrotated x, y, z for ANY_VIEW. */
   corners: Float64Array;
   /** Atlas u, v (0..1) of the 4 corners. */
   uvs: Float64Array;
@@ -217,7 +225,8 @@ export type VisibleFace = {
 };
 
 /**
- * Calls `visit` for every face of the tile that can face the camera in `rotation`, in record order.
+ * Calls `visit` for every face of the tile that can face the camera in `rotation` (any free camera for
+ * ANY_VIEW), in record order.
  * Shared by the GPU mesh builder and the far-view rasterizer so both shade identically.
  *
  * Beyond the records' own models it follows the game where the tile format is silent:
@@ -229,7 +238,7 @@ export type VisibleFace = {
  * - a fluid cell that is covered (no visible surface) fills its whole block, so stacked water or
  *   lava sides show no gaps under each level's 14/16 surface height.
  */
-export function visitFaces(tile: DecodedTile, context: MeshContext, rotation: Rotation, visit: (face: VisibleFace) => void, rims: NeighbourRims | null = null) {
+export function visitFaces(tile: DecodedTile, context: MeshContext, rotation: FaceView, visit: (face: VisibleFace) => void, rims: NeighbourRims | null = null) {
   const { registry, waterModel } = context;
   const stride = registry.cellStride, cellSize = registry.cellSize, columns = registry.cellColumns, atlas = registry.atlasSize;
   const paletteModels = tile.states.map(state => context.model(state));
@@ -271,7 +280,7 @@ export function visitFaces(tile: DecodedTile, context: MeshContext, rotation: Ro
       // Camera test in rotated space: n' = R(n); see rotateXZ.
       const rx = rotation === 1 ? -nz : rotation === 2 ? -nx : rotation === 3 ? nz : nx;
       const rz = rotation === 1 ? nx : rotation === 2 ? -nz : rotation === 3 ? -nx : nz;
-      if (rx * VIEW_X + ny * VIEW_Y + rz * VIEW_Z <= 1e-4) continue; // never faces the camera in this rotation
+      if (rotation === ANY_VIEW ? Math.max(ny, LOW_PITCH_COS * Math.hypot(nx, nz) + LOW_PITCH_SIN * ny) <= 1e-4 : rx * VIEW_X + ny * VIEW_Y + rz * VIEW_Z <= 1e-4) continue; // never faces the camera in this view
       const material = model[1 + f] as number;
       const cell = material & 4095, tint = (material >> 12) & 7, alpha = (material >> 15) & 3, emissive = (material >> 17) & 15;
       let shade = nx * nx * SHADE_X + nz * nz * SHADE_Z + ny * ny * (ny > 0 ? SHADE_TOP : SHADE_BOTTOM);

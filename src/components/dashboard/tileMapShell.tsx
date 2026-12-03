@@ -3,7 +3,7 @@
 // Shared parts of the dashboard maps on the tile renderer (TilePlotMap, TileWorldMap): the world list, one
 // renderer per shown world with its view kept across tab switches, fullscreen, and the move buttons.
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
-import { Crosshair, Minus, Plus, RotateCcw, RotateCw } from "lucide-react";
+import { Compass, Crosshair, Minus, Plus, RotateCcw, RotateCw } from "lucide-react";
 import { viewCenter } from "@/lib/map-tiles/client/plot-map";
 import { TileMapRenderer, type MapView, type MapWorldInfo, type RendererStatus } from "@/lib/map-tiles/client/renderer";
 import { fetchWithRetry } from "@/lib/map-tiles/client/retry";
@@ -11,8 +11,8 @@ import { fetchWithRetry } from "@/lib/map-tiles/client/retry";
 /** A world of /api/map-tiles/worlds: one the viewer may read that has tiles. */
 export type TileWorld = MapWorldInfo & { title: string; tiles: number };
 export type RendererHandle = { world: string; renderer: TileMapRenderer };
-/** Where a map was when it closed (tab switch) or another world was picked, to come back to. */
-type SavedView = { x: number; z: number; scale: number; rotation: number };
+/** Where a map was when it closed (tab switch) or another world was picked, to come back to (a free camera's angles too). */
+type SavedView = { x: number; z: number; scale: number; rotation: number; yaw: number; pitch: number };
 
 export const mapButtonClass = "inline-flex h-8 min-w-8 items-center justify-center gap-1 rounded-lg border border-neutral-200 bg-white px-2 text-xs font-semibold text-neutral-600 hover:bg-neutral-50 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-emerald-600";
 
@@ -71,12 +71,13 @@ export function useTileRenderer({ canvasRef, rendererRef, world, active, attempt
     const views = savedViews.current, saved = views.get(world.name);
     if (saved) {
       if (saved.rotation) renderer.rotateBy(saved.rotation);
+      if (saved.yaw !== saved.rotation * 90 || saved.pitch !== 30) renderer.orbitTo(saved.yaw, saved.pitch, false);
       renderer.centerOn(saved.x, saved.z, saved.scale);
     }
     onCreated?.(!!saved);
     return () => {
       const view = renderer.view(), [cx, cz] = viewCenter(view);
-      views.set(world.name, { x: cx, z: cz, scale: view.scale, rotation: view.rotation });
+      views.set(world.name, { x: cx, z: cz, scale: view.scale, rotation: view.rotation, yaw: view.yaw, pitch: view.pitch });
       renderer.destroy();
       rendererRef.current = null;
       onView?.(null);
@@ -106,22 +107,30 @@ export function useMapFullscreen(holderRef: RefObject<HTMLElement | null>) {
   return { host, notice, toggle };
 }
 
-/** The status bar's left text: connecting, drawing (tiles drawn / on screen), or where the map is. */
+/** The status bar's left text: connecting, drawing (tiles drawn / on screen), or where the map is and which way it looks. */
 export function mapProgress(status: RendererStatus | null): string {
   if (!status || status.phase === "loading") return "지도 연결 중…";
   if (status.visible > status.baked) return `지도 그리는 중 ${status.baked}/${status.visible}`;
-  return `X ${status.center.x.toLocaleString("ko-KR")} · Z ${status.center.z.toLocaleString("ko-KR")} · ${status.rotation * 90}°`;
+  const angle = status.free ? `${Math.round(status.yaw) % 360}°${Math.round(status.pitch) !== 30 ? ` · 기울기 ${Math.round(status.pitch)}°` : ""}` : `${status.rotation * 90}°`;
+  return `X ${status.center.x.toLocaleString("ko-KR")} · Z ${status.center.z.toLocaleString("ko-KR")} · ${angle}`;
 }
 
-/** Zoom out / in, rotate left / right, and back to the centre; `move` runs a move on the map (and drops a pending selection). */
-export function MapMoveButtons({ ready, move, onRecenter, recenterLabel }: {
-  ready: boolean; move: (action: (map: TileMapRenderer) => void) => void; onRecenter: () => void; recenterLabel: string;
+/** How to turn the map freely, for hints and titles. */
+export const FREE_TURN_HINT = "가운데 버튼(또는 Alt)을 누른 채 끌면 자유롭게 돌리고 기울입니다";
+
+/**
+ * Zoom out / in, rotate left / right, back to the standard view (while turned freely), and back to the
+ * centre; `move` runs a move on the map (and drops a pending selection).
+ */
+export function MapMoveButtons({ ready, free = false, move, onRecenter, recenterLabel }: {
+  ready: boolean; free?: boolean; move: (action: (map: TileMapRenderer) => void) => void; onRecenter: () => void; recenterLabel: string;
 }) {
   return <>
     <button type="button" className={mapButtonClass} aria-label="지도 축소" title="지도 축소" disabled={!ready} onClick={() => move(map => map.zoomBy(1 / 1.5))}><Minus size={14} /></button>
     <button type="button" className={mapButtonClass} aria-label="지도 확대" title="지도 확대" disabled={!ready} onClick={() => move(map => map.zoomBy(1.5))}><Plus size={14} /></button>
-    <button type="button" className={mapButtonClass} aria-label="왼쪽으로 회전 (Q)" title="왼쪽으로 회전 (Q)" disabled={!ready} onClick={() => move(map => map.rotateBy(-1))}><RotateCcw size={14} /></button>
-    <button type="button" className={mapButtonClass} aria-label="오른쪽으로 회전 (E)" title="오른쪽으로 회전 (E)" disabled={!ready} onClick={() => move(map => map.rotateBy(1))}><RotateCw size={14} /></button>
+    <button type="button" className={mapButtonClass} aria-label="왼쪽으로 회전 (Q)" title={`왼쪽으로 회전 (Q) · ${FREE_TURN_HINT}`} disabled={!ready} onClick={() => move(map => map.rotateBy(-1))}><RotateCcw size={14} /></button>
+    <button type="button" className={mapButtonClass} aria-label="오른쪽으로 회전 (E)" title={`오른쪽으로 회전 (E) · ${FREE_TURN_HINT}`} disabled={!ready} onClick={() => move(map => map.rotateBy(1))}><RotateCw size={14} /></button>
+    {free && <button type="button" className={mapButtonClass} aria-label="기본 시점으로 (R)" title="기본 시점으로 (R)" disabled={!ready} onClick={() => move(map => map.resetOrbit())}><Compass size={14} /></button>}
     <button type="button" className={mapButtonClass} aria-label={recenterLabel} title={recenterLabel} disabled={!ready} onClick={onRecenter}><Crosshair size={14} /></button>
   </>;
 }

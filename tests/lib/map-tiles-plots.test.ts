@@ -10,7 +10,7 @@ const ROTATIONS: Rotation[] = [0, 1, 2, 3];
 /** The view TileMapRenderer.centerOn makes: world (x, y, z) at the canvas centre. */
 function viewOn(x: number, y: number, z: number, rotation: Rotation, scale = 2, dpr = 1, width = 800, height = 600): MapView {
   const [rx, rz] = rotateXZ(x, z, rotation);
-  return { sx: rx - rz, sy: (rx + rz) / 2 - y * V, scale, rotation, width, height, dpr };
+  return { sx: rx - rz, sy: (rx + rz) / 2 - y * V, scale, rotation, yaw: rotation * 90, pitch: 30, width, height, dpr };
 }
 
 /** TileMapRenderer.worldAt without the DOM: canvas device pixel -> world (x, z) on the plane at y. */

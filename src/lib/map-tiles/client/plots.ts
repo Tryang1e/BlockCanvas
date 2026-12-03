@@ -5,10 +5,11 @@
  *
  * A plot covers blocks minX..maxX-1 and minZ..maxZ-1, so its outline runs along the block edges
  * x = minX, x = maxX, z = minZ, z = maxZ. It is drawn on the plane of the plot floor's top faces; in the
- * 2:1 isometric view that rectangle is a diamond (projection.ts), drawn over buildings like a map marker.
+ * 2:1 isometric view that rectangle is a diamond (projection.ts), at a free camera's angles a
+ * parallelogram (camera.ts), drawn over buildings like a map marker.
  */
 import type { MapPlotOverlay } from "@/lib/map-explorer";
-import { V, rotateXZ } from "./projection";
+import { axesOf } from "./camera";
 import type { MapView } from "./renderer";
 
 /**
@@ -26,12 +27,15 @@ type PlotArea = Pick<MapPlotOverlay, "minX" | "minZ" | "maxX" | "maxZ">;
 /** px = ax * x + bx * z + cx and py = ay * x + by * z + cy: world (x, z) on one horizontal plane -> canvas device pixel. */
 type Projector = { ax: number; bx: number; cx: number; ay: number; by: number; cy: number };
 
-/** The renderer's draw transform (MapView) for the plane at height y, as one affine map. */
+/**
+ * The renderer's draw transform (MapView) for the plane at height y, as one affine map: with x' = x c - z s
+ * and z' = x s + z c (camera.ts), sx = x (c - s) - z (s + c) and x' + z' = x (c + s) + z (c - s).
+ */
 function projector(view: MapView, y: number): Projector {
-  const [xr, xz] = rotateXZ(1, 0, view.rotation), [zr, zz] = rotateXZ(0, 1, view.rotation), s = view.scale;
+  const { c, s, sp, k } = axesOf(view.yaw, view.pitch), scale = view.scale;
   return {
-    ax: (xr - xz) * s, bx: (zr - zz) * s, cx: -view.sx * s + Math.floor(view.width / 2),
-    ay: (xr + xz) / 2 * s, by: (zr + zz) / 2 * s, cy: (-y * V - view.sy) * s + Math.floor(view.height / 2),
+    ax: (c - s) * scale, bx: (-s - c) * scale, cx: -view.sx * scale + Math.floor(view.width / 2),
+    ay: sp * (c + s) * scale, by: sp * (c - s) * scale, cy: (-y * k - view.sy) * scale + Math.floor(view.height / 2),
   };
 }
 

@@ -14,7 +14,7 @@ const ROTATIONS: Rotation[] = [0, 1, 2, 3];
 /** The view TileMapRenderer.centerOn makes: world (x, 64, z) at the canvas centre. */
 function viewOn(x: number, z: number, rotation: Rotation, scale: number, width = 800, height = 600): MapView {
   const [rx, rz] = rotateXZ(x, z, rotation);
-  return { sx: rx - rz, sy: (rx + rz) / 2 - 64 * V, scale, rotation, width, height, dpr: 1 };
+  return { sx: rx - rz, sy: (rx + rz) / 2 - 64 * V, scale, rotation, yaw: rotation * 90, pitch: 30, width, height, dpr: 1 };
 }
 
 const plot = (id: string, status: MapPlotOverlay["status"], minX: number, minZ: number, size = 300, world = "plot_300"): MapPlotOverlay =>

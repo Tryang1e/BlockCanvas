@@ -5,8 +5,8 @@
  * snapshot (/api/map/plots, cached for 10 s and polled every 15 s) has caught up with the purchase.
  */
 import type { MapPlotOverlay } from "@/lib/map-explorer";
+import { axesOf, groundUnder } from "./camera";
 import { PLOT_SURFACE_Y, plotKey } from "./plots";
-import { groundAt, unrotateXZ } from "./projection";
 import type { MapView } from "./renderer";
 
 type PlotArea = Pick<MapPlotOverlay, "minX" | "minZ" | "maxX" | "maxZ">;
@@ -27,8 +27,9 @@ export const FOCUS_MAX_CSS_SCALE = 4;
 
 /**
  * Device pixels per screen unit at which the plot's outline fills `margin` of a `width` x `height` (device
- * pixel) canvas, at most `max`. In every rotation the outline is a diamond sizeX + sizeZ screen units
- * wide and half as tall (projection.ts), so the fit does not depend on the rotation.
+ * pixel) canvas, at most `max`. In every standard rotation the outline is a diamond sizeX + sizeZ screen
+ * units wide and half as tall (projection.ts), so the fit does not depend on the rotation; a free camera's
+ * outline is never wider, and taller only when tilted toward straight down (camera.ts), so this stays close.
  */
 export function plotFitScale(plot: PlotArea, width: number, height: number, max: number, margin = 0.8): number {
   const span = (plot.maxX - plot.minX) + (plot.maxZ - plot.minZ);
@@ -37,9 +38,8 @@ export function plotFitScale(plot: PlotArea, width: number, height: number, max:
 }
 
 /** World (x, z) at the centre of a drawn view, on the y = 64 plane the renderer keeps its camera centre on. */
-export function viewCenter(view: Pick<MapView, "sx" | "sy" | "rotation">): [number, number] {
-  const [rx, rz] = groundAt(view.sx, view.sy, 64);
-  return unrotateXZ(rx, rz, view.rotation);
+export function viewCenter(view: Pick<MapView, "sx" | "sy" | "yaw" | "pitch">): [number, number] {
+  return groundUnder(view.sx, view.sy, 64, axesOf(view.yaw, view.pitch));
 }
 
 /** Movement (CSS pixels) after which a press is a drag rather than a tap; fingers wobble more than a mouse. */

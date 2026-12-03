@@ -130,15 +130,18 @@ export default function TileMapViewer({ initialWorld }: { initialWorld?: string 
               className={`h-7 rounded border px-2 ${plotsVisible ? "border-emerald-500 bg-emerald-900/50" : "border-neutral-700"}`}
               onClick={() => { setPlotsVisible(!plotsVisible); setSelectedPlot(""); }}>플롯</button>
           )}
-          <button type="button" aria-label="왼쪽으로 회전 (Q)" title="왼쪽으로 회전 (Q)" className="h-7 w-7 rounded border border-neutral-700" onClick={() => rendererRef.current?.rotateBy(-1)}>⟲</button>
-          <button type="button" aria-label="오른쪽으로 회전 (E)" title="오른쪽으로 회전 (E)" className="h-7 w-7 rounded border border-neutral-700" onClick={() => rendererRef.current?.rotateBy(1)}>⟳</button>
+          <button type="button" aria-label="왼쪽으로 회전 (Q)" title="왼쪽으로 회전 (Q) · 가운데 버튼(또는 Alt) 드래그: 자유 회전" className="h-7 w-7 rounded border border-neutral-700" onClick={() => rendererRef.current?.rotateBy(-1)}>⟲</button>
+          <button type="button" aria-label="오른쪽으로 회전 (E)" title="오른쪽으로 회전 (E) · 가운데 버튼(또는 Alt) 드래그: 자유 회전" className="h-7 w-7 rounded border border-neutral-700" onClick={() => rendererRef.current?.rotateBy(1)}>⟳</button>
+          <button type="button" aria-label="위에서 보기 (W/S로 기울기)" aria-pressed={status?.free === true && status.pitch >= 89.5} title="위에서 보기 (W/S로 기울기)" className="h-7 rounded border border-neutral-700 px-2"
+            onClick={() => { const map = rendererRef.current; if (!map) return; if (status?.free && status.pitch >= 89.5) map.resetOrbit(); else map.orbitTo(status?.yaw ?? 0, 90); }}>위</button>
+          {status?.free && <button type="button" aria-label="기본 시점으로 (R)" title="기본 시점으로 (R)" className="h-7 rounded border border-neutral-700 px-2" onClick={() => rendererRef.current?.resetOrbit()}>기본</button>}
           <button type="button" aria-label="축소" className="h-7 w-7 rounded border border-neutral-700" onClick={() => rendererRef.current?.zoomBy(1 / 1.5)}>−</button>
           <button type="button" aria-label="확대" className="h-7 w-7 rounded border border-neutral-700" onClick={() => rendererRef.current?.zoomBy(1.5)}>+</button>
         </div>
       </header>
       <div className="relative min-h-0 flex-1" onKeyDown={event => { if (event.key === "Escape" && shownPlot) closePlot(); }}>
         <canvas ref={canvasRef} tabIndex={0} className="block h-full w-full cursor-grab touch-none outline-none active:cursor-grabbing"
-          aria-label={`월드 지도 (드래그 이동, 휠 확대·축소, Q/E 회전${plotsShown ? ", Enter 가운데 플롯 정보" : ""})`}
+          aria-label={`월드 지도 (드래그 이동, 휠 확대·축소, Q/E 회전, 가운데 버튼·Alt 드래그나 두 손가락 비틀기로 자유 회전, W/S 기울기, R 기본 시점${plotsShown ? ", Enter 가운데 플롯 정보" : ""})`}
           onPointerDown={onMapPointerDown} onPointerMove={onMapPointerMove} onClick={onMapClick} onKeyDown={onMapKeyDown} />
         <canvas ref={overlayRef} aria-hidden="true" className="pointer-events-none absolute inset-0 h-full w-full" />
         {plotsShown && (
@@ -176,7 +179,7 @@ export default function TileMapViewer({ initialWorld }: { initialWorld?: string 
             : status ? (
               <>
                 <div>{status.phase === "loading" ? "블록 정보 불러오는 중…" : loadingText || "타일 없음"}{status.notice ? <span className="text-amber-300"> · {status.notice}</span> : null}</div>
-                <div>단계 {status.band}{status.level ? ` (병합 ${2 ** status.level}×${2 ** status.level})` : ""} · 회전 {status.rotation * 90}° · 배율 {status.scale} · 중심 X {status.center.x} Z {status.center.z}</div>
+                <div>{status.free ? "자유 시점" : `단계 ${status.band}${status.level ? ` (병합 ${2 ** status.level}×${2 ** status.level})` : ""}`} · 회전 {status.free ? Math.round(status.yaw) % 360 : status.rotation * 90}°{status.free ? ` · 기울기 ${Math.round(status.pitch)}°` : ""} · 배율 {status.scale} · 중심 X {status.center.x} Z {status.center.z}</div>
                 <div>받음 {status.downloadedKiB}KiB (구운 지도 {status.lodKiB}KiB · {LOD_LABEL[status.lod]}) · 텍스처 {status.textureMiB}MiB · 메시 {status.meshMiB}MiB · 굽기 {status.bakeMs}ms · 조립 {status.meshMs}ms · 프레임 {status.frameMs}ms</div>
               </>
             ) : null}

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Maximize, RefreshCw } from "lucide-react";
 import type { TileMapRenderer } from "@/lib/map-tiles/client/renderer";
-import { MapMoveButtons, mapButtonClass, mapProgress, useMapFullscreen, useTileRenderer, useTileWorldList, type RendererHandle } from "./tileMapShell";
+import { FREE_TURN_HINT, MapMoveButtons, mapButtonClass, mapProgress, useMapFullscreen, useTileRenderer, useTileWorldList, type RendererHandle } from "./tileMapShell";
 
 /**
  * A world's map in the build dashboard's world detail on the tile renderer (BLOCKCANVAS_MAP_TILES=1), in place
@@ -58,21 +58,21 @@ export default function TileWorldMap({ world, x, z, title = "월드 지도", cla
     <div ref={holderRef} className={`relative flex flex-col overflow-hidden bg-neutral-100 ${className}`} data-lenis-prevent>
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-neutral-200 bg-white px-3 py-2" role="group" aria-label="지도 도구" data-map-toolbar>
         <span className="mr-auto truncate text-xs font-semibold text-neutral-600">{title}</span>
-        <MapMoveButtons ready={ready} move={moveMap} onRecenter={recenter} recenterLabel="월드 중심으로 이동" />
+        <MapMoveButtons ready={ready} free={!!status?.free} move={moveMap} onRecenter={recenter} recenterLabel="월드 중심으로 이동" />
         <button type="button" className={mapButtonClass} aria-label="지도 새로고침" title="지도 새로고침" disabled={!active} onClick={() => setAttempt(value => value + 1)}><RefreshCw size={14} /></button>
         <button type="button" className={mapButtonClass} aria-label="지도 전체 화면" title="지도 전체 화면" disabled={!active} onClick={() => void toggleFullscreen()}><Maximize size={14} /></button>
       </div>
       <div className="relative min-h-0 flex-1 bg-[#dfe6e2]">
         <canvas ref={canvasRef} tabIndex={0}
           className="absolute inset-0 block h-full w-full cursor-grab touch-none select-none outline-none active:cursor-grabbing focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-emerald-600"
-          aria-label={`${title}. 드래그로 이동, 휠로 확대·축소, Q/E로 회전합니다.`} />
+          aria-label={`${title}. 드래그로 이동, 휠로 확대·축소, Q/E로 회전합니다. ${FREE_TURN_HINT}(휴대폰은 두 손가락으로 비틀기).`} />
         {unavailable && <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6 text-center text-sm text-neutral-600" role={error || status?.message || failed ? "alert" : undefined}>
           <p className="max-w-sm rounded-lg bg-white/85 px-3 py-2">{unavailable}</p>
         </div>}
       </div>
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-t border-neutral-200 bg-white px-3 py-2 text-[10px] text-neutral-500" data-map-status>
         <span>{notice || (active && tileWorld && !unavailable ? mapProgress(status) : active ? "" : "지도 대기 중")}{status?.notice && !unavailable ? <span className="text-amber-600"> · {status.notice}</span> : null}</span>
-        <span className="[@media(pointer:coarse)]:hidden">드래그: 이동 · 휠: 확대·축소 · Q/E: 회전</span>
+        <span className="[@media(pointer:coarse)]:hidden">드래그: 이동 · 휠: 확대·축소 · Q/E: 회전 · 가운데 버튼 드래그: 자유 회전</span>
         <span className="hidden [@media(pointer:coarse)]:inline">한 손가락: 이동 · 두 손가락: 확대·축소</span>
       </div>
     </div>

@@ -1,8 +1,8 @@
 /**
  * Tile worker: gunzips a fetched tile (the API sends stored bytes; see src/lib/map-tiles/server.ts),
- * decodes BCT1, and either builds the visible-face mesh (GPU bake, close views) or rasterizes the
- * tile image directly (far views; see rasterizeTile). It also unpacks baked LOD packs (lod.ts) into
- * texture-ready images. Results are transferred, never copied.
+ * decodes BCT1, and either builds the visible-face mesh (GPU bake, close views), rasterizes the tile
+ * image directly (far views; see rasterizeTile) or builds the free-camera mesh (world-mesh.ts). It also
+ * unpacks baked LOD packs (lod.ts) into texture-ready images. Results are transferred, never copied.
  * Biome tints blend with the neighbours' rims sent along; the tile's own rim goes back once.
  */
 import type { NeighbourRims, TileRim } from "./biome-colors";
@@ -11,6 +11,7 @@ import { MeshContext, buildTileMesh, computeCellColors, computeTileRim, decodeTi
 import { readPng, unfilterPng } from "./png";
 import type { Rotation } from "./projection";
 import { fetchWithRetry } from "./retry";
+import { buildWorldMesh, type WorldMesh } from "./world-mesh";
 
 /** `rims`: the neighbours' rims to blend with (by neighbourSlot); `rim`: also send back this tile's own. */
 type TileJob = { id: number; bytes: ArrayBuffer; encoding: string; rotation: Rotation; rims: NeighbourRims; rim: boolean };
@@ -20,6 +21,7 @@ export type TileWorkerRequest =
   | { type: "init"; registryUrl: string; atlasUrl: string }
   | ({ type: "mesh" } & TileJob)
   | ({ type: "image"; band: number } & TileJob)
+  | ({ type: "world" } & Omit<TileJob, "rotation">)
   | { type: "lod"; id: number; bytes: ArrayBuffer; rotation: Rotation; level: number; px: number; pz: number };
 export type TileWorkerResponse =
   /** `images`: the atlas could be averaged here, so "image" requests are supported. */
@@ -27,6 +29,7 @@ export type TileWorkerResponse =
   | { type: "init-error"; message: string }
   | { type: "mesh"; id: number; mesh: TileMesh; rim: TileRim | null; decodeMs: number; meshMs: number }
   | { type: "image"; id: number; image: TileImage; rim: TileRim | null; decodeMs: number; meshMs: number }
+  | { type: "world"; id: number; mesh: WorldMesh; rim: TileRim | null; decodeMs: number; meshMs: number }
   | { type: "lod"; id: number; images: LodWorkerImage[]; decodeMs: number }
   | { type: "mesh-error"; id: number; message: string };
 
@@ -134,6 +137,9 @@ scope.onmessage = event => {
         if (!cellColors) throw new Error("Tile images are not supported in this browser");
         const image = rasterizeTile(tile, context, cellColors, message.rotation, message.band, message.rims);
         scope.postMessage({ type: "image", id: message.id, image, rim, decodeMs: t1 - t0, meshMs: performance.now() - t1 }, [image.pixels]);
+      } else if (message.type === "world") {
+        const mesh = buildWorldMesh(tile, context, message.rims);
+        scope.postMessage({ type: "world", id: message.id, mesh, rim, decodeMs: t1 - t0, meshMs: performance.now() - t1 }, [mesh.vertices]);
       } else {
         const mesh = buildTileMesh(tile, context, message.rotation, message.rims);
         scope.postMessage({ type: "mesh", id: message.id, mesh, rim, decodeMs: t1 - t0, meshMs: performance.now() - t1 }, [mesh.vertices, mesh.indices.buffer as ArrayBuffer]);

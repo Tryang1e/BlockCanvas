@@ -35,7 +35,7 @@ class FakeRenderer {
   worldAt(clientX: number, clientY: number) { return [clientX, clientY]; }
   view() {
     const [rx, rz] = rotateXZ(this.center[0], this.center[1], this.rotation);
-    return { sx: rx - rz, sy: (rx + rz) / 2 - 64 * V, scale: this.scale, rotation: this.rotation, width: 800, height: 600, dpr: 1 };
+    return { sx: rx - rz, sy: (rx + rz) / 2 - 64 * V, scale: this.scale, rotation: this.rotation, yaw: this.rotation * 90, pitch: 30, width: 800, height: 600, dpr: 1 };
   }
   destroy() { this.destroyed = true; }
 }

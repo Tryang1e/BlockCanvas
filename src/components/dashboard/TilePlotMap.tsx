@@ -13,7 +13,7 @@ import {
 import type { MapView, TileMapRenderer } from "@/lib/map-tiles/client/renderer";
 import { plotWorldOrder, plotWorldTitle } from "@/lib/plotWorlds";
 import MapPlotContextMenu from "./MapPlotContextMenu";
-import { MapMoveButtons, mapButtonClass, mapProgress, useMapFullscreen, useTileRenderer, useTileWorldList, type RendererHandle } from "./tileMapShell";
+import { FREE_TURN_HINT, MapMoveButtons, mapButtonClass, mapProgress, useMapFullscreen, useTileRenderer, useTileWorldList, type RendererHandle } from "./tileMapShell";
 
 type Purchase = (plotId: string, world: string) => Promise<{ success: boolean; message?: string; error?: string }>;
 /**
@@ -271,7 +271,7 @@ export default function TilePlotMap({
           {!worlds && <option value={shownWorld}>{plotWorldTitle(shownWorld)}</option>}
           {worldOptions.map(entry => <option key={entry.name} value={entry.name}>{plotWorldTitle(entry.name)}</option>)}
         </select>
-        <MapMoveButtons ready={ready} move={moveMap} onRecenter={recenter} recenterLabel={recenterLabel} />
+        <MapMoveButtons ready={ready} free={!!status?.free} move={moveMap} onRecenter={recenter} recenterLabel={recenterLabel} />
         <button type="button" className={mapButtonClass} aria-pressed={plotsVisible} disabled={!active || plotY === null} title="구매·점유 플롯 표시"
           onClick={() => { focusRef.current = null; setMenu(null); setPlotsVisible(visible => !visible); }}><Layers size={13} />플롯 {plotsVisible ? "켜짐" : "꺼짐"}</button>
         <button type="button" className={mapButtonClass} aria-label="지도 새로고침" title="지도 새로고침" disabled={!active} onClick={reload}><RefreshCw size={14} /></button>
@@ -280,7 +280,7 @@ export default function TilePlotMap({
       <div className="relative min-h-0 flex-1 bg-[#dfe6e2]">
         <canvas ref={canvasRef} tabIndex={0}
           className="absolute inset-0 block h-full w-full cursor-grab touch-none select-none outline-none [-webkit-touch-callout:none] active:cursor-grabbing focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-emerald-600"
-          aria-label={`${title}. 드래그로 이동, 휠로 확대·축소, Q/E로 회전합니다. 플롯을 누르거나 우클릭하면(휴대폰은 길게 누르면) 플롯 메뉴가 열리고, Enter는 가운데 플롯의 메뉴를 엽니다.`}
+          aria-label={`${title}. 드래그로 이동, 휠로 확대·축소, Q/E로 회전합니다. ${FREE_TURN_HINT}(휴대폰은 두 손가락으로 비틀기). 플롯을 누르거나 우클릭하면(휴대폰은 길게 누르면) 플롯 메뉴가 열리고, Enter는 가운데 플롯의 메뉴를 엽니다.`}
           onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={clearLongPress} onPointerCancel={clearLongPress}
           onClick={onClick} onContextMenu={onContextMenu} onKeyDown={onKeyDown} onWheel={() => { focusRef.current = null; }} />
         <canvas ref={overlayRef} aria-hidden="true" className="pointer-events-none absolute inset-0 h-full w-full" />
@@ -294,7 +294,7 @@ export default function TilePlotMap({
       </div>
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-t border-neutral-200 bg-white px-3 py-2 text-[10px] text-neutral-500" data-map-status>
         <span>{notice || (active && tileWorld && !unavailable ? mapProgress(status) : active ? "" : "지도 대기 중")}{status?.notice && !unavailable ? <span className="text-amber-600"> · {status.notice}</span> : null}</span>
-        <span className="[@media(pointer:coarse)]:hidden">클릭·우클릭: 플롯 메뉴 · 휠: 확대·축소 · Q/E: 회전</span>
+        <span className="[@media(pointer:coarse)]:hidden">클릭·우클릭: 플롯 메뉴 · 휠: 확대·축소 · Q/E: 회전 · 가운데 버튼 드래그: 자유 회전</span>
         <span className="hidden [@media(pointer:coarse)]:inline">누르기·길게 누르기: 플롯 메뉴 · 두 손가락: 확대·축소</span>
       </div>
     </div>
