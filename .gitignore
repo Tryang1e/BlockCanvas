@@ -15,6 +15,8 @@
 
 # next.js
 /.next/
+# NEXT_DIST_DIR 로 만든 빌드 슬롯·실험 빌드(.next-build, .next-old, .next-dev, .next-map-tiles-dev 등)
+/.next-*/
 /out/
 
 # production
@@ -64,6 +66,7 @@ next-env.d.ts
 
 # throwaway dev scripts
 /scratch/
+/.blockcanvas-map-cache/
 
 # DB backups (compressed .db.br snapshots + log) — never commit
 /backups/
@@ -86,3 +89,9 @@ next-env.d.ts
 
 # 외부 변환 도구 SchemConvert (GPL-3.0) — 3rd party 바이너리는 커밋 안 함(별도 다운로드/배치)
 /tools/*.jar
+
+# Project-local patched Node.js runtime (installed from nodejs.org)
+/tools/node-v*/
+
+# Project-local Rust toolchain (지도 wasm 빌드용 — tools/rust/prepare-local.py 로 설치)
+/tools/rust/
