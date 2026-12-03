@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { verifyInboundSignature, getEconomyBalance } from "@/lib/minecraft";
 import { getMinecraftStatus } from "@/lib/minecraftStatus";
 import { renderInfoCardPng, fetchPlayerFace, type InfoCardData } from "@/lib/discordInfoCard";
+import { isSubscribed, subscriptionDaysLeft } from "@/lib/subscription";
 import { DISCORD_API_SECRET } from "@/lib/discordApiSecret";
 
 export const runtime = "nodejs";
@@ -11,7 +12,7 @@ export const dynamic = "force-dynamic";
 /**
  * POST /api/discord/info-card
  * 봇의 /내정보 용 — Discord 사용자의 통합 프로필 카드(PNG)를 렌더해 반환한다.
- *   discord_id → Profile → getMinecraftStatus(uuid)(역할·영토·월드·초대·클라우드) + getEconomyBalance(uuid)(코인)
+ *   discord_id → Profile → getMinecraftStatus(uuid)(역할·플롯·월드·초대·클라우드) + getEconomyBalance(uuid)(코인)
  *   → 사이트 룩 단일 PNG(image/png). 미연동/미링크는 JSON 에러(봇이 안내 메시지로 처리).
  */
 export async function POST(req: NextRequest) {
@@ -48,9 +49,21 @@ export async function POST(req: NextRequest) {
       fetchPlayerFace(uuid),
     ]);
 
+    // 구독 표시 — 프리미엄이 우선(둘 다 있으면 프리미엄 잔여를 보여준다), 없으면 라이트 잔여.
+    const fullActive = isSubscribed(profile.subscription_until);
+    const liteActive = isSubscribed(profile.lite_subscription_until);
+    const subTier = fullActive ? "full" : liteActive ? "lite" : null;
+    const subDaysLeft = fullActive
+      ? subscriptionDaysLeft(profile.subscription_until)
+      : liteActive
+        ? subscriptionDaysLeft(profile.lite_subscription_until)
+        : 0;
+
     const data: InfoCardData = {
-      name: profile.minecraft_username || profile.display_name || profile.creator_name,
+      name: profile.minecraft_nick || profile.minecraft_username || profile.display_name || profile.creator_name,
       role: status.role || profile.role || "user",
+      subTier,
+      subDaysLeft,
       plotCount: status.plot_count ?? 0,
       worldCount: status.world_count ?? 0,
       worldInvited: status.world_invited ?? 0,

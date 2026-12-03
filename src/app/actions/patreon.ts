@@ -21,6 +21,10 @@ export async function getPatreonStatus() {
       subscriptionActive: isSubscribed(profile.subscription_until),
       subscriptionUntil: profile.subscription_until ? profile.subscription_until.toISOString() : null,
       subscriptionDaysLeft: subscriptionDaysLeft(profile.subscription_until),
+      // 라이트 클럭(Patreon Lite 등급 후원자) — 프리미엄과 독립이라 따로 노출한다.
+      liteActive: isSubscribed(profile.lite_subscription_until),
+      liteUntil: profile.lite_subscription_until ? profile.lite_subscription_until.toISOString() : null,
+      liteDaysLeft: subscriptionDaysLeft(profile.lite_subscription_until),
     };
   } catch (error: unknown) {
     return { success: false, error: error instanceof Error ? error.message : String(error) };

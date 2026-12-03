@@ -13,15 +13,29 @@ if (!TOKEN || !CLIENT_ID) {
 const commands = [
   new SlashCommandBuilder()
     .setName("홍보")
-    .setDescription("내 영토를 이 채널에 홍보합니다.")
+    .setDescription("내 플롯을 이 채널에 홍보합니다.")
     .addStringOption((o) => o.setName("플롯").setDescription("플롯 ID (예: 1;2)").setRequired(true)),
   new SlashCommandBuilder()
     .setName("판매")
-    .setDescription("내 영토를 판매글로 이 채널에 게시합니다.")
+    .setDescription("내 플롯을 판매글로 이 채널에 게시합니다.")
     .addStringOption((o) => o.setName("플롯").setDescription("플롯 ID (예: 1;2)").setRequired(true)),
   new SlashCommandBuilder()
     .setName("내정보")
-    .setDescription("내 프로필(영토·월드·코인·클라우드)을 카드로 확인합니다."),
+    .setDescription("내 프로필(플롯·월드·코인·클라우드)을 카드로 확인합니다."),
+  // 일퀘 — 같은 화면을 세 이름으로 연다. 디스코드 슬래시 명령엔 '별칭' 개념이 없어서 각각 등록해야 한다
+  // (봇 쪽 switch 는 세 케이스가 같은 핸들러로 떨어진다).
+  new SlashCommandBuilder()
+    .setName("일퀘")
+    .setDescription("오늘의 일일 퀘스트를 확인하고 보상을 받습니다."),
+  new SlashCommandBuilder()
+    .setName("quest")
+    .setDescription("오늘의 일일 퀘스트를 확인하고 보상을 받습니다. (/일퀘 와 동일)"),
+  new SlashCommandBuilder()
+    .setName("daily")
+    .setDescription("오늘의 일일 퀘스트를 확인하고 보상을 받습니다. (/일퀘 와 동일)"),
+  new SlashCommandBuilder()
+    .setName("자랑")
+    .setDescription("내 연속 출석·누적 건축 기록을 카드로 채널에 자랑합니다."),
 ].map((c) => c.toJSON());
 
 const rest = new REST({ version: "10" }).setToken(TOKEN);

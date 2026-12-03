@@ -57,7 +57,7 @@ export async function isDiscordGuildMember(discordUserId: string): Promise<boole
   const guildId = process.env.DISCORD_GUILD_ID || "";
   const botToken = process.env.DISCORD_BOT_TOKEN || "";
   if (!guildId || !botToken) {
-    throw new Error("DISCORD_GUILD_ID / DISCORD_BOT_TOKEN 미설정 — 길드 멤버십을 확인할 수 없습니다.");
+    throw new Error("DISCORD_GUILD_ID / DISCORD_BOT_TOKEN 미설정 — 디스코드 참여 상태를 확인할 수 없습니다.");
   }
   const res = await fetch(`https://discord.com/api/v10/guilds/${guildId}/members/${encodeURIComponent(discordUserId)}`, {
     headers: { Authorization: `Bot ${botToken}` },
@@ -65,7 +65,7 @@ export async function isDiscordGuildMember(discordUserId: string): Promise<boole
   });
   if (res.status === 200) return true;
   if (res.status === 404) return false;
-  throw new Error(`Discord 길드 멤버 조회 실패 (${res.status})`);
+  throw new Error(`디스코드 멤버 조회 실패 (${res.status})`);
 }
 
 /** authorization code → Discord 사용자 신원(id, username). 실패 시 throw. */

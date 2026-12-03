@@ -15,7 +15,7 @@ function jsonArrayLength(value: string | null): number {
 
 /**
  * POST /api/discord/plot
- * 봇의 /홍보·/판매 용 — Discord 사용자가 소유한 플롯의 스펙 + Dynmap 링크를 반환한다.
+ * 봇의 /홍보·/판매 용 — Discord 사용자가 소유한 플롯의 스펙 + 사이트 지도 링크를 반환한다.
  * 소유권은 discord_id → Profile → MinecraftPlot.owner_id 로 검증한다.
  */
 export async function POST(req: NextRequest) {
@@ -48,13 +48,16 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Dynmap 링크(서버측 env 로 구성 → 봇은 맵 설정을 몰라도 됨)
-    const mapBase = (process.env.NEXT_PUBLIC_MINECRAFT_MAP_URL || "").replace(/\/$/, "");
-    const mapName = process.env.NEXT_PUBLIC_MINECRAFT_MAP_NAME || "flat";
-    const mapUrl =
-      mapBase && plot.center_x !== null && plot.center_z !== null
-        ? `${mapBase}/?worldname=${encodeURIComponent(plot.world)}&mapname=${encodeURIComponent(mapName)}&zoom=6&x=${plot.center_x}&y=64&z=${plot.center_z}`
-        : null;
+    // Canonical configuration only: Discord links must not inherit untrusted Host headers.
+    const configuredDomain = (process.env.PUBLIC_BASE_DOMAIN || "craftopia.work").trim().toLowerCase();
+    const domain = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?::\d{1,5})?$/.test(configuredDomain)
+      ? configuredDomain : "craftopia.work";
+    let mapUrl: string | null = null;
+    if (plot.center_x !== null && plot.center_z !== null && Number.isFinite(plot.center_x) && Number.isFinite(plot.center_z)) {
+      const url = new URL("/map", `https://${domain}`);
+      url.search = new URLSearchParams({ world: plot.world, x: String(plot.center_x), y: "64", z: String(plot.center_z), zoom: "3" }).toString();
+      mapUrl = url.href;
+    }
 
     return NextResponse.json({
       success: true,
@@ -62,7 +65,7 @@ export async function POST(req: NextRequest) {
         id: plot.plot_id || plot.id,
         alias: plot.alias,
         world: plot.world,
-        ownerName: profile.minecraft_username || profile.display_name || profile.creator_name,
+        ownerName: profile.minecraft_nick || profile.minecraft_username || profile.display_name || profile.creator_name,
         creatorName: profile.creator_name,
         memberCount: jsonArrayLength(plot.members),
         trustedCount: jsonArrayLength(plot.trusted_players),

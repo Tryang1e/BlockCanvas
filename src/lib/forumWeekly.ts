@@ -63,8 +63,13 @@ const BACKFILL_WEEKS = 4; // 다운타임(주 경계 넘김) 대비 — 최근 �
 
 /** 특정 완료 주(weekStart~weekEnd)의 전시관 최다 반응 게시물에 1회 지급. week_key claim 으로 멱등. */
 async function awardWeek(weekStart: Date, weekEnd: Date, weekKey: string, weeklyCoin: number): Promise<WeeklyShowcaseResult> {
-  // ① 주 claim(멱등 게이트). P2002(unique=이미 처리)만 정상 완료로 취급하고,
-  //    그 외(SQLITE_BUSY/timeout 등 일시적 쓰기 오류)는 삼키지 않고 노출 → 다음 스윕에서 재시도·관측.
+  // ① 주 claim(멱등 게이트). 이미 처리된 주는 사전 조회로 조용히 끝낸다 — 정상 운영에서도 매 스윕(back=1)과
+  //    매주 첫 스윕의 backfill(back=2~4)이 P2002 를 반복 유발해 prisma:error 로그 소음을 만들던 문제 방지.
+  const claimed = await prisma.forumWeeklyAward.findUnique({ where: { week_key: weekKey }, select: { week_key: true } });
+  if (claimed) return { weeklyAlreadyProcessed: true, weeklyWeekKey: weekKey };
+  // 사전 조회~create 사이의 동시 스윕 레이스는 여전히 create 의 unique 가 최종 게이트다.
+  // P2002(unique=이미 처리)만 정상 완료로 취급하고,
+  // 그 외(SQLITE_BUSY/timeout 등 일시적 쓰기 오류)는 삼키지 않고 노출 → 다음 스윕에서 재시도·관측.
   try {
     await prisma.forumWeeklyAward.create({ data: { week_key: weekKey } });
   } catch (e) {

@@ -1,13 +1,14 @@
 import fs from "fs";
 import path from "path";
-import sharp from "sharp";
+import sharp, { type OverlayOptions } from "sharp";
+import { roleLabel } from "@/lib/roles";
 import { ensureCardFonts } from "./cardFonts";
 
 // Discord /내정보 카드 — 사이트(craftopia.work) 디자인 언어로 렌더한 단일 PNG.
 // 인게임 상태창 카드(statusCard.ts, 마인크래프트 상자 GUI 룩)와 별개다:
 //   · 인게임 카드 = ItemsAdder/DeluxeMenus 리소스팩(타일 4~6장) — 마크 안에서만.
 //   · 이 카드    = Discord 첨부용 단일 이미지 — 사이트 룩(크림 캔버스 + 화이트 카드, Uni Sans 헤딩).
-// 표시: 플레이어 이름 · 역할 배지 · 영토 수 · 월드 수 · 코인 · 클라우드 사용량 게이지 + MC 플레이어 head.
+// 표시: 플레이어 이름 · 역할 배지 · 플롯 수 · 월드 수 · 코인 · 클라우드 사용량 게이지 + MC 플레이어 head.
 //
 // sharp(librsvg+pango+fontconfig)로 SVG 텍스트를 렌더한다. cardFonts.ts 의 ensureCardFonts() 가
 // fonts/ + C:\Windows\Fonts 를 가리키는 fontconfig 를 1회 설정하므로 아래 폰트가 매칭된다:
@@ -16,8 +17,13 @@ import { ensureCardFonts } from "./cardFonts";
 
 export interface InfoCardData {
   name: string; // 마인크래프트 IGN
-  role: string; // user | creator | official | admin | manager
-  plotCount: number; // 영토
+  role: string; // user | lite | creator | official | manager | admin
+  // 구독(결제) 상태 — 역할 배지 옆 한 줄에 "역할 라벨 · D-N" 으로 표시한다.
+  //   tier: 현재 활성 구독 티어("full"=BLOCKCANVAS 구독 / "lite"=라이트). 미구독이면 null.
+  //   daysLeft: 그 구독의 잔여일(표시용). 미구독이면 0.
+  subTier?: "full" | "lite" | null;
+  subDaysLeft?: number;
+  plotCount: number; // 플롯
   worldCount: number; // 내 월드(활성)
   worldInvited: number; // 초대됨
   quotaUsed: string; // "158 MB"
@@ -94,7 +100,7 @@ function txt(
 }
 
 // 역할 → 사이트 배지 색/라벨(영문 대문자, explore 배지 규약과 동일).
-//   official=블루 · admin/manager=퍼플 · creator/user=뉴트럴.
+//   official=블루 · admin/manager=퍼플 · lite=스카이 · creator/user=뉴트럴.
 function roleBadge(role: string): { bg: string; fg: string; border: string; label: string } {
   switch ((role || "").toLowerCase()) {
     case "official":
@@ -104,6 +110,8 @@ function roleBadge(role: string): { bg: string; fg: string; border: string; labe
       return { bg: "#faf5ff", fg: "#9333ea", border: "#e9d5ff", label: "ADMIN" };
     case "creator":
       return { bg: "#f9fafb", fg: "#6b7280", border: "#e5e7eb", label: "CREATOR" };
+    case "lite":
+      return { bg: "#f0f9ff", fg: "#0284c7", border: "#bae6fd", label: "LITE" };
     default:
       return { bg: "#f9fafb", fg: "#6b7280", border: "#e5e7eb", label: "USER" };
   }
@@ -113,7 +121,7 @@ function roleBadge(role: string): { bg: string; fg: string; border: string; labe
 function iconWrap(x: number, y: number, color: string, inner: string): string {
   return `<g transform="translate(${x},${y})" fill="none" stroke="${color}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">${inner}</g>`;
 }
-// 영토: 2×2 필지 그리드
+// 플롯: 2×2 필지 그리드
 function iconPlots(x: number, y: number, color: string): string {
   return iconWrap(
     x,
@@ -141,7 +149,7 @@ function iconCoin(x: number, y: number, color: string): string {
   );
 }
 
-// 스탯 타일(영토/월드/코인). accent 이면 코인용 앰버 룩.
+// 스탯 타일(플롯/월드/코인). accent 이면 코인용 앰버 룩.
 function tile(
   tx: number,
   w: number,
@@ -178,12 +186,19 @@ export function buildInfoCardSvg(d: InfoCardData): string {
   // 헤더 텍스트
   const TX = AV_X + AV + 28; // 194
   const name = esc(d.name || "플레이어");
-  // 역할 배지(사이트식 소형 pill, rx=8, 영문 대문자 letter-spacing)
+  // 역할 배지(사이트식 소형 pill, rx=8, 영문 대문자 letter-spacing) + 그 옆 역할/구독 한 줄.
+  //   예) [CREATOR] 일반 크리에이터 · 구독 D-23   /   [LITE] 라이트 구독 · D-12   /   [USER] 일반 사용자
+  //   구독 잔여일은 결제 상태(만료 클럭)에서 오고, 배지/라벨은 현재 역할에서 온다 — 둘이 어긋나면(예: 관리자
+  //   수동 지정) 라벨만 나오고 D-day 는 생략된다.
   const badgeText = rb.label;
   const badgeW = badgeText.length * 10.5 + 28;
+  const days = Math.max(0, Math.round(d.subDaysLeft ?? 0));
+  // 라이트는 역할 라벨이 이미 "라이트 구독" 이라 티어 단어를 또 붙이지 않는다("라이트 구독 · D-12").
+  const subText = d.subTier && days > 0 ? ` · ${d.subTier === "full" ? "구독 " : ""}D-${days}` : "";
+  const roleLine = roleLabel(d.role) + subText;
   const badge = `<rect x="${TX}" y="120" width="${badgeW}" height="30" rx="8" fill="${rb.bg}" stroke="${rb.border}" stroke-width="1.5"/>
   ${txt(TX + badgeW / 2, 141, 15, rb.fg, badgeText, { weight: 800, anchor: "middle", spacing: 1.2 })}
-  ${txt(TX + badgeW + 14, 141, 18, C.faint, "건축 클라우드 계정", { weight: 500 })}`;
+  ${txt(TX + badgeW + 14, 141, 18, C.faint, esc(roleLine), { weight: 500 })}`;
 
   // 스탯 타일 3열
   const gap = 20;
@@ -193,7 +208,7 @@ export function buildInfoCardSvg(d: InfoCardData): string {
   const t2 = CL + 2 * (tw + gap);
   const tw2 = CR - t2; // 마지막 타일은 우단에 스냅(반올림 흡수)
   const invitedCap = d.worldInvited > 0 ? `+${d.worldInvited} 초대` : undefined;
-  const tiles = `${tile(t0, tw, "영토", comma(d.plotCount), iconPlots, false)}
+  const tiles = `${tile(t0, tw, "플롯", comma(d.plotCount), iconPlots, false)}
   ${tile(t1, tw, "월드", comma(d.worldCount), iconWorld, false, invitedCap)}
   ${tile(t2, tw2, "코인", d.coins === null ? "—" : comma(d.coins), iconCoin, true)}`;
 
@@ -280,7 +295,7 @@ export async function renderInfoCardPng(d: InfoCardData, faceBuf?: Buffer | null
   const svg = buildInfoCardSvg(d);
   const base = await sharp(Buffer.from(svg)).png().toBuffer();
 
-  const composites: sharp.OverlayOptions[] = [];
+  const composites: OverlayOptions[] = [];
   if (faceBuf) {
     try {
       composites.push({ input: await roundedRaster(faceBuf, AV, AV_R), left: AV_X, top: AV_Y });

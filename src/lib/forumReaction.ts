@@ -3,16 +3,23 @@ import { getGalleryConfig } from "@/lib/blueprintGallery";
 import { deliverCoins } from "@/lib/economyConfig";
 import { computeMilestoneCoins } from "@/lib/milestoneReward";
 import { canUseBuildDashboard } from "@/lib/roles";
+import { recordQuestActivity, forumRef } from "@/lib/questActivity";
 
 /**
- * 반응 보상 대상 포럼 채널 id 목록. env `SHOWCASE_FORUM_CHANNEL_IDS`(콤마 구분).
- * 예: 전시관-showcase 포럼 채널 id. 비어 있으면 포럼 반응 보상은 전부 비활성.
+ * 네이티브 포럼(디스코드에서 직접 작성하는 글) 반응·게시 보상 대상 채널 id 목록.
+ * env `SHOWCASE_FORUM_CHANNEL_IDS`(전시관) + `DATAHUB_FORUM_CHANNEL_IDS`(자료공간)를 콤마 구분으로 병합.
+ * 비어 있으면 네이티브 포럼 보상은 비활성.
+ *  ⚠ 블루프린트 포럼(BLUEPRINT_FORUM_CHANNEL_IDS)은 여기 포함하지 않는다 — 블루프린트 글은 웹에서 크로스포스트되어
+ *    반응 보상은 recordReactionAndReward(discord_message_id 매칭), 게시 보상은 createBlueprintPost 가 별도 처리한다.
+ *    이 목록에 넣으면 반응이 이중 지급된다.
  */
-export function getShowcaseForumIds(): string[] {
-  return (process.env.SHOWCASE_FORUM_CHANNEL_IDS || "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
+export function getNativeForumRewardIds(): string[] {
+  const merge = (key: string) =>
+    (process.env[key] || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+  return [...merge("SHOWCASE_FORUM_CHANNEL_IDS"), ...merge("DATAHUB_FORUM_CHANNEL_IDS")];
 }
 
 /**
@@ -33,8 +40,8 @@ export async function recordForumReactionAndReward(args: {
   const { messageId, channelId, parentId, reactorDiscordId, authorDiscordId, added } = args;
   if (!messageId || !reactorDiscordId) return;
 
-  // ① allowlist 포럼 채널만.
-  const allowed = getShowcaseForumIds();
+  // ① allowlist 포럼 채널만(전시관·자료공간).
+  const allowed = getNativeForumRewardIds();
   if (!allowed.length || !parentId || !allowed.includes(parentId)) return;
   // ② 포럼 게시물 시작 메시지만(댓글 반응 제외). 포럼 스레드는 시작 메시지 id == 스레드(채널) id.
   if (channelId && messageId !== channelId) return;
@@ -70,6 +77,9 @@ export async function recordForumReactionAndReward(args: {
   } catch {
     return; // unique → 이미 반응한 유저
   }
+  // 일일 퀘스트 활동 원장(지워지지 않음). 이 표는 취소 시 행이 삭제되므로, 껐다 켜기로 '오늘 활동'을
+  // 위조하는 걸 막으려면 최초 시점을 따로 남겨야 한다(lib/questActivity). best-effort — 지급 흐름은 그대로.
+  await recordQuestActivity(reactor?.id, "reaction", forumRef(messageId));
   const cfg = await getGalleryConfig();
   const updated = await prisma.forumReactionPost.update({
     where: { message_id: messageId },
@@ -86,12 +96,12 @@ export async function recordForumReactionAndReward(args: {
   );
   if (base <= 0 && bonus <= 0) return;
   if (!author.minecraft_uuid) return;
-  // 기본(개당)은 조용히 적립, 보너스(N개 누적)에서만 알림.
+  // 기본(개당)은 조용히 적립, 보너스(N개 누적)에서만 알림. (전시관·자료공간 공통)
   if (base > 0) {
-    await deliverCoins({ profileId: author.id, minecraftUuid: author.minecraft_uuid, amount: base, source: "forum_reaction", reason: "전시관 반응" });
+    await deliverCoins({ profileId: author.id, minecraftUuid: author.minecraft_uuid, amount: base, source: "forum_reaction", reason: "포럼 반응" });
   }
   if (bonus > 0) {
-    const { awarded } = await deliverCoins({ profileId: author.id, minecraftUuid: author.minecraft_uuid, amount: bonus, source: "forum_reaction_bonus", reason: "전시관 반응 보너스" });
+    const { awarded } = await deliverCoins({ profileId: author.id, minecraftUuid: author.minecraft_uuid, amount: bonus, source: "forum_reaction_bonus", reason: "포럼 반응 보너스" });
     if (awarded > 0) {
       await prisma.notification
         .create({
@@ -99,8 +109,8 @@ export async function recordForumReactionAndReward(args: {
             recipient_id: author.id,
             sender_name: "system",
             category: "coin",
-            title: "전시관 반응 보너스",
-            body: `전시관 게시물이 누적 👍 ${count}개를 받아 보너스 ${awarded} 코인을 받았습니다.`,
+            title: "포럼 반응 보너스",
+            body: `게시물이 누적 👍 ${count}개를 받아 보너스 ${awarded} 코인을 받았습니다.`,
             meta: JSON.stringify({ coin: awarded }),
           },
         })
