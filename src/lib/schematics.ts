@@ -98,11 +98,12 @@ export interface SchematicFile {
 export interface SchemListing {
   folders: string[]; // subPath 즉시 하위 폴더명
   files: SchematicFile[]; // subPath 에 직접 있는 파일
+  folderCounts: Record<string, number>; // 폴더명 → 즉시 하위 항목 수(폴더+허용 파일) — 클라우드 타일 "N개 항목" 표시용
 }
 
 /** subPath 폴더의 즉시 하위(폴더 + 파일) 목록. 폴더/경로 없으면 빈 목록. */
 export async function listSchemDir(uuid: string, subPath = ""): Promise<SchemListing> {
-  const result: SchemListing = { folders: [], files: [] };
+  const result: SchemListing = { folders: [], files: [], folderCounts: {} };
   const folder = safeRelFolder(subPath);
   if (folder === null) return result;
   const dirAbs = resolveSchemAbs(uuid, folder);
@@ -125,6 +126,22 @@ export async function listSchemDir(uuid: string, subPath = ""): Promise<SchemLis
       }
     }
   }
+  // 각 하위 폴더의 즉시 하위 항목 수(폴더 + 허용 파일) — Dropbox/Mega 처럼 "N개 항목" 배지로 노출.
+  await Promise.all(
+    result.folders.map(async (name) => {
+      try {
+        const sub = await fs.readdir(path.join(dirAbs, name), { withFileTypes: true });
+        let n = 0;
+        for (const s of sub) {
+          if (s.isDirectory()) n++;
+          else if (s.isFile() && ALLOWED_EXT.includes(path.extname(s.name).toLowerCase())) n++;
+        }
+        result.folderCounts[name] = n;
+      } catch {
+        result.folderCounts[name] = 0;
+      }
+    })
+  );
   result.folders.sort((a, b) => a.localeCompare(b));
   result.files.sort((a, b) => b.mtime - a.mtime);
   return result;
@@ -183,12 +200,21 @@ export async function schemPathExists(uuid: string, rel: string): Promise<boolea
   }
 }
 
-/** 상대경로 파일 저장(부모 폴더 자동 생성). relPath 는 검증된 값이어야 함. */
+/** 새 파일만 저장(부모 폴더 자동 생성). 기존 이름은 EEXIST로 거부하며 relPath는 검증된 값이어야 함. */
 export async function savePlayerSchematic(uuid: string, relPath: string, data: Buffer): Promise<void> {
   const abs = resolveSchemAbs(uuid, relPath);
   if (!abs) throw new Error("Invalid schematic path");
   await fs.mkdir(path.dirname(abs), { recursive: true });
-  await fs.writeFile(abs, data);
+  // 같은 볼륨에 완성본을 만든 후 link로 공개한다. 사전 exists 검사 이후 생긴 파일도 덮어쓰지 않는다.
+  const stagingDir = await fs.mkdtemp(path.join(path.dirname(abs), ".schematic-save-"));
+  const temporary = path.join(stagingDir, "payload");
+  try {
+    await fs.writeFile(temporary, data, { flag: "wx" });
+    await fs.link(temporary, abs);
+  } finally {
+    await fs.unlink(temporary).catch(() => {});
+    await fs.rmdir(stagingDir).catch(() => {});
+  }
 }
 
 /** 상대경로 파일 삭제. 성공 시 true. */
@@ -223,6 +249,43 @@ export async function deleteSchemFolder(uuid: string, relFolder: string): Promis
   } catch {
     return false;
   }
+}
+
+/** 파일 탐색기(트리) UI용 중첩 노드. */
+export type SchemTreeNode =
+  | { type: "folder"; name: string; path: string; children: SchemTreeNode[] }
+  | { type: "file"; name: string; path: string; bytes: number; mtime: number };
+
+/** 전체 스키매틱을 중첩 트리로 반환(각 레벨: 폴더 먼저 이름순 → 파일 최신순). 경로 구분자는 "/". */
+export async function buildSchemTree(uuid: string): Promise<SchemTreeNode[]> {
+  async function walk(absDir: string, relDir: string, depth: number): Promise<SchemTreeNode[]> {
+    if (depth > MAX_DEPTH) return [];
+    let entries: import("fs").Dirent[];
+    try {
+      entries = await fs.readdir(absDir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+    const folders: SchemTreeNode[] = [];
+    const files: SchemTreeNode[] = [];
+    for (const e of entries) {
+      const childRel = relDir ? `${relDir}/${e.name}` : e.name;
+      if (e.isDirectory()) {
+        folders.push({ type: "folder", name: e.name, path: childRel, children: await walk(path.join(absDir, e.name), childRel, depth + 1) });
+      } else if (e.isFile() && ALLOWED_EXT.includes(path.extname(e.name).toLowerCase())) {
+        try {
+          const st = await fs.stat(path.join(absDir, e.name));
+          files.push({ type: "file", name: e.name, path: childRel, bytes: st.size, mtime: st.mtimeMs });
+        } catch {
+          /* skip */
+        }
+      }
+    }
+    folders.sort((a, b) => a.name.localeCompare(b.name));
+    files.sort((a, b) => (a.type === "file" && b.type === "file" ? b.mtime - a.mtime : 0));
+    return [...folders, ...files];
+  }
+  return walk(playerSchemDir(uuid), "", 0);
 }
 
 /** 모든 폴더(재귀) 상대경로 목록 — 이동 대상 폴더 선택용. 정렬됨. */

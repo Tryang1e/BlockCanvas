@@ -18,20 +18,14 @@ const CONTENT = path.join(process.cwd(), "MC_SER/Server/plugins/ItemsAdder/conte
 const FONT_DIR = path.join(CONTENT, "textures/font");
 
 const sample: StatusCardData = {
-  name: "Try_angle", role: "admin", plotCount: 2, worldCount: 1, worldInvited: 0,
-  quotaUsed: "0.4", quotaTotal: "5 GB", quotaUnlimited: false, quotaPct: 8,
+  // 공용 ItemsAdder 팩에는 특정 사용자의 이름·얼굴을 절대 굽지 않는다.
+  // 실제 사용자 카드는 /api/minecraft/status-card 가 요청 UUID별로 덮어쓴다.
+  name: "플레이어", role: "user", plotCount: 0, worldCount: 0, worldInvited: 0,
+  quotaUsed: "0 B", quotaTotal: "5 GB", quotaUnlimited: false, quotaPct: 0,
 };
-const FACE_UUID = "edde6296-2b6c-4f96-8c52-9c1b1dc4ff47"; // Try_ang1e (UUID 기준)
 
 async function loadFace(): Promise<Buffer | null> {
-  const nodash = FACE_UUID.replace(/-/g, "");
-  for (const u of [
-    // mc-heads 가 가끔 전체 스티브로 다운되므로 minotar 우선.
-    `https://minotar.net/avatar/${nodash}/64.png`,
-    `https://mc-heads.net/avatar/${FACE_UUID}/64`,
-  ]) {
-    try { const r = await fetch(u); if (r.ok) return Buffer.from(await r.arrayBuffer()); } catch { /* next */ }
-  }
+  // 공용 폴백 타일은 익명 상태로 유지한다. 개인 얼굴은 동적 카드 라우트에서만 합성한다.
   return null;
 }
 

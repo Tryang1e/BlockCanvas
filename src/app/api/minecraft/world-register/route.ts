@@ -1,12 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
+import { promises as fs } from "fs";
 import { prisma } from "@/lib/prisma";
 import { verifyInboundSignature, adoptLocalMinecraftWorld, setMinecraftWorldAccess, deleteMinecraftWorld } from "@/lib/minecraft";
 import { isOfficialOrAbove } from "@/lib/roles";
-import { effectiveQuotaBytes, getMaxWorlds } from "@/lib/worldQuota";
-import { subscriptionQuotaBonus } from "@/lib/subscription";
+import { minecraftUuidVariants } from "@/lib/minecraftUuid";
+import { getWorldQuotaBytes, getMaxWorlds } from "@/lib/worldQuota";
 import { playerSchematicsBytes } from "@/lib/schematics";
 import { evaluateQuota } from "@/lib/worldQuotaEnforcement";
 import { computeWorldKey, worldFolderFromKey } from "@/lib/worldNaming";
+import { recordBackup } from "@/lib/worldLifecycle";
 
 export const runtime = "nodejs";
 
@@ -45,7 +47,7 @@ export async function POST(req: NextRequest) {
     const { uuid, source, size_bytes } = JSON.parse(rawBody) ?? {};
     if (!uuid || !source) return NextResponse.json({ success: false, error: "Missing uuid or source" }, { status: 400 });
 
-    const profile = await prisma.profile.findUnique({ where: { minecraft_uuid: String(uuid) } });
+    const profile = await prisma.profile.findFirst({ where: { minecraft_uuid: { in: minecraftUuidVariants(String(uuid)) } } });
     if (!profile) return NextResponse.json({ success: false, linked: false });
     if (!isOfficialOrAbove(profile.role)) {
       return NextResponse.json({ success: false, error: "공식 크리에이터(official) 이상만 서버 월드를 등록할 수 있습니다." });
@@ -66,7 +68,7 @@ export async function POST(req: NextRequest) {
       if (activeCount >= limit) return NextResponse.json({ success: false, error: `월드는 최대 ${limit}개까지 보유할 수 있습니다.` });
     }
 
-    const total = effectiveQuotaBytes(profile.role, subscriptionQuotaBonus(profile.subscription_until));
+    const total = getWorldQuotaBytes(profile.role);
     if (Number.isFinite(total) && (await usedBytesFor(profile.id, profile.minecraft_uuid)) + size > total) {
       return NextResponse.json({ success: false, error: "클라우드 쿼터를 초과합니다. 월드나 스키매틱을 정리하세요." });
     }
@@ -99,14 +101,29 @@ export async function POST(req: NextRequest) {
     }
     await prisma.minecraftWorld.update({
       where: { id: world.id },
-      data: { size_bytes: BigInt(res.sizeBytes ?? size), version: res.version ?? null, status: "active", flags: JSON.stringify({ gamemode: "creative" }) },
+      data: {
+        size_bytes: BigInt(res.sizeBytes ?? size),
+        version: res.version ?? null,
+        status: "active",
+        flags: JSON.stringify({ gamemode: "creative", ...(res.compatibilityLimit ? { compatibilityLimit: res.compatibilityLimit } : {}) }),
+      },
     });
 
     // 로드 후 실제 용량이 쿼터를 넘으면 등록 취소(롤백).
     if (Number.isFinite(total) && (await usedBytesFor(profile.id, profile.minecraft_uuid)) > total) {
       await deleteMinecraftWorld(folder).catch(() => {});
+      if (res.legacyOriginalPath) await fs.unlink(res.legacyOriginalPath).catch(() => {});
       await prisma.minecraftWorld.delete({ where: { id: world.id } }).catch(() => {});
       return NextResponse.json({ success: false, error: "로드 후 실제 용량이 클라우드 쿼터를 초과합니다. 등록되지 않았습니다." });
+    }
+
+    if (res.legacyOriginalPath) {
+      await recordBackup(world.id, res.legacyOriginalPath, res.legacyOriginalBytes ?? 0, {
+        kind: "legacy-original",
+        format: "minecraft-java-original",
+        sha256: res.legacyOriginalSha256,
+        sourceDataVersion: res.sourceDataVersion,
+      }).catch((e) => console.error("[world-register] legacy original metadata 기록 실패", e));
     }
 
     if (profile.minecraft_uuid) {

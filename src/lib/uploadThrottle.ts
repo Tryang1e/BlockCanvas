@@ -47,39 +47,60 @@ export type ThrottleSession = { gate: ThrottleGate; end: () => void };
 
 // ── 가중 공평 큐잉(WFQ, 가상시간 방식) 스케줄러 ─────────────────────────────────
 // 전역 토큰버킷(rate=bytesPerSec, 용량≈1초치)이 총량을 제한하고, "누구 차례인가"는 가상시간으로 정한다:
-// 세션마다 vt 를 두고 그랜트할 때마다 vt += len/weight. 항상 **vt 가 가장 작은 대기 세션**을 먼저
-// 통과시키면 장기적으로 각 세션의 바이트 속도가 가중치에 비례한다(청크 크기와 무관 — 큰 청크는 vt 가
-// 크게 뛰어 다음 차례가 늦어지는 식으로 자동 상쇄). 스트림은 청크를 순차 await 하므로 세션당 대기
-// 요청은 항상 최대 1개 — 큐 구조가 단순하다.
+// 사용자마다 vt 를 두고 그랜트할 때마다 vt += len/weight. 같은 사용자의 지도·파일 연결은 이 vt 를
+// 함께 소비하며, 짧은 지도 응답을 끝내고 다시 연결해도 이미 사용한 지분은 초기화되지 않는다.
+// 같은 사용자의 여러 연결 안에서는 대기 순서대로 처리한다. 스트림은 청크를 순차 await 하므로
+// 세션당 대기 요청은 항상 최대 1개다.
 const MAX_SLEEP_MS = 30_000; // 단일 슬립 상한 — CF ~100s 안에서 재확인(거대 슬립 방지)
+const USER_HISTORY_MS = 60_000;
+const MAX_REMEMBERED_USERS = 4096;
 
-type Pending = { len: number; resolve: () => void };
-type FairSession = { user: string | symbol; weight: number; vt: number; pending: Pending | null };
+type Pending = { len: number; order: number; resolve: () => void };
+type FairSession = { user: string | symbol; weight: number; pending: Pending | null };
+type FairUser = { sessions: Set<FairSession>; vt: number; touchedAt: number };
 
 class FairThrottle {
   private tokens: number;
   private last = Date.now();
   private timer: ReturnType<typeof setTimeout> | null = null;
   private readonly sessions = new Set<FairSession>();
-  // 유저별 활성 세션 수 — 유효 가중치 = weight / (그 유저의 세션 수). 같은 유저가 연결을 늘려도
-  // 유저 합산 지분은 가중치 그대로다. userKey 미지정 세션은 심볼로 자기 자신이 유저(세션=유저, 과거 동작).
-  private readonly userCount = new Map<string | symbol, number>();
+  // 비활성 사용자의 짧은 이력도 보존해 응답 종료/재등록으로 지분을 초기화할 수 없게 한다.
+  // userKey 미지정 세션은 심볼로 자기 자신이 사용자이며 종료 즉시 제거한다.
+  private readonly users = new Map<string | symbol, FairUser>();
+  private requestOrder = 0;
   private vnow = 0; // 시스템 가상시간 ≈ 마지막 그랜트 세션의 vt — 신규/복귀 세션의 기준점
 
   constructor(private readonly bytesPerSec: number, private readonly capacity = bytesPerSec) {
     this.tokens = this.capacity;
   }
 
-  // 세션 수 변동이 즉시(다음 그랜트부터) 반영되도록 가중치는 그랜트 시점에 계산한다.
-  private effWeight(s: FairSession): number {
-    return s.weight / Math.max(1, this.userCount.get(s.user) ?? 1);
+  private pruneUsers(now: number): void {
+    for (const [key, user] of this.users) {
+      if (user.sessions.size === 0 && now - user.touchedAt > USER_HISTORY_MS) this.users.delete(key);
+    }
+    const excess = this.users.size - MAX_REMEMBERED_USERS + 1;
+    if (excess > 0) {
+      const idle = [...this.users].filter(([, user]) => user.sessions.size === 0)
+        .sort((a, b) => a[1].touchedAt - b[1].touchedAt);
+      for (const [key] of idle.slice(0, excess)) this.users.delete(key);
+    }
   }
 
   open(weight: number, userKey?: string): ThrottleSession {
     const user: string | symbol = userKey ?? Symbol("anon");
-    this.userCount.set(user, (this.userCount.get(user) ?? 0) + 1);
-    const s: FairSession = { user, weight: weight > 0 && Number.isFinite(weight) ? weight : 1, vt: this.vnow, pending: null };
+    const now = Date.now();
+    this.pruneUsers(now);
+    let owner = this.users.get(user);
+    if (!owner) {
+      owner = { sessions: new Set(), vt: this.vnow, touchedAt: now };
+      this.users.set(user, owner);
+    }
+    const account = owner;
+    account.vt = Math.max(account.vt, this.vnow);
+    account.touchedAt = now;
+    const s: FairSession = { user, weight: weight > 0 && Number.isFinite(weight) ? weight : 1, pending: null };
     this.sessions.add(s);
+    account.sessions.add(s);
     return {
       gate: (len: number) =>
         new Promise<void>((resolve) => {
@@ -87,14 +108,15 @@ class FairThrottle {
           // 세션당 동시 대기 1개 전제(스트림 순차 소비). 혹시 겹치면 이전 것을 먼저 풀어 데드락 방지.
           if (s.pending) s.pending.resolve();
           // 놀다 온 세션이 과거 vt 로 대역을 몰아받지 못하게 현재 가상시간으로 끌어올린다(적립 금지).
-          s.vt = Math.max(s.vt, this.vnow);
-          s.pending = { len, resolve };
+          account.vt = Math.max(account.vt, this.vnow);
+          s.pending = { len, order: ++this.requestOrder, resolve };
           this.pump();
         }),
       end: () => {
         if (!this.sessions.delete(s)) return; // 이중 end 무해
-        const c = (this.userCount.get(user) ?? 1) - 1;
-        if (c <= 0) this.userCount.delete(user); else this.userCount.set(user, c);
+        account.sessions.delete(s);
+        account.touchedAt = Date.now();
+        if (account.sessions.size === 0 && typeof user === "symbol") this.users.delete(user);
         if (s.pending) { s.pending.resolve(); s.pending = null; } // 취소된 스트림 즉시 해방
         this.pump(); // 남은 세션이 지분을 즉시 회수
       },
@@ -115,17 +137,27 @@ class FairThrottle {
     this.refill();
     for (;;) {
       let best: FairSession | null = null;
+      let bestUser: FairUser | null = null;
       for (const s of this.sessions) {
-        if (s.pending && (!best || s.vt < best.vt)) best = s;
+        if (!s.pending) continue;
+        const user = this.users.get(s.user)!;
+        if (!best || !bestUser || user.vt < bestUser.vt
+          || (user.vt === bestUser.vt && s.pending.order < best.pending!.order)) {
+          best = s;
+          bestUser = user;
+        }
       }
-      if (!best || !best.pending) return; // 대기 없음
+      if (!best || !best.pending || !bestUser) return; // 대기 없음
       const { len, resolve } = best.pending;
       // len 이 버킷 용량보다 커도(드묾: rate < 청크길이/초) 버킷이 가득 차면 통과시켜 데드락 방지.
       if (this.tokens >= len || this.tokens >= this.capacity) {
         // 바닥을 -capacity 로 고정 — len>capacity 여도 다음 대기가 len/rate 초까지 폭증(라이브록)하지 않게.
         this.tokens = Math.max(-this.capacity, this.tokens - len);
-        this.vnow = best.vt;
-        best.vt += len / this.effWeight(best);
+        let weight = 0;
+        for (const session of bestUser.sessions) weight = Math.max(weight, session.weight);
+        this.vnow = bestUser.vt;
+        bestUser.vt += len / weight;
+        bestUser.touchedAt = Date.now();
         best.pending = null;
         resolve();
         continue;
@@ -177,7 +209,8 @@ function logGate(dir: string, bps: number): void {
 }
 
 let uploadScheduler: FairThrottle | null | undefined;
-let downloadScheduler: FairThrottle | null | undefined;
+// Route bundles and development HMR must share the very same outbound budget.
+const downloadGlobals = globalThis as typeof globalThis & { __bcDownloadThrottleV3?: { scheduler: FairThrottle | null } };
 
 // 업로드 수신 세션 — 요청(전송) 시작 시 열고 finally 에서 end(). 비활성이면 null(논스로틀 경로 무오버헤드).
 // userKey(프로필 id)를 주면 같은 유저의 동시 업로드가 유저 몫을 나눠 갖는다.
@@ -193,11 +226,12 @@ export function openUploadSession(weight = 1, userKey?: string): ThrottleSession
 // 다운로드 송신 세션 — weight 는 등급 가중치(qosPolicy.qosWeight, creator=2). 총합은 env 로 고정되고
 // 경쟁 시 유저별 가중치 비율로 배분(혼자면 전체 대역 사용). userKey(프로필 id)로 유저 단위 공평 적용.
 export function openDownloadSession(weight = 1, userKey?: string): ThrottleSession | null {
-  if (downloadScheduler === undefined) {
+  if (!downloadGlobals.__bcDownloadThrottleV3) {
     const bps = downloadThrottleBytesPerSec();
-    downloadScheduler = bps > 0 ? new FairThrottle(bps) : null;
+    downloadGlobals.__bcDownloadThrottleV3 = { scheduler: bps > 0 ? new FairThrottle(bps, Math.min(bps, 64 * 1024)) : null };
     logGate("다운로드 송신", bps);
   }
+  const downloadScheduler = downloadGlobals.__bcDownloadThrottleV3.scheduler;
   return downloadScheduler ? downloadScheduler.open(weight, userKey) : null;
 }
 
@@ -210,7 +244,7 @@ export function getThrottleStats() {
     },
     download: {
       configuredBps: downloadThrottleBytesPerSec(),
-      active: downloadScheduler ? downloadScheduler.snapshot() : null,
+      active: downloadGlobals.__bcDownloadThrottleV3?.scheduler?.snapshot() ?? null,
     },
   };
 }
@@ -232,14 +266,22 @@ export function throttledReadable(src: Readable, session: ThrottleSession | null
     try {
       for await (const chunk of src) {
         const buf = chunk as Buffer;
-        await s.gate(buf.length);
-        yield buf;
+        // Keep grants within the small outbound burst budget, even for a large source chunk.
+        for (let offset = 0; offset < buf.length; offset += 64 * 1024) {
+          const part = buf.subarray(offset, Math.min(buf.length, offset + 64 * 1024));
+          await s.gate(part.length);
+          yield part;
+        }
       }
     } finally {
       cleanup();
     }
   }
   const out = Readable.from(gen());
+  // Readable.from waits for the generator to finish when destroyed. End the scheduler
+  // first: the generator may itself be waiting on gate(), including on web-stream cancel.
+  const destroyIterator = out._destroy.bind(out);
+  out._destroy = (error, callback) => { cleanup(); destroyIterator(error, callback); };
   const onAbort = () => out.destroy();
   function cleanup(): void {
     s.end();

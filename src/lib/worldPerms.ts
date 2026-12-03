@@ -1,3 +1,5 @@
+import { sameMinecraftUuid } from "@/lib/minecraftUuid";
+
 // 월드 멤버별 위임 권한 모델 (순수 함수 — 서버 액션/라우트/클라이언트 공용).
 // edit = 인게임 빌드(플러그인 enforce), gamerule/backup/download = 웹 기능.
 // invite/kick = 멤버 관리 위임("부반장"). 권한 부여(setMemberPermission) 자체는 소유자(반장) 전용.
@@ -44,13 +46,13 @@ export function hasCapability(
 ): boolean {
   if (world.owner_id === profile.id) return true;
   if (!profile.minecraft_uuid) return false;
-  const me = parseTrusted(world.trusted_players).find((t) => t.uuid && t.uuid === profile.minecraft_uuid);
+  const me = parseTrusted(world.trusted_players).find((t) => sameMinecraftUuid(t.uuid, profile.minecraft_uuid));
   return !!me && me.perms[perm];
 }
 
 /** 특정 유저의 권한을 반환(없으면 전부 false). 초대된 월드에서 내 권한 계산용. */
 export function permsFor(trustedJson: string | null, myUuid: string | null): MemberPerms {
   if (!myUuid) return emptyPerms();
-  const me = parseTrusted(trustedJson).find((t) => t.uuid && t.uuid === myUuid);
+  const me = parseTrusted(trustedJson).find((t) => sameMinecraftUuid(t.uuid, myUuid));
   return me ? me.perms : emptyPerms();
 }

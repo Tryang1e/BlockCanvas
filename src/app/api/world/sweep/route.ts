@@ -10,6 +10,7 @@ import { sweepImportParts } from "@/lib/importParts";
 import { sweepWeeklyShowcaseWinner } from "@/lib/forumWeekly";
 import { sweepDiscordGuildMembership } from "@/lib/discordGuildSweep";
 import { sweepScheduledBroadcasts } from "@/lib/scheduledBroadcast";
+import { sweepPendingCoins } from "@/lib/pendingCoinSweep";
 import { recordSweepRun } from "@/lib/opsAudit";
 
 export const runtime = "nodejs";
@@ -50,10 +51,11 @@ export async function POST(request: Request) {
   const schem = (await run("schematics", sweepSchematics)) as { purged?: number }; // 90일 미접속 스키매틱 폴더 정리
   const retention = await run("dataRetention", sweepDataRetention); // 로그 3개월·만료 인증토큰 라이브 DB 정리
   const sub = await run("subscriptions", sweepExpiredSubscriptions); // 구독 만료 → user 로 강등
-  const parts = await run("importParts", sweepImportParts); // 미완료 청크 업로드 조각(6h+) 정리
+  const parts = await run("importParts", sweepImportParts); // 30분 지난 미완료 조각 정리(진행 중 삽입 입력은 보존)
   const weekly = await run("weekly", sweepWeeklyShowcaseWinner); // 전시관 주간 최다 반응 보상(주당 1회·멱등)
   const guild = await run("discordGuild", sweepDiscordGuildMembership); // Discord 길드 이탈/재가입 재조정(건축권한 회수/복구)
   const scheduled = await run("scheduledBroadcast", sweepScheduledBroadcasts); // 예약 공지 도래분 발송
+  const coins = await run("pendingCoins", sweepPendingCoins); // 미지급 코인 재시도(접속 훅 누락분 구제·멱등)
 
   const failed = Object.keys(errors).length > 0;
   if (failed) {
@@ -63,7 +65,7 @@ export async function POST(request: Request) {
   return NextResponse.json(
     {
       success: !failed,
-      ...lifecycle, ...quota, schemPurged: schem.purged, ...retention, ...sub, ...parts, ...weekly, ...guild, ...scheduled,
+      ...lifecycle, ...quota, schemPurged: schem.purged, ...retention, ...sub, ...parts, ...weekly, ...guild, ...scheduled, ...coins,
       ...(failed ? { errors } : {}),
     },
     { status: failed ? 207 : 200 },

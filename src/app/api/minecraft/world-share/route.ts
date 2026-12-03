@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { verifyInboundSignature } from "@/lib/minecraft";
+import { minecraftUuidVariants } from "@/lib/minecraftUuid";
 
 export const runtime = "nodejs";
 
@@ -20,7 +21,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: "Missing uuid or folder" }, { status: 400 });
     }
 
-    const profile = await prisma.profile.findUnique({ where: { minecraft_uuid: String(uuid) } });
+    const profile = await prisma.profile.findFirst({ where: { minecraft_uuid: { in: minecraftUuidVariants(String(uuid)) } } });
     if (!profile) {
       return NextResponse.json({ success: false, linked: false });
     }

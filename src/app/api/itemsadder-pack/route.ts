@@ -1,7 +1,12 @@
 import { NextResponse } from "next/server";
-import { promises as fs } from "fs";
+import { createReadStream, promises as fs, type ReadStream } from "fs";
+import { Readable } from "stream";
 import path from "path";
 import { MC_SERVER_DIR } from "@/lib/mcServerDir";
+import { openDownloadSession, throttledReadable, type ThrottleSession } from "@/lib/uploadThrottle";
+import { guestTransferKey } from "@/lib/transferIdentity";
+import { sessionProfile } from "@/lib/server-auth";
+import { qosWeight } from "@/lib/qosPolicy";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -14,18 +19,35 @@ const PACK_PATH =
   process.env.ITEMSADDER_PACK_PATH ||
   path.join(MC_SERVER_DIR, "plugins", "ItemsAdder", "output", "generated.zip");
 
-export async function GET() {
+export async function GET(request: Request) {
+  let session: ThrottleSession | null = null;
+  let source: ReadStream | undefined;
+  let paced: Readable | undefined;
   try {
-    const data = await fs.readFile(/* turbopackIgnore: true */ PACK_PATH);
-    return new NextResponse(new Uint8Array(data), {
+    const info = await fs.stat(/* turbopackIgnore: true */ PACK_PATH);
+    if (!info.isFile() || !Number.isSafeInteger(info.size) || info.size <= 0) throw new Error("Invalid resource pack");
+    if (request.signal.aborted) return NextResponse.json({ error: "Request cancelled" }, { status: 499 });
+    // Browsers share their account's map/file allowance; sessionless Minecraft clients remain public guests.
+    const profile = await sessionProfile();
+    if (request.signal.aborted) return NextResponse.json({ error: "Request cancelled" }, { status: 499 });
+    session = openDownloadSession(qosWeight(profile?.role), profile?.id ?? guestTransferKey(request));
+    source = createReadStream(/* turbopackIgnore: true */ PACK_PATH, { highWaterMark: 64 * 1024 });
+    paced = throttledReadable(source, session, request.signal);
+    const body = Readable.toWeb(paced, { strategy: { highWaterMark: 1, size: () => 1 } }) as ReadableStream<Uint8Array>;
+    return new NextResponse(body, {
       status: 200,
       headers: {
         "Content-Type": "application/zip",
+        "Content-Length": String(info.size),
         "Content-Disposition": 'attachment; filename="blockcanvas-pack.zip"',
         "Cache-Control": "no-store",
+        "X-Accel-Buffering": "no",
       },
     });
   } catch {
+    paced?.destroy();
+    source?.destroy();
+    session?.end();
     return NextResponse.json(
       { error: "ItemsAdder pack not found — 서버에서 /iazip 로 팩을 먼저 생성하세요." },
       { status: 404 }

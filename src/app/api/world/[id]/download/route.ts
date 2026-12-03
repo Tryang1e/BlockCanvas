@@ -39,16 +39,21 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
 
   let zipPath: string;
   let chosenTs: number | null = null;
+  let chosenVersion: string | null = null;
   if (tsParam) {
     // 특정 날짜의 백업 다운로드
     const found = backups.find((b) => String(b.ts) === tsParam);
     if (!found) return NextResponse.json({ error: "해당 백업을 찾을 수 없습니다." }, { status: 404 });
     zipPath = found.path;
     chosenTs = found.ts;
+    chosenVersion = found.targetVersion ?? (found.kind === "legacy-original" ? "original" : null);
   } else if (world.status === "archived") {
     // 비활성: 최신 백업 그대로(잠금 중에도 가능)
-    zipPath = backups[0]?.path || world.backup_path || "";
-    chosenTs = backups[0]?.ts ?? null;
+    const latestRestorable = backups.find((b) => b.kind === "current")
+      ?? backups.find((b) => b.kind === "conversion-recovery")
+      ?? backups.find((b) => b.kind === "legacy-original");
+    zipPath = latestRestorable?.path || world.backup_path || "";
+    chosenTs = latestRestorable?.ts ?? null;
     if (!zipPath) return NextResponse.json({ error: "다운로드할 백업이 없습니다." }, { status: 404 });
   } else {
     // 활성 + ts 없음: 새 백업 후 스트리밍
@@ -78,7 +83,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
 
   const safeName = (world.name || "world").replace(/[^\w가-힣 .-]/g, "_");
   const dateSuffix = chosenTs ? "_" + new Date(chosenTs).toISOString().slice(0, 10) : "";
-  const filename = `${safeName}${dateSuffix}.zip`;
+  const versionSuffix = chosenVersion ? `_${chosenVersion}` : "";
+  const filename = `${safeName}${dateSuffix}${versionSuffix}.zip`;
   const nodeStream = createReadStream(/* turbopackIgnore: true */ zipPath);
   // 아웃바운드 속도 제한(공평 큐잉) — cloudflared 가 서버 회선을 포화시켜 MC 를 끊지 않도록.
   // 총합은 env 값으로 고정, **유저 단위** 가중 배분(creator 이상 2배 지분, 같은 유저 다중 연결은 몫 분할).

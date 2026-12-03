@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { verifyInboundSignature } from "@/lib/minecraft";
 import { prisma } from "@/lib/prisma";
 import { logCoinAward, type CoinDirection } from "@/lib/economyConfig";
+import { minecraftUuidVariants } from "@/lib/minecraftUuid";
 
 export const runtime = "nodejs";
 
@@ -41,7 +42,7 @@ export async function POST(req: NextRequest) {
     if (!Number.isFinite(amount) || amount <= 0) return NextResponse.json({ error: "Bad Request: invalid amount." }, { status: 400 });
 
     // 당사자 profile 매핑(없으면 uuid 만으로 기록 — 미연동 유저도 집계에 포함).
-    const profile = await prisma.profile.findUnique({ where: { minecraft_uuid: uuid }, select: { id: true } });
+    const profile = await prisma.profile.findFirst({ where: { minecraft_uuid: { in: minecraftUuidVariants(uuid) } }, select: { id: true } });
 
     const counterparty = typeof body.counterparty_name === "string" ? body.counterparty_name : null;
     const plotId = typeof body.plot_id === "string" ? body.plot_id : null;

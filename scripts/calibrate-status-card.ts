@@ -19,9 +19,9 @@ const OUT = path.join(
 );
 
 const sample: StatusCardData = {
-  name: "Try_angle", role: "admin",
-  plotCount: 2, worldCount: 1, worldInvited: 0,
-  quotaUsed: "0.4 GB", quotaTotal: "5 GB", quotaUnlimited: false, quotaPct: 8,
+  name: "플레이어", role: "user",
+  plotCount: 0, worldCount: 0, worldInvited: 0,
+  quotaUsed: "0 B", quotaTotal: "5 GB", quotaUnlimited: false, quotaPct: 0,
 };
 
 // 슬롯 아이콘 중심(GUI) 17+18·col, col 1·3·5·7 = 35/71/107/143 → design = ×32/11

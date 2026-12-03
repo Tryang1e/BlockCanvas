@@ -13,8 +13,8 @@ import { ensureCardFonts, FONT_MC } from "./cardFonts";
 
 export interface StatusCardData {
   name: string; // 마인크래프트 IGN (헤더 "{name} 님의 상태창")
-  role: string; // user | pro | creator | admin
-  plotCount: number; // 영토
+  role: string; // user | lite | creator | official | admin
+  plotCount: number; // 플롯
   worldCount: number; // 내 월드(활성)
   worldInvited: number; // 초대됨
   quotaUsed: string; // "158 MB"
@@ -66,24 +66,34 @@ function txt(x: number, y: number, size: number, fill: string, text: string, anc
   return `<text x="${x}" y="${y}" font-family="${FONT_MC}" font-size="${size}" fill="${fill}" text-anchor="${anchor}">${text}</text>`;
 }
 
-// 역할 → 칩 색/라벨. admin/manager=관리자(보라)·official=공식(초록)·creator=크리에이터(파랑)·기타=일반(회색).
+// 역할 → 칩 색/라벨. admin/manager=관리자(보라)·official=공식(초록)·creator=크리에이터(파랑)·lite=라이트(하늘)·기타=일반(회색).
 function rolePill(role: string): { bg: string; label: string } {
   switch (role) {
     case "admin":
     case "manager": return { bg: "#9b4dff", label: "관리자" };
     case "official": return { bg: "#2fae46", label: "공식" };
     case "creator": return { bg: "#3b82f6", label: "크리에이터" };
+    case "lite": return { bg: "#0284c7", label: "라이트" };
     default: return { bg: "#7d7d7d", label: "일반" };
   }
 }
 
-// 역할 칩 — 돌출 베벨 + 색 바탕 + 밝은 글자(그림자). 우상단(y=26, h=32).
+// 역할 칩 — 돌출 베벨 + 색 바탕 + 밝은 글자(그림자). 우상단 코너(1행 9열, y=24).
+//   ※ v4: 설정(⚙) 버튼과 자리 스왑 — 관리자 칩이 코너로 올라오고 설정은 둘째 줄(slot 17)로 내려갔다.
 function pill(label: string, bg: string): string {
   const pillW = label.length * 18 + 26;
   const pillX = 486 - pillW;
   return `${raised(pillX, 24, pillW, 32, bg, 3)}
   ${txt(pillX + pillW / 2, 47, 18, C.txtLite, esc(label), "middle")}`;
 }
+
+// 설정 버튼 슬롯 — 관리자 칩 바로 아래(둘째 줄 우측). 함몰 슬롯 프레임만 그린다.
+//   실제 아이콘/라벨은 DeluxeMenus 아이템(톱니 커스텀 헤드, slot 17 = 2행 9열)이 이 슬롯 위에 얹는다.
+//   ⚠ 프레임은 스탯 칸을 안 침범하도록 관리자↔스탯 사이 여백(y=56~100)에 그렸다. slot 17 실제 렌더 위치가
+//     더 아래면 인게임에서 y 를 함께 내려 정렬(하단 버튼과 동일한 1회 튜닝).
+//function settingsButton(): string {
+//  return slot(442, 56, 46, 44, C.slot, 4);
+//}
 
 // 패널 좌우 여백 — 카드 가로 구조를 아래 바닐라 인벤토리 기준 4:8:679:8:4(screen, 합 703=카드 전체폭)에 맞춤.
 //   환산: 디자인 512 = 카드폭 703 screen → 1 design ≈ 1.373 screen (= 703/512).
@@ -102,9 +112,10 @@ function header(name: string, p: { bg: string; label: string }): string {
   ${txt(102, 50, 22, C.ink, esc(name) + " 님의 상태창")}
   ${txt(102, 76, 18, C.inkSub, "건축 클라우드 계정")}
   ${pill(p.label, p.bg)}`;
+  //  ${settingsButton()}`;
 }
 
-// 스탯 슬롯(영토/내 월드/초대됨) — 함몰 슬롯 + 라벨 + 큰 숫자. 라벨/숫자를 칸(98~180) 세로 중앙에 맞춤.
+// 스탯 슬롯(플롯/내 월드/초대됨) — 함몰 슬롯 + 라벨 + 큰 숫자. 라벨/숫자를 칸(98~180) 세로 중앙에 맞춤.
 function statBox(x: number, label: string, value: number | string): string {
   return `${slot(x, 98, 150, 82, C.slot, 4)}
   ${txt(x + 16, 125, 18, C.txtLite, esc(String(label)))}
@@ -118,22 +129,22 @@ export function buildCardSvg(d: StatusCardData): string {
        ${txt(42, 240, 16, "#dcdcdc", esc(d.quotaUsed) + " 사용 중")}
        ${txt(470, 230, 22, "#a6f581", "무제한", "end")}`
     : (() => {
-        const pct = Math.min(100, Math.max(0, d.quotaPct));
-        const fullW = 424; // 트로프 내부 폭
-        const fillW = Math.max(6, Math.round((fullW * pct) / 100));
-        return `${txt(42, 220, 18, C.txtLite, "클라우드 용량")}
+      const pct = Math.min(100, Math.max(0, d.quotaPct));
+      const fullW = 424; // 트로프 내부 폭
+      const fillW = Math.max(6, Math.round((fullW * pct) / 100));
+      return `${txt(42, 220, 18, C.txtLite, "클라우드 용량")}
        ${txt(470, 220, 18, C.txtLite, esc(d.quotaUsed) + " / " + esc(d.quotaTotal), "end")}
        ${slot(42, 230, 428, 16, C.barTrough, 2)}
        <rect x="44" y="232" width="${fillW}" height="12" fill="${C.barDark}"/>
        <rect x="44" y="232" width="${fillW}" height="6" fill="${C.bar}"/>
        <rect x="44" y="232" width="${fillW}" height="3" fill="${C.barLite}"/>`;
-      })();
+    })();
 
   // 버튼 x = 슬롯 그리드 정렬: DeluxeMenus 아이템 슬롯 37/39/41/43(col 1·3·5·7) 아이콘 중심
   // (GUI x 35/71/107/143)에 박스 중심을 맞춤. design center = iconGUI ÷ (176/512). 카드 좌단=패널 x=0 기준.
   const btns = [
     { x: 54, label: "월드 입장" },
-    { x: 159, label: "영토 홈" },
+    { x: 159, label: "플롯 홈" },
     { x: 263, label: "웹 대시보드" },
     { x: 368, label: "탐방" },
   ]
@@ -144,7 +155,7 @@ export function buildCardSvg(d: StatusCardData): string {
     .join("\n  ");
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="408">${header(d.name, p)}
-  ${statBox(26, "영토", d.plotCount)}
+  ${statBox(26, "플롯", d.plotCount)}
   ${statBox(183, "내 월드", d.worldCount)}
   ${statBox(340, "초대됨", d.worldInvited)}
   ${slot(26, 192, 460, 54, C.slot, 4)}

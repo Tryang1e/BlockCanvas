@@ -3,16 +3,15 @@ import { Readable, Transform } from "stream";
 import { pipeline } from "stream/promises";
 import { createWriteStream } from "fs";
 import { promises as fs } from "fs";
-import path from "path";
-import { randomUUID } from "crypto";
 import { cookies } from "next/headers";
 import { prisma } from "@/lib/prisma";
 import { verifySessionFull } from "@/lib/session";
 import { formatBytes } from "@/lib/worldQuota";
 import { getQuotaUsage } from "@/lib/worldQuotaEnforcement";
-import { importWorld } from "@/app/actions/worlds";
+import { unverifiedResponse } from "@/lib/worldManage";
 import { UPLOAD_CHUNK_SIZE } from "@/lib/uploadChunk";
-import { IMPORT_PARTS_DIR, MAX_CONCURRENT_UPLOADS, partPath, countOwnerParts, sweepImportParts } from "@/lib/importParts";
+import { IMPORT_PARTS_DIR, MAX_CONCURRENT_UPLOADS, partPath, countOwnerParts, sweepImportParts, serializeUpload } from "@/lib/importParts";
+import { inspectStagedUpload, readImportStage, inspectionResponse, ImportStageError } from "@/lib/worldImportStaging";
 import { openUploadSession, type ThrottleGate } from "@/lib/uploadThrottle";
 import { qosWeight } from "@/lib/qosPolicy";
 import { uploadAllocator } from "@/lib/qosUpload";
@@ -76,22 +75,12 @@ async function isZipFile(p: string): Promise<boolean> {
 
 // (owner, uploadId) 단위 직렬화 — 같은 업로드의 조각/재시도가 서로 겹쳐 조각 파일에서 경쟁하지 않도록 한다.
 // 단일 노드 프로세스(자체호스팅 단일 인스턴스)라 인프로세스 체인으로 충분하다. 다른 uploadId 는 다른 키 → 병렬.
-const uploadChains = new Map<string, Promise<unknown>>();
-function serializeUpload<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const prev = uploadChains.get(key) ?? Promise.resolve();
-  const run = prev.then(fn, fn); // 선행 요청이 끝난 뒤 실행(선행의 성공/실패 무시)
-  const guard = run.then(() => {}, () => {}); // 절대 reject 하지 않는 꼬리
-  uploadChains.set(key, guard);
-  void guard.then(() => {
-    if (uploadChains.get(key) === guard) uploadChains.delete(key); // 마지막이면 맵에서 제거(무한 성장 방지)
-  });
-  return run;
-}
 
-// 월드 .zip 업로드(월드 삽입).
-//   • 단일샷:  POST /api/world/import?name=&icon=            body: zip 전체(≤ 80MB)  → 디스크로 스트리밍
+// 월드 ZIP 업로드/검사. 실제 등록은 명시적인 /confirm 요청에서만 수행한다.
+//   • 단일샷:  POST /api/world/import?name=&icon=, X-Upload-Id: UUID (재시도 시 같은 값)
+//              body: zip 전체(≤ 80MB) → 디스크로 스트리밍. 응답 유실도 같은 식별자로 안전하게 재개한다.
 //   • 청크:    POST /api/world/import?name=&icon=&uploadId=&chunkIndex=&chunkCount=&chunkStart=&totalSize=
-//              body: zip 조각(정확히 CHUNK 크기)  → 유저별 조각파일에 위치지정 기록, 마지막 조각에서 조립·삽입
+//              body: zip 조각(정확히 CHUNK 크기) → 유저별 기록, 마지막 조각에서 조립·검사
 // 대용량(>80MB)은 Cloudflare Tunnel 요청본문 한도(100MB)에 걸려 커넥션이 리셋되므로 클라이언트가 조각내 보낸다.
 // QoS(qosUpload): 업로드 시작은 전역 admission 을 거치고, 중간 청크 응답마다 rateBps(이 세션의 현재 몫)를
 // 내려보내 클라이언트 케이던스가 실시간 재배분을 따르게 한다(혼자면 총 대역 전체, 혼잡 시 역할 가중 1/n).
@@ -107,30 +96,54 @@ export async function POST(request: Request) {
   if (profile.world_quota_state === "locked") {
     return json({ success: false, error: "클라우드 용량 초과로 잠겨 있습니다. 월드를 삭제해 용량을 확보하세요." }, 423);
   }
+  // 3종 인증 게이트 — importWorld 코어도 재검증하지만, 여기서 먼저 끊어야 수 GB 를 다 받고 나서 거절하지 않는다.
+  const unverified = unverifiedResponse(profile);
+  if (unverified) return json(unverified, 403);
 
   const url = new URL(request.url);
   const name = (url.searchParams.get("name") || "").trim();
-  const icon = url.searchParams.get("icon") || undefined;
   if (!name) return json({ success: false, error: "월드 이름이 필요합니다." }, 400);
 
   // 청크 업로드(대용량, CF 100MB 본문 한도 우회) — uploadId 가 있으면 조각 조립 경로.
   const uploadId = url.searchParams.get("uploadId");
-  if (uploadId) return handleChunk(request, url, profile.id, qosWeight(profile.role), name, icon, uploadId);
+  if (uploadId) return handleChunk(request, url, profile.id, qosWeight(profile.role), uploadId);
 
   // ---- 단일샷 업로드(소용량, raw body 를 디스크로 스트리밍) ----
+  const rawUploadId = request.headers.get("x-upload-id");
+  if (!rawUploadId || !UUID_RE.test(rawUploadId)) {
+    return json({ success: false, error: "X-Upload-Id 헤더에 UUID를 지정해 주세요. 재시도할 때도 같은 값을 사용하세요." }, 400);
+  }
+  await sweepImportParts(profile.id);
+  try {
+    return await serializeUpload(partPath(profile.id, rawUploadId), () =>
+      handleRaw(request, profile.id, qosWeight(profile.role), rawUploadId));
+  } catch (e) {
+    return json({ success: false, error: e instanceof ImportStageError ? e.message : "월드 검사를 완료하지 못했습니다. 같은 파일로 다시 시도해 주세요." }, e instanceof ImportStageError ? e.status : 503);
+  }
+}
+
+async function handleRaw(request: Request, ownerId: string, weight: number, uploadId: string) {
+  const file = partPath(ownerId, uploadId);
+  const done = await prisma.minecraftWorld.findFirst({ where: { import_key: uploadId, owner_id: ownerId } });
+  if (done && done.status !== "provisioning") {
+    await fs.unlink(file).catch(() => {});
+    return json({ success: true, worldId: done.id, name: done.name, uploadId });
+  }
+  const stage = await readImportStage(ownerId, uploadId, true);
+  if (stage) return json(inspectionResponse(await inspectStagedUpload(ownerId, uploadId)));
+  if (done) return json({ success: false, pending: true, error: "기존 등록 결과를 확인 중입니다. 월드 목록에서 상태를 확인해 주세요." }, 409);
   if (!request.body) return json({ success: false, error: "업로드 파일이 없습니다." }, 400);
   // QoS 동적 할당 세션(전역 admission + 분모 등록) — 단일샷은 요청 본문이 이미 송신 중이라 rateBps
   // 피드백은 못 받지만, 등록만으로 동시 청크 업로더들의 몫 계산이 정확해진다(전송 중 tick 으로 생존 신고).
   const alloc = uploadAllocator();
-  const allocKey = randomUUID();
-  const weight = qosWeight(profile.role);
-  if (alloc && !alloc.tryAdmit(profile.id, allocKey, weight)) {
+  const allocKey = uploadId;
+  if (alloc && !alloc.tryAdmit(ownerId, allocKey, weight)) {
     return json({ success: false, error: "지금 업로드가 몰려 있습니다. 잠시 후 다시 시도해 주세요." }, 429);
   }
   let stagingPath: string | null = null;
   try {
     // 남은 쿼터 = 공동 풀(월드 size_bytes 합 + 스키매틱, 비활성 포함). admin = 무제한(null).
-    const { usedBytes: used, totalBytes } = await getQuotaUsage(profile.id);
+    const { usedBytes: used, totalBytes } = await getQuotaUsage(ownerId);
     const remaining = totalBytes === null ? Number.POSITIVE_INFINITY : Math.max(0, totalBytes - used);
     const cap = Math.min(MAX_IMPORT_BYTES, remaining);
 
@@ -147,21 +160,23 @@ export async function POST(request: Request) {
       }
     }
 
-    const stagingDir = path.join(process.cwd(), "world-imports");
-    await fs.mkdir(stagingDir, { recursive: true });
-    stagingPath = path.join(stagingDir, `${randomUUID()}.zip`);
+    await fs.mkdir(IMPORT_PARTS_DIR, { recursive: true });
+    if (!(await fs.stat(file).catch(() => null)) && (await countOwnerParts(ownerId)) >= MAX_CONCURRENT_UPLOADS) {
+      return json({ success: false, error: "진행 중인 업로드가 너무 많습니다. 잠시 후 다시 시도해 주세요." }, 429);
+    }
+    stagingPath = file;
 
     const nodeStream = Readable.fromWeb(request.body as Parameters<typeof Readable.fromWeb>[0]);
     const ws = createWriteStream(stagingPath);
     // 수신 속도 제한(공평 큐잉 세션) — cloudflared 가 회선을 포화시켜 MC 서버를 끊지 않도록 백프레셔로 소비.
     // 동시 업로드끼리 총합(env) 안에서 균등 배분. 스트림 종료 시(성공/실패) end() 로 지분 반환.
-    const up = openUploadSession(weight, profile.id);
+    const up = openUploadSession(weight, ownerId);
     let written: number;
     try {
       written = await streamToDisk(
         nodeStream, ws, cap, "QUOTA",
         up ? up.gate : null,
-        alloc ? () => alloc.touch(profile.id, allocKey, weight) : undefined
+        alloc ? () => alloc.touch(ownerId, allocKey, weight) : undefined
       );
     } finally {
       up?.end();
@@ -171,17 +186,16 @@ export async function POST(request: Request) {
       return json({ success: false, error: "올바른 .zip 파일이 아닙니다. 월드 폴더를 압축한 .zip 을 올려주세요." }, 400);
     }
 
-    // importWorld 가 스테이징 파일을 정리(성공/실패 무관)하므로 이후 finally 에서 중복 정리 안 함.
-    const consumedPath = stagingPath;
+    // Completed uploads are immutable while inspection/selection is pending.
     stagingPath = null;
-    const res = await importWorld(name, icon, consumedPath, written);
-    return json(res, res.success ? 200 : 400);
+    return json(inspectionResponse(await inspectStagedUpload(ownerId, uploadId, written)));
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
+    if (e instanceof ImportStageError) return json({ success: false, error: e.message, uploadId }, e.status);
     if (msg === "QUOTA") return json({ success: false, error: "클라우드 용량을 초과합니다." }, 413);
     return json({ success: false, error: `업로드 실패: ${msg}` }, 500);
   } finally {
-    alloc?.release(profile.id, allocKey); // QoS 지분 즉시 반환(성공/실패 무관)
+    alloc?.release(ownerId, allocKey); // QoS 지분 즉시 반환(성공/실패 무관)
     if (stagingPath) await fs.unlink(stagingPath).catch(() => {});
   }
 }
@@ -192,8 +206,6 @@ async function handleChunk(
   url: URL,
   ownerId: string,
   weight: number,
-  name: string,
-  icon: string | undefined,
   uploadId: string
 ) {
   if (!UUID_RE.test(uploadId)) return json({ success: false, error: "잘못된 업로드 식별자." }, 400);
@@ -226,16 +238,15 @@ async function handleChunk(
 
   const file = partPath(ownerId, uploadId);
   const isLast = chunkIndex === chunkCount - 1;
+  await sweepImportParts(ownerId);
   return serializeUpload(file, () =>
-    processChunk(request, { ownerId, weight, name, icon, file, uploadId, chunkIndex, chunkStart, totalSize, expectedLen, isLast })
+    processChunk(request, { ownerId, weight, file, uploadId, chunkIndex, chunkStart, totalSize, expectedLen, isLast })
   );
 }
 
 type ChunkCtx = {
   ownerId: string;
   weight: number; // QoS 배분 가중치(qosWeight — user 1 / creator+ 2)
-  name: string;
-  icon: string | undefined;
   file: string;
   uploadId: string;
   chunkIndex: number;
@@ -250,39 +261,40 @@ async function processChunk(request: Request, ctx: ChunkCtx) {
   try {
     return await runChunk(request, ctx);
   } catch (e) {
+    if (e instanceof ImportStageError) return json({ success: false, error: e.message, uploadId: ctx.uploadId }, e.status);
     return json({ success: false, error: `업로드 실패: ${e instanceof Error ? e.message : String(e)}` }, 500);
   }
 }
 
 async function runChunk(request: Request, ctx: ChunkCtx) {
-  const { ownerId, weight, name, icon, file, uploadId, chunkIndex, chunkStart, totalSize, expectedLen, isLast } = ctx;
+  const { ownerId, weight, file, uploadId, chunkIndex, chunkStart, totalSize, expectedLen, isLast } = ctx;
   const alloc = uploadAllocator(); // QoS 동적 할당기(null=비활성)
 
-  // (A) 마지막 조각 재시도 멱등 — 이 uploadId 로 이미 삽입된 월드가 있으면 재삽입 없이 그 결과를 반환한다(중복/오탐 방지).
-  //     DB(import_key) 를 진실원본으로 사용(파일 마커보다 견고 — 마커 쓰기 실패·크래시 창에 영향받지 않음).
-  if (isLast) {
-    const done = await prisma.minecraftWorld.findFirst({ where: { import_key: uploadId, owner_id: ownerId } });
-    // 완료된(active/archived) 월드만 멱등 반환. provisioning(크래시 잔여)이면 아래 finalize 가 정리 후 재삽입.
-    if (done && done.status !== "provisioning") {
-      alloc?.release(ownerId, uploadId); // 이미 끝난 업로드 — 지분 반환
-      return json({ success: true, worldId: done.id, name: done.name }, 200);
-    }
+  const discard = async () => { alloc?.release(ownerId, uploadId); await fs.unlink(file).catch(() => {}); };
+
+  // 첫 청크부터 완료 여부를 확인해야 전체 재전송도 파일을 다시 만들지 않는다.
+  const done = await prisma.minecraftWorld.findFirst({ where: { import_key: uploadId, owner_id: ownerId } });
+  if (done && done.status !== "provisioning") {
+    await discard();
+    return json({ success: true, worldId: done.id, name: done.name }, 200);
   }
+  const stage = await readImportStage(ownerId, uploadId, true);
+  if (stage) return json(inspectionResponse(await inspectStagedUpload(ownerId, uploadId)));
+  if (done) return json({ success: false, pending: true, error: "기존 등록 결과를 확인 중입니다. 월드 목록에서 상태를 확인해 주세요." }, 409);
 
   // (B) 첫 조각: 쿼터 사전검사 + 동시 업로드 상한 + 조각파일 새로 시작.
   if (chunkIndex === 0) {
     const { usedBytes: used, totalBytes } = await getQuotaUsage(ownerId);
     const remaining = totalBytes === null ? Number.POSITIVE_INFINITY : Math.max(0, totalBytes - used);
     if (totalBytes !== null && totalSize > totalBytes) {
-      alloc?.release(ownerId, uploadId); // 재시도로 등록돼 있었을 수 있는 지분 반환(치명 거부)
+      await discard();
       return json({ success: false, error: `이 파일(${formatBytes(totalSize)})이 회원님의 클라우드 총 용량(${formatBytes(totalBytes)})보다 큽니다.` }, 413);
     }
     if (totalSize > remaining) {
-      alloc?.release(ownerId, uploadId);
+      await discard();
       return json({ success: false, error: `클라우드 용량이 부족합니다 (${formatBytes(used)} / ${formatBytes(totalBytes as number)} 사용 중, 월드와 공동). 월드나 스키매틱을 정리하세요.` }, 413);
     }
     await fs.mkdir(IMPORT_PARTS_DIR, { recursive: true });
-    await sweepImportParts(ownerId).catch(() => {}); // 이 유저의 버려진 조각 정리(2h+)
     // 동시 업로드 상한 — 단, 이 업로드의 조각 파일이 이미 있으면(첫 조각 재시도) 진행 중인 것이므로 카운트에서 제외.
     const resuming = await fs.stat(file).then(() => true).catch(() => false);
     if (!resuming && (await countOwnerParts(ownerId)) >= MAX_CONCURRENT_UPLOADS) {
@@ -304,7 +316,7 @@ async function runChunk(request: Request, ctx: ChunkCtx) {
   alloc?.touch(ownerId, uploadId, weight);
 
   if (!request.body) {
-    alloc?.release(ownerId, uploadId); // 치명 4xx — 슬롯이 TTL 까지 남지 않도록 즉시 반환
+    await discard();
     return json({ success: false, error: "빈 청크." }, 400);
   }
 
@@ -324,7 +336,7 @@ async function runChunk(request: Request, ctx: ChunkCtx) {
     // 조각 실패 시 조립 파일은 보존(멱등 재시도로 같은 오프셋 덮어쓰기). 첫 조각은 어차피 빈 파일이라 무해.
     const msg = e instanceof Error ? e.message : String(e);
     if (msg === "CHUNK_OVERFLOW") {
-      alloc?.release(ownerId, uploadId); // 치명 실패(재시도 무의미) — 지분 반환
+      await discard();
       return json({ success: false, error: "청크 크기가 규약과 다릅니다. 처음부터 다시 시도해 주세요." }, 400);
     }
     // 5xx → 클라 재시도 예정 — QoS 세션 유지(재시도가 이어받고, 안 오면 TTL 이 회수)
@@ -349,21 +361,19 @@ async function runChunk(request: Request, ctx: ChunkCtx) {
     );
   }
 
-  // (D) 마지막 조각: 조립 검증 → zip 검사 → importWorld → 완료 마커.
+  // (D) 마지막 조각: 조립 검증 → ZIP 검사. 등록은 별도 confirm 요청에서만 수행한다.
   // 네트워크 전송은 끝났으므로 QoS 지분을 먼저 반환 — finalize(압축해제 등) 동안 다른 업로더가 몫을 회수.
   // finalize 실패 후 재시도가 오면 위 touch 가 재등록한다.
   alloc?.release(ownerId, uploadId);
   const st = await fs.stat(file).catch(() => null);
   if (!st || st.size !== totalSize) {
+    await discard();
     return json({ success: false, error: "업로드가 완전하지 않습니다(누락된 조각). 다시 업로드해 주세요." }, 400);
   }
   if (!(await isZipFile(file))) {
-    await fs.unlink(file).catch(() => {});
+    await discard();
     return json({ success: false, error: "올바른 .zip 파일이 아닙니다. 월드 폴더를 압축한 .zip 을 올려주세요." }, 400);
   }
-  // importKey=uploadId 로 멱등 삽입(재시도해도 중복 월드 안 생김). keepStaging: 실패 시 조각 파일 보존(재시도 재삽입용).
-  const res = await importWorld(name, icon, file, totalSize, { keepStaging: true, importKey: uploadId });
-  // 성공: 조각 파일 정리(멱등성은 DB import_key 가 보장하므로 마커 불필요). 실패: 조각 보존(재시도 재삽입, 아니면 2h 뒤 스윕).
-  if (res.success) await fs.unlink(file).catch(() => {});
-  return json(res, res.success ? 200 : 400);
+  // 검사 결과와 원본을 보관하고, 사용자가 등록할 후보 하나를 확정할 때까지 대기한다.
+  return json(inspectionResponse(await inspectStagedUpload(ownerId, uploadId, totalSize)));
 }

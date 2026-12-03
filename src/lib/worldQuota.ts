@@ -1,6 +1,8 @@
 // 역할별 클라우드(월드) 저장 쿼터 (MyIdea §2-4).
-// 웹 역할 ↔ 인게임 LuckPerms 그룹: user(=LP builder) / creator(=LP creator, 일반) / official(=LP offcial, 공식) / admin(=LP manager·admin).
-//   user 1GB / creator 5GB / official 50GB / admin 무제한. LP default(미가입 MC 유저)는 웹 계정 없음. 플랜 조정은 이 함수만 수정하면 됨.
+// 웹 역할 ↔ 인게임 LuckPerms 그룹: user(=LP builder) / lite(라이트 구독, 웹 전용) / creator(=LP creator, 일반) / official(=LP offcial, 공식) / admin(=LP manager·admin).
+//   user 1GB / lite 5GB / creator 10GB / official 50GB / admin 무제한. LP default(미가입 MC 유저)는 웹 계정 없음. 플랜 조정은 이 함수만 수정하면 됨.
+//   ⚠ 용량은 '역할'이 유일한 결정자다 — 구독에 별도 용량 보너스를 더하지 않는다(구독 혜택은 역할 승격으로 표현).
+//   프리미엄 구독자=creator 10GB, 라이트 구독자=lite 5GB. (2026-08-03 상향: lite 3→5GB, creator 5→10GB.)
 // Infinity = 무제한(액션 경계에서 null 로 직렬화).
 const GB = 1024 * 1024 * 1024;
 
@@ -12,9 +14,11 @@ export function getWorldQuotaBytes(role: string | null | undefined): number {
     case "official":
       return 50 * GB; // 공식 크리에이터 (LP offcial)
     case "creator":
-      return 5 * GB; // 일반 크리에이터 (LP creator)
-    case "pro": // Premium 폐지 → creator 이관. 잔존 행 안전망(동일 5GB)
-      return 5 * GB;
+      return 10 * GB; // 일반 크리에이터 (LP creator)
+    case "pro": // Premium 폐지 → creator 이관. 잔존 행 안전망(동일 10GB)
+      return 10 * GB;
+    case "lite":
+      return 5 * GB; // 라이트 구독 — 5GB(프리미엄 10GB 대비 낮춘 유일한 수치 혜택. 나머지는 creator 와 동일)
     case "user":
       return 1 * GB; // 일반 사용자 (LP builder)
     default:
@@ -23,18 +27,8 @@ export function getWorldQuotaBytes(role: string | null | undefined): number {
 }
 
 /**
- * 유효 쿼터(바이트) = 역할 기본 + 보너스(예: 구독 혜택). 무제한(admin) 역할은 보너스와 무관하게 무제한.
- * bonusBytes 0 이면 역할 기본과 동일(미구독자 동작 무변경). 보너스 출처는 호출측이 계산(subscriptionQuotaBonus 등).
- */
-export function effectiveQuotaBytes(role: string | null | undefined, bonusBytes: number): number {
-  const base = getWorldQuotaBytes(role);
-  if (!Number.isFinite(base)) return base; // 무제한
-  return base + Math.max(0, Number.isFinite(bonusBytes) ? bonusBytes : 0);
-}
-
-/**
  * 역할별 월드 총 보유 한도(전체 한도 — 하루 레이트리밋이 아니라 동시 보유 상한).
- *  - user(LP builder) 7 / creator 14 / official·manager·admin 무제한(Infinity).
+ *  - user(LP builder) 7 / lite·creator 14 / official·manager·admin 무제한(Infinity).
  * "동시에 보유할 수 있는 (비보관) 월드 수"의 상한. 기존 MAX_WORLDS(20 고정)를 역할별로 대체한다.
  * getWorldQuotaBytes 와 같은 역할 매핑을 쓰며, 무제한(Infinity)은 액션 경계에서 검사를 생략한다(디스크 쿼터로만 제한).
  * 생성·삽입·등록·양도수락·복구 모든 경로에서 이 한도를 적용해 "N개 초과 보유 불가" 불변식을 유지한다. 조정은 이 함수만 수정.
@@ -47,6 +41,7 @@ export function getMaxWorlds(role: string | null | undefined): number {
       return Infinity;
     case "creator":
     case "pro": // Premium 폐지 → creator 이관. 잔존 행 안전망(동일 14)
+    case "lite": // 라이트 구독 — 혜택은 creator 와 동일(차이는 포트폴리오뿐)
       return 14; // 일반 크리에이터 (LP creator)
     case "user":
       return 7; // 일반 사용자 (LP builder)

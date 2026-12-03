@@ -14,10 +14,11 @@
 //     막는다(uploadChunk.ts 참고). → 서버 할당기(qosUpload.UploadAllocator)가 몫을 계산해 청크 응답
 //     (rateBps)으로 내려주고, 브라우저 케이던스가 그 속도로 송신한다(폐루프 피드백, 청크≈8MB 주기 갱신).
 
-import { isCreatorOrAbove } from "@/lib/roles";
+import { isLiteOrAbove } from "@/lib/roles";
 
 // 역할별 기본 대역 레벨(MB/s) = 배분 가중치. 혼잡 시 이 비율로 총 대역을 나눠 갖고,
 // 동적 할당 정보가 없을 때(구버전 클라·할당 비활성)는 이 절대값이 고정 속도가 된다.
+// 2배 속도 게이트는 lite(라이트 구독) 이상 — 라이트/프리미엄 구독과 크리에이터 등급 공통 혜택.
 export const QOS_BASE_MBPS = { user: 1, creatorPlus: 2 } as const;
 
 // 방향별 총 대역 기본값(MB/s). 실제 값은 env 로 조정 — 업로드=WORLD_UPLOAD_TOTAL_MBPS,
@@ -26,7 +27,7 @@ export const QOS_TOTAL_DEFAULT_MBPS = 4;
 
 // 역할 → 배분 가중치(=기본레벨 값). 다운로드 WFQ 와 업로드 할당기가 동일 기준을 쓴다.
 export function qosWeight(role: string | null | undefined): number {
-  return isCreatorOrAbove(role) ? QOS_BASE_MBPS.creatorPlus : QOS_BASE_MBPS.user;
+  return isLiteOrAbove(role) ? QOS_BASE_MBPS.creatorPlus : QOS_BASE_MBPS.user;
 }
 
 // 업로드 동적 할당 하한(초당 바이트) — **유저 몫 단위**로 적용(qosUpload.rateFor. 세션 단위 하한은

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { verifyInboundSignature } from "@/lib/minecraft";
 import { canModerate } from "@/lib/roles";
+import { minecraftUuidVariants } from "@/lib/minecraftUuid";
 
 export const runtime = "nodejs";
 
@@ -21,7 +22,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: "Missing uuid or folder" }, { status: 400 });
     }
 
-    const requester = await prisma.profile.findUnique({ where: { minecraft_uuid: String(uuid) } });
+    const requester = await prisma.profile.findFirst({ where: { minecraft_uuid: { in: minecraftUuidVariants(String(uuid)) } } });
     if (!requester) {
       return NextResponse.json({ success: false, linked: false });
     }
@@ -31,7 +32,7 @@ export async function POST(req: NextRequest) {
 
     const world = await prisma.minecraftWorld.findFirst({
       where: { mv_world: String(folder) },
-      include: { owner: { select: { minecraft_username: true, creator_name: true } } },
+      include: { owner: { select: { minecraft_username: true, minecraft_nick: true, creator_name: true } } },
     });
     if (!world) {
       return NextResponse.json({ success: false, error: "이 월드의 정보를 찾을 수 없습니다. (개인 클라우드 월드 안에서 사용하세요)" });
@@ -54,7 +55,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       success: true,
       name: world.name,
-      owner: world.owner?.minecraft_username || world.owner?.creator_name || "?",
+      owner: world.owner?.minecraft_nick || world.owner?.minecraft_username || world.owner?.creator_name || "?",
       created: fmt(world.created_at),
       invited,
       lastBackup: fmt(world.last_backup_at),
