@@ -15,10 +15,13 @@
  * Stale textures stay on screen and are redone after every missing one, so loading speed is unchanged.
  *
  * Far views use the server's baked LOD (scripts/map-lod.mjs, lod.ts) when the world has one drawn with
- * the same block registry and atlas: merged units come straight from LOD packs when the bake matches
+ * the same block registry and atlas: merged units come straight from LOD packs once the bake matched
  * the current extraction ("fresh"), so a far view downloads images in proportion to the screen and no
  * tile at all; tile images at TILE_MIN_BAND come from level-0 packs whenever the pack names the tile's
- * current hash. Everything else (no bake, a lagging bake, ?lod=0) takes the client's own path above.
+ * current hash. Everything else (no bake, a bake lagging since the page opened, ?lod=0) takes the
+ * client's own path above. A bake that lags later on (the world changed and is being baked again) keeps
+ * the merged units: they are one bake behind for a few minutes, where starting the far view over on the
+ * client's own path and back again when the bake lands would cost every open page two rebuilds.
  */
 import { CENTRE_SLOT, neighbourSlot, rimsChangeTints, type TileRim } from "./biome-colors";
 import { EDGE_SIDES, edgeWaterChanges } from "./edge-water";
@@ -29,28 +32,43 @@ import {
 } from "./projection";
 import { VERTEX_BYTES, type TileImage, type TileMesh } from "./mesher";
 import { REGION_TILES, parsePack } from "./pack";
+import { fetchWithRetry, retryDelay } from "./retry";
 import type { LodWorkerImage, TileWorkerRequest, TileWorkerResponse } from "./tile-worker";
 
+/** `top`: the Y just above the world's highest block (null or absent: not recorded, the whole height counts). */
 export type MapWorldInfo = {
-  name: string; minY: number; height: number;
+  name: string; minY: number; height: number; top?: number | null;
   center: { x: number; y: number; z: number };
   bounds: { minTx: number; maxTx: number; minTz: number; maxTz: number } | null;
 };
 export type RendererStatus = {
   phase: "loading" | "ready" | "error"; message?: string;
+  /** A passing state worth telling (the server asked to wait, the GPU context is being restored); not an error. */
+  notice?: string;
   visible: number; baked: number; pendingFetch: number; pendingMesh: number; pendingBake: number;
   band: number; level: number; rotation: Rotation; scale: number; downloadedKiB: number; textureMiB: number; meshMiB: number;
   bakeMs: number; meshMs: number; frameMs: number; center: { x: number; z: number };
   /** Baked LOD: "on" (fresh), "stale" (only checked level-0 images), "off" (none / ?lod=0 / other assets), "pending" (not asked yet). */
   lod: "pending" | "on" | "stale" | "off"; lodKiB: number;
 };
-type Options = { canvas: HTMLCanvasElement; world: MapWorldInfo; apiBase?: string; onStatus?: (status: RendererStatus) => void };
+/**
+ * The camera as drawn, for overlays on top of the map: device pixel (px, py) of the canvas shows screen
+ * unit (sx + (px - floor(width / 2)) / scale, sy + (py - floor(height / 2)) / scale) of `rotation` (see
+ * projection.ts). `sx`/`sy` are already on whole device pixels, as the frame draws them; `dpr` is the
+ * device pixels per CSS pixel the canvas was sized with.
+ */
+export type MapView = { sx: number; sy: number; scale: number; rotation: Rotation; width: number; height: number; dpr: number };
+type Options = {
+  canvas: HTMLCanvasElement; world: MapWorldInfo; apiBase?: string; onStatus?: (status: RendererStatus) => void;
+  /** Called in the frame that first draws a changed view (pan, zoom, rotation, canvas size), after drawing it. */
+  onView?: (view: MapView) => void;
+};
 
 const BAKE_BUDGET_MS = 4, MIN_BAKES_PER_FRAME = 2, MAX_FETCHES = 6, INDEX_BLOCK = 64;
 /** CPU time barely measures a bake (GPU work is asynchronous), so the GPU load per frame is capped by triangle indices too. */
 const BAKE_INDEX_BUDGET = 1_500_000;
 const TEXTURE_BUDGET = 256 * 1024 * 1024, MESH_BUDGET = 64 * 1024 * 1024, BYTES_BUDGET = 96 * 1024 * 1024;
-const MIN_SCALE = BANDS[0], MAX_SCALE = 32, Y_GUESS_HIGH = 200, MAX_LEAVES_PER_FRAME = 20_000;
+const MIN_SCALE = BANDS[0], MAX_SCALE = 32, MAX_LEAVES_PER_FRAME = 20_000;
 /**
  * Backpressure: workers mesh far faster than frames bake, so cap the GPU meshes waiting for a bake
  * (otherwise a zoomed-out view queues thousands of uploaded meshes — observed 1.7 GiB).
@@ -76,6 +94,21 @@ const STALE_PRIORITY = 1e12;
  * twice as much per level, so a view needs one or a few small answers per level.
  */
 const LOD_INDEX_BLOCK = 16;
+/** Tile-index and LOD-index requests in flight at once (each), nearest blocks first; a view needs a handful. */
+const MAX_INDEX_FETCHES = 4;
+/** Index answers are asked again this long after they came (other changes reach the client this way). */
+const INDEX_REFRESH_MS = 120_000;
+/** An in-flight region or merged-view LOD download nobody has wanted for this long is cancelled (the view moved on). */
+const UNWANTED_ABORT_MS = 2000;
+/** A tile that failed to decode this many times is given up (drawn as nothing) instead of downloaded again. */
+const MAX_DECODE_FAILURES = 3;
+/** A LOD pack that failed (errors, unreadable, changing versions) this many times is given up; tiles take their own path. */
+const MAX_LOD_FAILURES = 4;
+/**
+ * Visible tiles or units are listed by walking the screen's index range; past this many (only giant
+ * screens at the far end of a band on giant worlds), the view stays empty rather than stall a frame.
+ */
+const MAX_VISIBLE_RANGE = 250_000;
 
 /**
  * The neighbour rims a mesh or texture was built with: rim ids by neighbourSlot, 0 = none. `stale` once
@@ -91,9 +124,13 @@ type Bounds = TileMesh["bounds"];
  */
 type Baked = { tex: WebGLTexture; w: number; h: number; ox: number; oy: number; band: number; bytes: number; lod?: string } & Partial<RimStamp>;
 type Tile = {
-  key: number; tx: number; tz: number; hash: string; region: string;
+  /** `serial` tells tile objects apart: a tile replaced by a newer hash at the same place is a new one. */
+  key: number; serial: number; tx: number; tz: number; hash: string; region: string;
+  /** The Y just above its highest block (from the index or its pack), null when not recorded: how far up it can reach on screen before it is downloaded. */
+  top: number | null;
   bytes: ArrayBuffer | null; encoding: string; bytesSize: number;
-  fetching: boolean; meshing: boolean; retryAt: number; failures: number;
+  /** `failures`: failed downloads in a row (back-off); `decodeFailures`: bytes the worker could not read (given up at MAX_DECODE_FAILURES). */
+  fetching: boolean; meshing: boolean; retryAt: number; failures: number; decodeFailures: number;
   mesh: GpuMesh | null; bounds: Map<Rotation, Bounds>; emptyRotations: number;
   textures: Map<string, Baked>; lastVisible: number;
   /** Frame in which the tile was last in the wanted set; `priority` is its queue order at the last sort. */
@@ -109,14 +146,22 @@ type Region = { key: string; rx: number; rz: number; version: string; tiles: num
  * images were applied ("done"): local unit index (lz * 8 + lx) -> the tile hash it was drawn from
  * (level 0) or "" — a unit without an entry has nothing to draw. Failures back off with `retryAt`.
  */
+/** `complete`: last listed by an answer that matched the current extraction, so a tile it lacks is empty in its rotation. */
 type LodPack = {
   key: number; rotation: Rotation; level: number; px: number; pz: number; version: string;
   state: "listed" | "fetching" | "decoding" | "done"; retryAt: number; failures: number; wantedAt: number; priority: number;
-  held: Map<number, string>;
+  held: Map<number, string>; complete: boolean;
 };
-type LodBlock = { loading: boolean; loadedAt: number; ok: boolean };
+/**
+ * One index block (tile index or LOD index): `ok` once an answer came (kept through failed refreshes),
+ * `loadedAt` when (-Infinity: due now); failed requests back off until `retryAt` (`failures` in a row).
+ * `reloads`: early reloads in a row because a tile it listed was gone (backs off like failures).
+ */
+type IndexState = { loading: boolean; loadedAt: number; ok: boolean; failures: number; retryAt: number; reloads: number };
 /** `images`: the worker can rasterize far-view tile images itself (rasterizeTile). */
 type WorkerSlot = { worker: Worker; busy: boolean; ready: boolean; images: boolean };
+/** A download in flight: aborted with the renderer, or once `wanted` (if given) stayed false for UNWANTED_ABORT_MS. */
+type Download = { controller: AbortController; wanted?: () => boolean; unwantedSince: number };
 type Status = "ready" | "pending" | "empty";
 
 const textureKey = (rotation: Rotation, band: number) => `${rotation}:${band}`;
@@ -179,15 +224,20 @@ export class TileMapRenderer {
   private readonly world: MapWorldInfo;
   private readonly api: string;
   private readonly onStatus?: (status: RendererStatus) => void;
+  private readonly onView?: (view: MapView) => void;
+  /** The view last given to onView, so an unchanged frame does not call it again. */
+  private viewKey = "";
+  /** devicePixelRatio the last frame sized the canvas with. */
+  private frameDpr = 1;
   private readonly tiles = new Map<number, Tile>();
   private readonly units = new Map<number, Unit>();
-  private readonly indexBlocks = new Map<number, { loading: boolean; loadedAt: number; ok: boolean }>();
+  private readonly indexBlocks = new Map<number, IndexState>();
   private readonly regions = new Map<string, Region>();
   /** Wanted tiles still without bytes, per region, as of the last queue sort. */
   private regionWant = new Map<string, number>();
   private readonly workers: WorkerSlot[] = [];
-  /** In-flight worker jobs; `rims` are the ids of the neighbour rims sent along. */
-  private readonly meshRequests = new Map<number, { tile: Tile; rotation: Rotation; image: boolean; rims: Int32Array }>();
+  /** In-flight worker jobs; `rims` are the ids of the neighbour rims sent along, `slot` the worker doing it. */
+  private readonly meshRequests = new Map<number, { tile: Tile; rotation: Rotation; image: boolean; rims: Int32Array; slot: WorkerSlot }>();
   private rimSerial = 0;
   private bakeProgram!: WebGLProgram; private quadProgram!: WebGLProgram;
   /** Set by linkPrograms(); until then nothing may use the programs or their uniforms. */
@@ -195,7 +245,9 @@ export class TileMapRenderer {
   private parallelCompile: KHR_parallel_shader_compile | null = null;
   private bakeView!: WebGLUniformLocation; private bakeDepth!: WebGLUniformLocation; private bakePass!: WebGLUniformLocation;
   private quadRect!: WebGLUniformLocation;
-  private quadVao!: WebGLVertexArrayObject;
+  private quadVao!: WebGLVertexArrayObject; private quadBuffer!: WebGLBuffer;
+  /** The decoded atlas, kept to upload again after a lost WebGL context is restored. */
+  private atlasImage: HTMLImageElement | null = null;
   private atlas: WebGLTexture | null = null;
   private fbo!: WebGLFramebuffer; private depth!: WebGLRenderbuffer; private depthSize = [0, 0];
   private maxTexture = 4096;
@@ -207,8 +259,12 @@ export class TileMapRenderer {
   private visibleTiles: Tile[] = [];
   private visibleUnits: Unit[] = [];
   private wantedTiles: Tile[] = [];
-  /** visibleKey the wanted set was computed for; the queues re-sort when it changes. */
+  /**
+   * Signature of the wanted set (which tile objects are in it); the queues are rebuilt when it changes.
+   * Not the view key: the same view can want other tiles once real bounds, index answers or merges arrive.
+   */
   private wantedKey = "";
+  private tileSerial = 0;
   private fetchQueue: Tile[] = []; private fetchCursor = 0;
   /** Tiles with bytes but no mesh for the current rotation: sorted on refresh, then appended as fetches land. */
   private meshQueue: Tile[] = []; private meshCursor = 0;
@@ -221,25 +277,50 @@ export class TileMapRenderer {
   private stats = { downloaded: 0, lodDownloaded: 0, bakeMs: 0, bakes: 0, meshMs: 0, meshes: 0, images: 0, frameMs: 0, textureBytes: 0, meshBytes: 0, bytes: 0, merges: 0, lodPacks: 0 };
   /**
    * Baked LOD: "unknown" until the first index answer, "on" once one matched our registry and atlas,
-   * "off" without a bake (404), with other assets, or with ?lod=0. `lodFresh`: the bake matches the
-   * current extraction, so merged units come from it (otherwise only level-0 images, checked per tile).
+   * "off" without a bake (404), with other assets, or with ?lod=0. `lodFresh`: a bake matched the
+   * current extraction, so merged units come from it (otherwise only level-0 images, checked per tile);
+   * kept when later answers lag (see the module comment).
    */
   private lodMode: "unknown" | "on" | "off" = "unknown";
+  /**
+   * The world's top (MapWorldInfo.top), raised by index answers and tiles that reach higher (the world grew
+   * since the page listed it); null while not recorded (older extractions): then the whole height counts.
+   */
+  private worldTop: number | null;
   private lodFresh = false;
   private lodAssets = { registryHash: "", atlasHash: "" };
-  private readonly lodBlocks = new Map<number, LodBlock>();
+  private readonly lodBlocks = new Map<number, IndexState>();
   private lodLoading = 0;
+  /** LOD index requests that failed in a row; while the first answer is out, far views wait for up to 3 tries. */
+  private lodFailures = 0;
   private readonly lodPacks = new Map<number, LodPack>();
   /** Packs the merged view wants this frame (nearest first when fetched); level-0 packs are asked for by the fetch queue. */
   private lodWanted: LodPack[] = [];
   /** Downloaded packs waiting for a worker to unpack them, and the packs being unpacked by request id. */
   private lodQueue: { pack: LodPack; buffer: ArrayBuffer }[] = [];
-  private readonly lodRequests = new Map<number, LodPack>();
+  private readonly lodRequests = new Map<number, { pack: LodPack; slot: WorkerSlot }>();
   /** Rotated tile range of the view, widened to whole units (as the index range is), for LOD index requests. */
   private rotatedRange = { tx0: 0, tx1: -1, tz0: 0, tz1: -1 };
   private statusAt = 0; private error: string | null = null; private loading = true;
-  private drag: { id: number; x: number; y: number } | null = null;
-  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Set when the map cannot go on (no assets, lost access, a broken browser feature): all work stops. */
+  private halted = false;
+  /** The WebGL context is lost: frames and GPU uploads pause until it is restored. */
+  private contextLost = false;
+  /** Aborts the start-up requests with the renderer. */
+  private readonly aborter = new AbortController();
+  /** Every download in flight (aborted on destroy/halt; some also once unwanted, see cancelUnwanted). */
+  private readonly downloads = new Set<Download>();
+  private cancelCheckedAt = 0;
+  private indexLoading = 0;
+  /**
+   * The server refused a request (429/503): every request waits until `busyUntil`, growing with
+   * `busyStreak` (refusals since the last answer after a pause), so a busy lane is not hammered.
+   */
+  private busyUntil = 0; private busyStreak = 0;
+  /** Back-off deadlines (performance.now() in 100 ms slots) that must wake the loop; see wakeAt. */
+  private readonly wakes = new Set<number>();
+  private wakeTimer: ReturnType<typeof setTimeout> | null = null; private wakeTime = Infinity;
+  private workerRestarts = 0;
   private statusTimer: ReturnType<typeof setTimeout> | null = null;
   readonly debugInfo = { incomplete: 0, lastStatus: 0 };
   /** Whether a colour-only [0] / colour+depth [1] bake target has passed a completeness check. */
@@ -247,7 +328,8 @@ export class TileMapRenderer {
   private readonly cleanup: (() => void)[] = [];
 
   constructor(options: Options) {
-    this.canvas = options.canvas; this.world = options.world; this.onStatus = options.onStatus;
+    this.canvas = options.canvas; this.world = options.world; this.onStatus = options.onStatus; this.onView = options.onView;
+    this.worldTop = typeof options.world.top === "number" && Number.isFinite(options.world.top) ? options.world.top : null;
     this.api = options.apiBase ?? "/api/map-tiles";
     const gl = this.canvas.getContext("webgl2", { antialias: false, premultipliedAlpha: true, alpha: false });
     if (!gl) throw new Error("WebGL2를 사용할 수 없는 브라우저입니다.");
@@ -314,6 +396,10 @@ export class TileMapRenderer {
     this.quadRect = gl.getUniformLocation(this.quadProgram, "uRect")!;
     gl.useProgram(this.bakeProgram); gl.uniform1i(gl.getUniformLocation(this.bakeProgram, "uAtlas"), 0);
     gl.useProgram(this.quadProgram); gl.uniform1i(gl.getUniformLocation(this.quadProgram, "uTex"), 0);
+    // Linked programs keep working without their shader objects.
+    for (const program of [this.bakeProgram, this.quadProgram]) {
+      for (const shader of gl.getAttachedShaders(program) ?? []) { gl.detachShader(program, shader); gl.deleteShader(shader); }
+    }
     this.programsLinked = true;
   }
 
@@ -325,7 +411,7 @@ export class TileMapRenderer {
     this.quadProgram = this.startProgram(QUAD_VS, QUAD_FS);
     this.quadVao = gl.createVertexArray()!;
     gl.bindVertexArray(this.quadVao);
-    const buffer = gl.createBuffer()!;
+    const buffer = this.quadBuffer = gl.createBuffer()!;
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
@@ -335,47 +421,111 @@ export class TileMapRenderer {
   }
 
   private async start() {
+    // Tiles, the block registry and LOD images are decoded with the browser's own codec: without it
+    // nothing could ever be drawn (Safari before 16.4, Firefox before 113).
+    if (typeof DecompressionStream === "undefined") {
+      this.halt("이 브라우저는 지도에 필요한 압축 해제를 지원하지 않습니다. 최신 브라우저로 열어 주세요.");
+      return;
+    }
     try {
-      const manifest = await (await fetch(`${this.api}/assets/client`)).json() as { registry: string; atlas: string; registryHash?: string; atlasHash?: string };
+      const response = await fetchWithRetry(`${this.api}/assets/client`, { signal: this.aborter.signal });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const manifest = await response.json() as { registry: string; atlas: string; registryHash?: string; atlasHash?: string };
       // A bake is only used when drawn with these very assets.
       this.lodAssets = { registryHash: manifest.registryHash ?? "", atlasHash: manifest.atlasHash ?? "" };
       if (!this.lodAssets.registryHash || !this.lodAssets.atlasHash) this.lodMode = "off";
-      const image = new Image();
-      image.src = `${this.api}/assets/${manifest.atlas}`;
-      await image.decode();
-      if (this.destroyed) return;
+      const image = await this.loadAtlas(`${this.api}/assets/${manifest.atlas}`);
+      if (this.destroyed || this.halted) return;
+      this.atlasImage = image;
       // The shaders compiled in the background meanwhile; bakes, merges and draws start after this.
-      await this.programsCompiled();
-      if (this.destroyed) return;
-      this.linkPrograms();
-      const gl = this.gl;
-      this.atlas = gl.createTexture()!;
-      gl.bindTexture(gl.TEXTURE_2D, this.atlas);
-      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
-      gl.generateMipmap(gl.TEXTURE_2D);
-      // Cells have 1px padding: deeper mip levels would bleed neighbouring textures.
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 2);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      await this.finishGl();
+      if (this.destroyed || this.halted) return;
       const count = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
       const registryUrl = new URL(`${this.api}/assets/${manifest.registry}`, location.href).href;
       const atlasUrl = new URL(`${this.api}/assets/${manifest.atlas}`, location.href).href;
       for (let i = 0; i < count; i++) {
-        const worker = new Worker(new URL("./tile-worker.ts", import.meta.url), { type: "module", name: "map-tile" });
-        const slot: WorkerSlot = { worker, busy: false, ready: false, images: false };
-        worker.onmessage = (event: MessageEvent<TileWorkerResponse>) => this.onWorker(slot, event.data);
-        worker.postMessage({ type: "init", registryUrl, atlasUrl } satisfies TileWorkerRequest);
+        const slot: WorkerSlot = { worker: null!, busy: false, ready: false, images: false };
+        this.spawnWorker(slot, registryUrl, atlasUrl);
         this.workers.push(slot);
       }
       this.loading = false;
       this.requestFrame();
     } catch (error) {
-      this.fail(`지도 자원을 불러오지 못했습니다: ${error instanceof Error ? error.message : String(error)}`);
+      if (this.destroyed) return;
+      this.halt(`지도 자원을 불러오지 못했습니다: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
-  private fail(message: string) { this.error = message; this.emitStatus(true); }
+  /** The atlas image, tried again with back-off when the server refuses it (an <img> load has no status to read). */
+  private async loadAtlas(url: string): Promise<HTMLImageElement> {
+    for (let attempt = 1; ; attempt++) {
+      const image = new Image();
+      image.src = url;
+      try { await image.decode(); return image; }
+      catch (error) {
+        if (this.destroyed || this.halted || attempt >= 5) throw error;
+        await new Promise(resolve => setTimeout(resolve, retryDelay(attempt)));
+      }
+    }
+  }
+
+  /** Links the programs once compiled and uploads the atlas (at start, and again after a context restore). */
+  private async finishGl() {
+    await this.programsCompiled();
+    if (this.destroyed || this.halted || this.gl.isContextLost()) return;
+    this.linkPrograms();
+    const gl = this.gl;
+    this.atlas = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, this.atlas);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.atlasImage!);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    // Cells have 1px padding: deeper mip levels would bleed neighbouring textures.
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 2);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  }
+
+  /** Starts (or restarts, in the same slot) a mesh worker. */
+  private spawnWorker(slot: WorkerSlot, registryUrl: string, atlasUrl: string) {
+    const worker = new Worker(new URL("./tile-worker.ts", import.meta.url), { type: "module", name: "map-tile" });
+    slot.worker = worker; slot.busy = false; slot.ready = false; slot.images = false;
+    worker.onmessage = (event: MessageEvent<TileWorkerResponse>) => { if (slot.worker === worker) this.onWorker(slot, event.data); };
+    // A worker that crashed or could not load (e.g. its script is gone after a redeploy) never answers again.
+    worker.onerror = event => { event.preventDefault(); if (slot.worker === worker) this.workerFailed(slot, registryUrl, atlasUrl); };
+    worker.onmessageerror = () => { if (slot.worker === worker) this.workerFailed(slot, registryUrl, atlasUrl); };
+    worker.postMessage({ type: "init", registryUrl, atlasUrl } satisfies TileWorkerRequest);
+  }
+
+  /** Puts a dead worker's jobs back in line and starts a new one in its place (a few times per renderer at most). */
+  private workerFailed(slot: WorkerSlot, registryUrl: string, atlasUrl: string) {
+    if (this.destroyed || this.halted) return;
+    slot.worker.terminate();
+    for (const [id, request] of this.meshRequests) if (request.slot === slot) { this.meshRequests.delete(id); request.tile.meshing = false; }
+    for (const [id, request] of this.lodRequests) if (request.slot === slot) { this.lodRequests.delete(id); if (request.pack.state === "decoding") request.pack.state = "listed"; }
+    if (++this.workerRestarts > 6) { this.halt("지도 작업자가 계속 멈춥니다. 새로고침해 주세요."); return; }
+    this.spawnWorker(slot, registryUrl, atlasUrl);
+    this.queueBuiltAt = -Infinity;
+    this.requestFrame();
+  }
+
+  /** Stops the map for good with a message (the last frame stays on screen): no assets, no access, no codec. */
+  private halt(message: string) {
+    if (this.destroyed) return;
+    this.error = message; this.halted = true;
+    this.stopWork();
+    this.emitStatus(true);
+  }
+
+  /** Cancels every request, timer and frame (destroy and halt). */
+  private stopWork() {
+    this.aborter.abort();
+    for (const download of this.downloads) download.controller.abort();
+    this.downloads.clear();
+    if (this.raf) { cancelAnimationFrame(this.raf); this.raf = 0; }
+    if (this.wakeTimer) { clearTimeout(this.wakeTimer); this.wakeTimer = null; }
+    this.wakes.clear(); this.wakeTime = Infinity;
+  }
 
   // ------------------------------------------------------------------ camera + input
   /** Centres the camera on world (x, z) at y = 64 in the current rotation. */
@@ -393,6 +543,42 @@ export class TileMapRenderer {
     this.requestFrame();
   }
 
+  /**
+   * The camera centre as frames draw it: on a whole device pixel. A whole-pixel centre keeps texel edges on
+   * pixel edges at scale == band (odd canvas sizes put every pixel centre on a texel edge; see QUAD_FS).
+   */
+  private drawnCamera() {
+    const scale = this.cam.scale;
+    return { sx: Math.round(this.cam.sx * scale) / scale, sy: Math.round(this.cam.sy * scale) / scale };
+  }
+
+  /** The view the last frame drew (see MapView). */
+  view(): MapView {
+    return { ...this.drawnCamera(), scale: this.cam.scale, rotation: this.rotation, width: this.canvas.width, height: this.canvas.height, dpr: this.frameDpr };
+  }
+
+  /** World (x, z) on the horizontal plane at height `y` under a client (CSS pixel) point of the canvas. */
+  worldAt(clientX: number, clientY: number, y: number): [number, number] {
+    // Device pixels per CSS pixel as the canvas is sized now, not the live devicePixelRatio: after a move to
+    // a screen with another ratio, they differ until the next frame resizes the canvas.
+    const rect = this.canvas.getBoundingClientRect(), { sx: camX, sy: camY } = this.drawnCamera();
+    const kx = rect.width > 0 ? this.canvas.width / rect.width : this.frameDpr, ky = rect.height > 0 ? this.canvas.height / rect.height : this.frameDpr;
+    const sx = camX + ((clientX - rect.left) * kx - Math.floor(this.canvas.width / 2)) / this.cam.scale;
+    const sy = camY + ((clientY - rect.top) * ky - Math.floor(this.canvas.height / 2)) / this.cam.scale;
+    const [rx, rz] = groundAt(sx, sy, y);
+    return unrotateXZ(rx, rz, this.rotation);
+  }
+
+  private emitView(width: number, height: number, dpr: number) {
+    if (!this.onView) return;
+    const { sx, sy } = this.drawnCamera();
+    const key = `${sx},${sy},${this.cam.scale},${this.rotation},${width},${height},${dpr}`;
+    if (key === this.viewKey) return;
+    this.viewKey = key;
+    try { this.onView({ sx, sy, scale: this.cam.scale, rotation: this.rotation, width, height, dpr }); }
+    catch (error) { console.error("map overlay failed", error); }
+  }
+
   /** Quarter-turn the view around the current centre. Cached tile bytes are re-meshed, not re-fetched. */
   rotateBy(delta: number) {
     const [x, z] = this.centerWorld();
@@ -408,23 +594,47 @@ export class TileMapRenderer {
       canvas.addEventListener(type, handler as EventListener, opts);
       this.cleanup.push(() => canvas.removeEventListener(type, handler as EventListener, opts));
     };
-    on("pointerdown", event => { this.drag = { id: event.pointerId, x: event.clientX, y: event.clientY }; canvas.setPointerCapture(event.pointerId); });
+    /** Zooms by `factor` keeping the screen point under (clientX, clientY) where it is. */
+    const zoomAt = (clientX: number, clientY: number, factor: number) => {
+      const rect = canvas.getBoundingClientRect();
+      const px = (clientX - rect.left) * dpr() - canvas.width / 2, py = (clientY - rect.top) * dpr() - canvas.height / 2;
+      const ux = this.cam.sx + px / this.cam.scale, uy = this.cam.sy + py / this.cam.scale;
+      const scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, this.cam.scale * factor));
+      this.cam = { sx: ux - px / scale, sy: uy - py / scale, scale };
+    };
+    // One pointer drags; two pinch (zoom around their midpoint, and drag with it).
+    const pointers = new Map<number, { x: number; y: number }>();
+    const pair = () => {
+      const [a, b] = [...pointers.values()];
+      return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) };
+    };
+    on("pointerdown", event => {
+      if (pointers.size >= 2) return;
+      pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      try { canvas.setPointerCapture(event.pointerId); } catch { /* a pointer already gone (or synthetic): dragging still works inside the canvas */ }
+    });
     on("pointermove", event => {
-      if (!this.drag || this.drag.id !== event.pointerId) return;
-      this.cam.sx -= (event.clientX - this.drag.x) * dpr() / this.cam.scale;
-      this.cam.sy -= (event.clientY - this.drag.y) * dpr() / this.cam.scale;
-      this.drag.x = event.clientX; this.drag.y = event.clientY;
+      const point = pointers.get(event.pointerId);
+      if (!point) return;
+      const before = pointers.size === 2 ? pair() : null;
+      const dx = event.clientX - point.x, dy = event.clientY - point.y;
+      point.x = event.clientX; point.y = event.clientY;
+      if (before) {
+        const after = pair();
+        this.cam.sx -= (after.x - before.x) * dpr() / this.cam.scale;
+        this.cam.sy -= (after.y - before.y) * dpr() / this.cam.scale;
+        if (before.d > 0 && after.d > 0) zoomAt(after.x, after.y, after.d / before.d);
+      } else {
+        this.cam.sx -= dx * dpr() / this.cam.scale;
+        this.cam.sy -= dy * dpr() / this.cam.scale;
+      }
       this.requestFrame();
     });
-    const end = (event: PointerEvent) => { if (this.drag?.id === event.pointerId) this.drag = null; };
+    const end = (event: PointerEvent) => { pointers.delete(event.pointerId); };
     on("pointerup", end); on("pointercancel", end);
     on("wheel", event => {
       event.preventDefault();
-      const rect = canvas.getBoundingClientRect();
-      const px = (event.clientX - rect.left) * dpr() - canvas.width / 2, py = (event.clientY - rect.top) * dpr() - canvas.height / 2;
-      const ux = this.cam.sx + px / this.cam.scale, uy = this.cam.sy + py / this.cam.scale;
-      const scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, this.cam.scale * Math.exp(-event.deltaY * 0.0015)));
-      this.cam = { sx: ux - px / scale, sy: uy - py / scale, scale };
+      zoomAt(event.clientX, event.clientY, Math.exp(-event.deltaY * 0.0015));
       this.requestFrame();
     }, { passive: false });
     on("keydown", event => {
@@ -434,23 +644,66 @@ export class TileMapRenderer {
     const observer = new ResizeObserver(() => this.requestFrame());
     observer.observe(canvas);
     this.cleanup.push(() => observer.disconnect());
-    const lost = (event: Event) => { event.preventDefault(); this.fail("그래픽 장치 연결이 끊겼습니다. 새로고침해 주세요."); };
-    canvas.addEventListener("webglcontextlost", lost);
-    this.cleanup.push(() => canvas.removeEventListener("webglcontextlost", lost));
+    // A move to a screen with another pixel ratio keeps the CSS size (nothing is observed): watch the ratio itself.
+    let unwatchRatio = () => {};
+    const watchRatio = () => {
+      if (typeof window.matchMedia !== "function") return;
+      const query = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+      const changed = () => { unwatchRatio(); watchRatio(); this.requestFrame(); };
+      query.addEventListener("change", changed);
+      unwatchRatio = () => query.removeEventListener("change", changed);
+    };
+    watchRatio();
+    this.cleanup.push(() => unwatchRatio());
+    // preventDefault() asks the browser to restore the context (phones drop it in the background).
+    const lost = (event: Event) => { event.preventDefault(); this.onContextLost(); }, restored = () => this.onContextRestored();
+    canvas.addEventListener("webglcontextlost", lost); canvas.addEventListener("webglcontextrestored", restored);
+    this.cleanup.push(() => { canvas.removeEventListener("webglcontextlost", lost); canvas.removeEventListener("webglcontextrestored", restored); });
+  }
+
+  /** GPU memory is gone (a phone tab in the background, a driver reset): frames and GPU uploads pause until it is restored. */
+  private onContextLost() {
+    if (this.destroyed || this.contextLost) return;
+    this.contextLost = true;
+    if (this.raf) { cancelAnimationFrame(this.raf); this.raf = 0; }
+    this.emitStatus(true);
+  }
+
+  /**
+   * Every GPU object is invalid after a loss: forget them all (downloaded bytes, rims, bounds and empty
+   * verdicts stay), set the pipeline up again and let the queues rebuild what the view needs.
+   */
+  private onContextRestored() {
+    if (this.destroyed || this.halted || !this.contextLost) return;
+    for (const tile of this.tiles.values()) { tile.textures.clear(); tile.mesh = null; }
+    this.units.clear(); this.visibleUnits = [];
+    for (const pack of this.lodPacks.values()) if (pack.state === "done") pack.state = "listed";
+    this.stats.textureBytes = 0; this.stats.meshBytes = 0; this.unbakedCount = 0;
+    this.targetVerified.fill(false); this.depthSize = [0, 0];
+    this.programsLinked = false; this.atlas = null;
+    this.initGl();
+    void this.finishGl().then(() => {
+      if (this.destroyed || this.halted || this.gl.isContextLost()) return;
+      this.contextLost = false;
+      this.visibleKey = ""; this.queueBuiltAt = -Infinity;
+      this.emitStatus(true);
+      this.pump(); this.requestFrame();
+    }, error => this.halt(`그래픽 장치를 다시 준비하지 못했습니다: ${error instanceof Error ? error.message : String(error)}`));
   }
 
   // ------------------------------------------------------------------ frame loop
   private requestFrame() {
-    if (!this.raf && !this.destroyed) this.raf = requestAnimationFrame(() => { this.raf = 0; this.tick(); });
+    if (!this.raf && !this.destroyed && !this.halted && !this.contextLost) this.raf = requestAnimationFrame(() => { this.raf = 0; this.tick(); });
   }
 
   private tick() {
-    if (this.destroyed) return;
+    if (this.destroyed || this.halted || this.contextLost) return;
     const started = performance.now();
     this.frame++;
     const dpr = window.devicePixelRatio || 1;
     const width = Math.max(1, Math.round(this.canvas.clientWidth * dpr)), height = Math.max(1, Math.round(this.canvas.clientHeight * dpr));
     if (this.canvas.width !== width || this.canvas.height !== height) { this.canvas.width = width; this.canvas.height = height; }
+    this.frameDpr = dpr;
     this.band = chooseBand(this.cam.scale, this.band);
     this.updateVisible(width, height);
     this.loadLodIndexes();
@@ -459,21 +712,75 @@ export class TileMapRenderer {
     const pending = this.workWithinBudget(started);
     this.pump(); // after the wanted set is fresh for this frame
     this.draw(width, height);
+    this.emitView(width, height, dpr);
     this.evict();
     this.stats.frameMs = performance.now() - started;
     this.emitStatus();
-    // Keep ticking only while bakes/merges are queued; fetch/mesh/index completions wake the loop.
+    // Keep ticking only while bakes/merges are queued; fetch/mesh/index completions and back-off wakes (wakeAt) wake the loop.
     if (pending) this.requestFrame();
-    else this.scheduleRetryWake();
   }
 
-  /** Tiles backing off after 429/503/errors need a wake-up even when nothing else is happening. */
-  private scheduleRetryWake() {
+  /**
+   * Wakes the loop at `at` (performance.now() time) for something that backs off until then: a tile,
+   * region, LOD pack or index block, or the whole client after a refusal. Without it, an idle view whose
+   * last request was refused would wait for input.
+   */
+  private wakeAt(at: number) {
+    if (this.destroyed || this.halted || !Number.isFinite(at)) return;
+    const slot = Math.ceil(at / 100) * 100; // shared slots keep the set small when many back off at once
+    this.wakes.add(slot);
+    if (slot < this.wakeTime) this.armWake(slot);
+  }
+
+  private armWake(at: number) {
+    if (this.wakeTimer) clearTimeout(this.wakeTimer);
+    this.wakeTime = at;
+    this.wakeTimer = setTimeout(() => {
+      this.wakeTimer = null; this.wakeTime = Infinity;
+      const now = performance.now();
+      let next = Infinity;
+      for (const slot of this.wakes) { if (slot <= now + 5) this.wakes.delete(slot); else next = Math.min(next, slot); }
+      if (next !== Infinity) this.armWake(next);
+      // What backed off may be due now: sort the queues again and look.
+      this.queueBuiltAt = -Infinity; this.visibleKey = "";
+      this.pump(); this.requestFrame();
+    }, Math.max(20, at - performance.now()));
+  }
+
+  /**
+   * The server refused a request (429/503): every request waits (busyUntil), longer with each pause in a
+   * row. Refusals arriving during a pause were sent before it began (up to MAX_FETCHES at once) and do
+   * not lengthen the streak: six refused together once counted six and paused for 30 s instead of 1-2 s.
+   */
+  private refused(response: Response) {
     const now = performance.now();
-    let next = Infinity;
-    for (const tile of this.wantedTiles) if (!tile.bytes && !tile.fetching && tile.retryAt > now) next = Math.min(next, tile.retryAt);
-    if (next === Infinity || this.retryTimer) return;
-    this.retryTimer = setTimeout(() => { this.retryTimer = null; this.requestFrame(); }, Math.max(50, next - now));
+    if (now >= this.busyUntil) this.busyStreak++;
+    this.busyUntil = Math.max(this.busyUntil, now + retryDelay(this.busyStreak, response.headers.get("retry-after")));
+    this.wakeAt(this.busyUntil);
+  }
+
+  /** A request was answered: refusals in a row end, unless the answer was sent before the pause began. */
+  private answered() { if (!this.busy) this.busyStreak = 0; }
+  private get busy() { return performance.now() < this.busyUntil; }
+
+  /** A download tied to the renderer; `wanted` lets cancelUnwanted() drop it once the view moves on. Call `done` when its body was read. */
+  private startDownload(wanted?: () => boolean) {
+    const download: Download = { controller: new AbortController(), wanted, unwantedSince: 0 };
+    this.downloads.add(download);
+    return { signal: download.controller.signal, done: () => { this.downloads.delete(download); } };
+  }
+
+  /** Cancels region and merged-view downloads nobody has wanted for UNWANTED_ABORT_MS (checked at most every 250 ms). */
+  private cancelUnwanted() {
+    const now = performance.now();
+    if (now - this.cancelCheckedAt < QUEUE_REFRESH_MS) return;
+    this.cancelCheckedAt = now;
+    for (const download of this.downloads) {
+      if (!download.wanted) continue;
+      if (download.wanted()) { download.unwantedSince = 0; continue; }
+      if (!download.unwantedSince) { download.unwantedSince = now; this.wakeAt(now + UNWANTED_ABORT_MS + 50); }
+      else if (now - download.unwantedSince >= UNWANTED_ABORT_MS) download.controller.abort();
+    }
   }
 
   private get level() { return bandLevel(this.band); }
@@ -487,13 +794,16 @@ export class TileMapRenderer {
   private get imagePath() { return this.tileBand === TILE_MIN_BAND && this.workers.some(w => w.images); }
   /** Merged units of this view come from a fresh bake. */
   private get lodMerged() { return this.level > 0 && this.lodMode === "on" && this.lodFresh; }
-  /** The first LOD index answer is still out: it decides how a far view is built. */
-  private get lodDeciding() { return this.lodMode === "unknown" && this.lodLoading > 0; }
+  /**
+   * The first LOD index answer is still out (or backing off after up to two failures): it decides how a
+   * far view is built, so far views wait for it rather than start the much heavier tile path.
+   */
+  private get lodDeciding() { return this.lodMode === "unknown" && (this.lodLoading > 0 || (this.lodFailures > 0 && this.lodFailures < 3)); }
 
   private updateVisible(width: number, height: number) {
     const halfW = width / 2 / this.cam.scale, halfH = height / 2 / this.cam.scale;
     const sx0 = this.cam.sx - halfW, sx1 = this.cam.sx + halfW, sy0 = this.cam.sy - halfH, sy1 = this.cam.sy + halfH;
-    const yLo = this.world.minY, yHi = Math.min(this.world.minY + this.world.height, Y_GUESS_HIGH);
+    const yLo = this.world.minY, yHi = this.yTop;
     const level = this.level, rot = this.rotation;
     const key = `${rot},${level},${this.band},${Math.round(sx0)},${Math.round(sy0)},${Math.round(sx1)},${Math.round(sy1)},${this.tiles.size}`;
     if (key === this.visibleKey) {
@@ -522,7 +832,7 @@ export class TileMapRenderer {
     const inScreen = (box: { sx0: number; sx1: number; sy0: number; sy1: number }) => !(box.sx1 < sx0 || box.sx0 > sx1 || box.sy1 < sy0 || box.sy0 > sy1);
     const tiles: Tile[] = [], units: Unit[] = [];
     if (level === 0) {
-      if ((range.tx1 - range.tx0 + 1) * (range.tz1 - range.tz0 + 1) <= 40_000) {
+      if ((range.tx1 - range.tx0 + 1) * (range.tz1 - range.tz0 + 1) <= MAX_VISIBLE_RANGE) {
         for (let tz = range.tz0; tz <= range.tz1; tz++) for (let tx = range.tx0; tx <= range.tx1; tx++) {
           const tile = this.tileAtRotated(tx, tz);
           if (!tile || !inScreen(this.tileBox(tile, tx, tz, yLo, yHi))) continue;
@@ -534,7 +844,7 @@ export class TileMapRenderer {
       tiles.sort((a, b) => this.depthKey(a) - this.depthKey(b));
     } else {
       const ux0 = Math.floor(range.tx0 / span), ux1 = Math.floor(range.tx1 / span), uz0 = Math.floor(range.tz0 / span), uz1 = Math.floor(range.tz1 / span);
-      if ((ux1 - ux0 + 1) * (uz1 - uz0 + 1) <= 40_000) {
+      if ((ux1 - ux0 + 1) * (uz1 - uz0 + 1) <= MAX_VISIBLE_RANGE) {
         for (let uz = uz0; uz <= uz1; uz++) for (let ux = ux0; ux <= ux1; ux++) {
           if (!inScreen(tileScreenBox(ux * span, uz * span, yLo, yHi, span))) continue;
           const unit = this.unit(level, ux, uz);
@@ -565,12 +875,21 @@ export class TileMapRenderer {
   }
   private rotatedIndex(tile: Tile) { return rotateTile(tile.tx, tile.tz, this.rotation); }
   private depthKey(tile: Tile) { const [x, z] = this.rotatedIndex(tile); return (x + z) * 4096 + x; }
+  /**
+   * Highest Y a tile can draw at: the world's recorded top (+1 for models reaching above their cell), else
+   * its whole height. A guess here hid towers whose base was below the screen while their top was in it.
+   */
+  private get yTop() {
+    const ceiling = this.world.minY + this.world.height;
+    return this.worldTop !== null ? Math.min(ceiling, this.worldTop + 1) : ceiling;
+  }
   private tileBox(tile: Tile, tx: number, tz: number, yLo: number, yHi: number) {
     const bounds = tile.bounds.get(this.rotation);
     if (!bounds) {
       // A baked image's box (snapped outwards to texels) bounds what the tile draws; not its bounds, which also carry the bake's depth range.
       const lod = tile.textures.get(textureKey(this.rotation, TILE_MIN_BAND));
-      if (!lod?.lod) return tileScreenBox(tx, tz, yLo, yHi);
+      // Not drawn yet: up to its own top where the index recorded it.
+      if (!lod?.lod) return tileScreenBox(tx, tz, yLo, tile.top !== null ? Math.min(yHi, tile.top + 1) : yHi);
       const [ox, oy] = tileOrigin(tx, tz);
       return { sx0: ox + lod.ox, sx1: ox + lod.ox + lod.w / lod.band, sy0: oy + lod.oy, sy1: oy + lod.oy + lod.h / lod.band };
     }
@@ -585,28 +904,88 @@ export class TileMapRenderer {
   }
 
   // ------------------------------------------------------------------ index + fetch
+  /** Asks for the tile index blocks the view covers that are due, nearest first, at most MAX_INDEX_FETCHES at once. */
   private loadIndexes() {
     const { tx0, tx1, tz0, tz1 } = this.worldRange;
-    if (tx1 < tx0 || tz1 < tz0) return;
+    if (tx1 < tx0 || tz1 < tz0 || this.indexLoading >= MAX_INDEX_FETCHES || this.busy) return;
+    const now = performance.now(), [cx, cz] = this.centerWorld(), side = INDEX_BLOCK * TILE_BLOCKS, due: { bx: number; bz: number; d: number }[] = [];
     for (let bz = Math.floor(tz0 / INDEX_BLOCK); bz <= Math.floor(tz1 / INDEX_BLOCK); bz++) {
       for (let bx = Math.floor(tx0 / INDEX_BLOCK); bx <= Math.floor(tx1 / INDEX_BLOCK); bx++) {
-        const key = tileKey(bx, bz), state = this.indexBlocks.get(key);
-        if (state && (state.loading || performance.now() - state.loadedAt < 120_000)) continue;
-        this.indexBlocks.set(key, { loading: true, loadedAt: state?.loadedAt ?? 0, ok: state?.ok ?? false });
-        const x0 = bx * INDEX_BLOCK, z0 = bz * INDEX_BLOCK;
-        void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/tiles?x0=${x0}&z0=${z0}&x1=${x0 + INDEX_BLOCK - 1}&z1=${z0 + INDEX_BLOCK - 1}`)
-          .then(async response => {
-            if (!response.ok) throw new Error(String(response.status));
-            const body = await response.json() as { tiles: [number, number, string, number][]; regions?: [number, number, string, number, number][] };
-            for (const [rx, rz, version, tiles] of body.regions ?? []) this.listRegion(rx, rz, version, tiles);
-            for (const [tx, tz, hash] of body.tiles) this.listTile(tx, tz, hash);
-            this.indexBlocks.set(key, { loading: false, loadedAt: performance.now(), ok: true });
-            this.visibleKey = "";
-            this.requestFrame();
-          })
-          .catch(() => { this.indexBlocks.set(key, { loading: false, loadedAt: performance.now() - 110_000, ok: state?.ok ?? false }); });
+        const state = this.indexBlocks.get(tileKey(bx, bz));
+        if (state && (state.loading || now < state.retryAt || (state.ok && now - state.loadedAt < INDEX_REFRESH_MS))) continue;
+        due.push({ bx, bz, d: Math.hypot((bx + 0.5) * side - cx, (bz + 0.5) * side - cz) });
       }
     }
+    due.sort((a, b) => a.d - b.d);
+    for (const { bx, bz } of due) {
+      if (this.indexLoading >= MAX_INDEX_FETCHES) break;
+      this.requestIndexBlock(bx, bz);
+    }
+  }
+
+  /**
+   * One tile index block: lists its tiles (and the packs holding them), and forgets tiles known here that
+   * it no longer lists. A 404 means the world itself is gone or no longer readable: the map stops.
+   */
+  private requestIndexBlock(bx: number, bz: number) {
+    const key = tileKey(bx, bz), previous = this.indexBlocks.get(key);
+    const state: IndexState = { loading: true, loadedAt: previous?.loadedAt ?? -Infinity, ok: previous?.ok ?? false, failures: previous?.failures ?? 0, retryAt: 0, reloads: previous?.reloads ?? 0 };
+    this.indexBlocks.set(key, state);
+    this.indexLoading++;
+    const x0 = bx * INDEX_BLOCK, z0 = bz * INDEX_BLOCK, download = this.startDownload();
+    let failed: Response | null = null;
+    void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/tiles?x0=${x0}&z0=${z0}&x1=${x0 + INDEX_BLOCK - 1}&z1=${z0 + INDEX_BLOCK - 1}`, { signal: download.signal })
+      .then(async response => {
+        if (response.status === 404) { this.halt("이 월드를 볼 수 없습니다. 지워졌거나 볼 권한이 없어졌습니다."); return; }
+        if (response.status === 429 || response.status === 503) { this.refused(response); state.retryAt = this.busyUntil; return; }
+        if (!response.ok) { failed = response; throw new Error(String(response.status)); }
+        const body = await response.json() as { top?: number | null; tiles: [number, number, string, number, (number | null)?][]; regions?: [number, number, string, number, number][] };
+        if (this.destroyed) return;
+        this.answered();
+        // The world's top as the server knows it now (null: some region does not record it, the whole height counts).
+        if (body.top === null) this.worldTop = null;
+        else if (typeof body.top === "number" && Number.isFinite(body.top) && body.top !== this.worldTop) {
+          this.worldTop = this.worldTop === null ? body.top : Math.max(this.worldTop, body.top);
+          this.visibleKey = "";
+        }
+        for (const [rx, rz, version, tiles] of body.regions ?? []) this.listRegion(rx, rz, version, tiles);
+        const listed = new Set<number>();
+        for (const [tx, tz, hash, , top] of body.tiles) { this.listTile(tx, tz, hash, typeof top === "number" ? top : null); listed.add(tileKey(tx, tz)); }
+        // Known here but no longer listed: removed since (a build wiped, a region trimmed), so it goes.
+        for (let tz = z0; tz < z0 + INDEX_BLOCK; tz++) for (let tx = x0; tx < x0 + INDEX_BLOCK; tx++) {
+          const tile = this.tiles.get(tileKey(tx, tz));
+          if (tile && !listed.has(tile.key)) this.forgetTile(tile);
+        }
+        Object.assign(state, { loadedAt: performance.now(), ok: true, failures: 0, retryAt: 0 });
+        this.visibleKey = "";
+      })
+      .catch(() => {
+        if (download.signal.aborted) return;
+        state.failures++;
+        state.retryAt = performance.now() + retryDelay(state.failures, failed?.headers.get("retry-after"));
+        this.wakeAt(state.retryAt);
+      })
+      .finally(() => {
+        download.done();
+        state.loading = false;
+        this.indexLoading--;
+        this.pump(); this.requestFrame();
+      });
+  }
+
+  /**
+   * The index block holding world tile (tx, tz) is out of date (one of its tiles is gone): asked again
+   * after about a second (the other tiles gone with it answer meanwhile). Reloads that keep coming (an
+   * index listing tiles the store does not serve) back off up to 30 s instead of polling.
+   */
+  private reloadIndexBlock(tx: number, tz: number) {
+    const state = this.indexBlocks.get(tileKey(Math.floor(tx / INDEX_BLOCK), Math.floor(tz / INDEX_BLOCK)));
+    if (!state || state.loading || state.loadedAt === -Infinity) return; // asked already, or due anyway
+    const now = performance.now();
+    state.reloads = now - state.loadedAt < 60_000 ? state.reloads + 1 : 1;
+    state.loadedAt = -Infinity;
+    state.retryAt = Math.max(state.retryAt, now + retryDelay(state.reloads));
+    this.wakeAt(state.retryAt);
   }
 
   /** True once the index block covering world tile (tx, tz) has answered (tiles outside the world never exist). */
@@ -617,13 +996,21 @@ export class TileMapRenderer {
     return !!state?.ok;
   }
 
-  private listTile(tx: number, tz: number, hash: string) {
+  /** A top seen in an index answer or a tile: the view may reach further down for tall tiles. */
+  private raiseTop(top: number) {
+    if (this.worldTop === null || top <= this.worldTop) return;
+    this.worldTop = top;
+    this.visibleKey = "";
+  }
+
+  private listTile(tx: number, tz: number, hash: string, top: number | null) {
     const key = tileKey(tx, tz), existing = this.tiles.get(key);
-    if (existing?.hash === hash) return;
+    if (top !== null) this.raiseTop(top);
+    if (existing?.hash === hash) { if (top !== null && existing.top !== top) { existing.top = top; this.visibleKey = ""; } return; }
     if (existing) { this.dropTileData(existing, true); this.invalidateUnitsFor(tx, tz); }
     this.tiles.set(key, {
-      key, tx, tz, hash, region: `${Math.floor(tx / REGION_TILES)},${Math.floor(tz / REGION_TILES)}`,
-      bytes: null, encoding: "gzip", bytesSize: 0, fetching: false, meshing: false, retryAt: 0, failures: 0,
+      key, serial: ++this.tileSerial, tx, tz, hash, top, region: `${Math.floor(tx / REGION_TILES)},${Math.floor(tz / REGION_TILES)}`,
+      bytes: null, encoding: "gzip", bytesSize: 0, fetching: false, meshing: false, retryAt: 0, failures: 0, decodeFailures: 0,
       mesh: null, bounds: new Map(), emptyRotations: 0, textures: new Map(), lastVisible: existing?.lastVisible ?? 0,
       wantedAt: existing?.wantedAt ?? 0, priority: 0, rim: null, rimId: 0,
     });
@@ -698,7 +1085,8 @@ export class TileMapRenderer {
    * (which browsers throttle in background or occluded pages); frames only bake, merge and draw.
    */
   private pump() {
-    if (this.destroyed || this.loading) return;
+    if (this.destroyed || this.loading || this.halted || this.contextLost) return;
+    this.cancelUnwanted();
     this.scheduleLodFetches();
     this.scheduleFetches();
     this.scheduleMeshes();
@@ -707,6 +1095,13 @@ export class TileMapRenderer {
   /** In the latest wanted set, not replaced by a newer hash, and still without a usable texture. */
   private isWanted(tile: Tile) {
     return tile.wantedAt >= this.frame - 1 && this.tiles.get(tile.key) === tile && this.needsTexture(tile);
+  }
+  /**
+   * Strictly in the last frame's wanted set (every frame sets it): for cancelling downloads. isWanted's
+   * one-frame grace kept a view that moved away "wanting" its old tiles, as an emptied view ticks once.
+   */
+  private wantedNow(tile: Tile) {
+    return tile.wantedAt === this.frame && this.tiles.get(tile.key) === tile && this.needsTexture(tile);
   }
 
   /** Re-sorts the fetch and mesh queues nearest-first when the wanted set changed or the last sort is stale. */
@@ -730,7 +1125,7 @@ export class TileMapRenderer {
   }
 
   private scheduleFetches() {
-    if (this.fetches >= MAX_FETCHES) return;
+    if (this.fetches >= MAX_FETCHES || this.busy) return;
     this.refreshQueues();
     const now = performance.now(), queue = this.fetchQueue;
     // Skipped tiles (fetched, in flight, backing off, no longer wanted) leave the queue; the next refresh re-adds any still needed.
@@ -767,32 +1162,38 @@ export class TileMapRenderer {
       const tile = this.tiles.get(tileKey(region.rx * REGION_TILES + lx, region.rz * REGION_TILES + lz));
       if (tile && !tile.bytes && !tile.fetching) { tile.fetching = true; members.push(tile); }
     }
-    const backOff = (ms: number) => { region.retryAt = performance.now() + ms; for (const tile of members) tile.retryAt = region.retryAt; };
-    void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/region/${region.rx}/${region.rz}?v=${region.version}`)
+    const backOff = (until: number) => { region.retryAt = until; for (const tile of members) tile.retryAt = until; this.wakeAt(until); };
+    // A pack is up to a few MiB: cancelled once none of its tiles has been wanted for a while (the view moved on).
+    const download = this.startDownload(() => members.some(tile => this.wantedNow(tile)));
+    let failed: Response | null = null;
+    void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/region/${region.rx}/${region.rz}?v=${region.version}`, { signal: download.signal })
       .then(async response => {
         if (response.status === 409) {
           // The pack changed since the index answered: retry with the current version (a few times at most).
           const body = await response.json() as { hash?: unknown };
+          this.answered();
           if (typeof body.hash === "string" && /^[0-9a-f]{32}$/.test(body.hash) && ++region.failures < 3) region.version = body.hash;
           else region.disabled = true;
           return;
         }
-        if (response.status === 404 || response.status === 413) { region.disabled = true; return; }
-        if (response.status === 429 || response.status === 503) { backOff(1000); return; }
-        if (!response.ok) throw new Error(String(response.status));
+        if (response.status === 404 || response.status === 413) { this.answered(); region.disabled = true; return; }
+        if (response.status === 429 || response.status === 503) { this.refused(response); backOff(this.busyUntil); return; }
+        if (!response.ok) { failed = response; throw new Error(String(response.status)); }
         const buffer = await response.arrayBuffer();
         if (this.destroyed) return;
+        this.answered();
         const pack = parsePack(buffer, region.rx, region.rz);
         this.stats.downloaded += buffer.byteLength;
         region.failures = 0;
         for (const entry of pack.tiles) {
           // The pack is the current content: an older index hash for a tile is replaced by the pack's.
           let tile = this.tiles.get(tileKey(entry.tx, entry.tz));
-          if (!tile || tile.hash !== entry.hash) { this.listTile(entry.tx, entry.tz, entry.hash); tile = this.tiles.get(tileKey(entry.tx, entry.tz))!; }
+          if (!tile || tile.hash !== entry.hash) { this.listTile(entry.tx, entry.tz, entry.hash, entry.top); tile = this.tiles.get(tileKey(entry.tx, entry.tz))!; }
           if (tile.bytes) continue;
           tile.bytes = buffer.slice(entry.offset, entry.offset + entry.length);
           tile.bytesSize = entry.length;
           tile.encoding = pack.encoding;
+          tile.failures = 0;
           this.stats.bytes += entry.length;
           this.meshQueue.push(tile);
         }
@@ -802,10 +1203,12 @@ export class TileMapRenderer {
         for (const tile of members) if (!present.has(tile.key) && this.tiles.get(tile.key) === tile) this.forgetTile(tile);
       })
       .catch(() => {
+        if (download.signal.aborted) return; // cancelled (unwanted, halted): nothing failed
         if (++region.failures >= 3) region.disabled = true;
-        else backOff(Math.min(30_000, 1000 * 2 ** region.failures));
+        else backOff(performance.now() + retryDelay(region.failures, failed?.headers.get("retry-after")));
       })
       .finally(() => {
+        download.done();
         region.fetching = false;
         for (const tile of members) tile.fetching = false;
         this.fetches--;
@@ -817,23 +1220,45 @@ export class TileMapRenderer {
 
   private fetchTile(tile: Tile) {
     this.fetches++; tile.fetching = true;
-    void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/${tile.tx}/${tile.tz}?v=${tile.hash}`)
+    const download = this.startDownload();
+    let failed: Response | null = null;
+    void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/${tile.tx}/${tile.tz}?v=${tile.hash}`, { signal: download.signal })
       .then(async response => {
-        if (response.status === 409) { const body = await response.json() as { hash: string }; this.listTile(tile.tx, tile.tz, body.hash); return; }
-        if (response.status === 429 || response.status === 503) { tile.retryAt = performance.now() + 1000; return; }
-        if (!response.ok) throw new Error(String(response.status));
+        if (response.status === 409) {
+          const body = await response.json() as { hash?: unknown };
+          if (typeof body.hash !== "string" || !/^[0-9a-f]{32}$/.test(body.hash)) { failed = response; throw new Error("409"); }
+          this.answered();
+          if (this.tiles.get(tile.key) === tile) this.listTile(tile.tx, tile.tz, body.hash, null); // its new top is not known yet
+          return;
+        }
+        // Gone since the index listed it (removed, or the whole world): forget it and ask its index block again.
+        if (response.status === 404) {
+          this.answered();
+          if (this.tiles.get(tile.key) === tile) this.forgetTile(tile);
+          this.reloadIndexBlock(tile.tx, tile.tz);
+          return;
+        }
+        if (response.status === 429 || response.status === 503) { this.refused(response); tile.retryAt = this.busyUntil; return; }
+        if (!response.ok) { failed = response; throw new Error(String(response.status)); }
         const bytes = await response.arrayBuffer();
+        this.answered();
         this.stats.downloaded += bytes.byteLength;
         // Replaced by a newer hash meanwhile, or already filled by an overlapping region response.
         if (this.tiles.get(tile.key) !== tile || this.destroyed || tile.bytes) return;
         tile.bytes = bytes;
         tile.bytesSize = tile.bytes.byteLength;
         tile.encoding = response.headers.get("x-tile-encoding") || "identity";
+        tile.failures = 0;
         this.stats.bytes += tile.bytesSize;
         this.meshQueue.push(tile);
       })
-      .catch(() => { tile.failures++; tile.retryAt = performance.now() + Math.min(30_000, 1000 * 2 ** tile.failures); })
-      .finally(() => { tile.fetching = false; this.fetches--; this.pump(); this.requestFrame(); });
+      .catch(() => {
+        if (download.signal.aborted) return;
+        tile.failures++;
+        tile.retryAt = performance.now() + retryDelay(tile.failures, failed?.headers.get("retry-after"));
+        this.wakeAt(tile.retryAt);
+      })
+      .finally(() => { download.done(); tile.fetching = false; this.fetches--; this.pump(); this.requestFrame(); });
   }
 
   // ------------------------------------------------------------------ baked LOD (scripts/map-lod.mjs)
@@ -851,24 +1276,40 @@ export class TileMapRenderer {
     }
   }
 
+  /** One LOD index block: due ones only (not loading, not backing off, not fresh), at most MAX_INDEX_FETCHES at once. */
   private requestLodBlock(rotation: Rotation, level: number, bx: number, bz: number) {
-    const key = unitKey(rotation, level, bx, bz), state = this.lodBlocks.get(key);
-    if (this.lodMode === "off" || (state && (state.loading || performance.now() - state.loadedAt < 120_000))) return;
-    this.lodBlocks.set(key, { loading: true, loadedAt: state?.loadedAt ?? 0, ok: state?.ok ?? false });
+    const key = unitKey(rotation, level, bx, bz), previous = this.lodBlocks.get(key), now = performance.now();
+    if (this.lodMode === "off" || this.busy || this.lodLoading >= MAX_INDEX_FETCHES) return;
+    if (previous && (previous.loading || now < previous.retryAt || (previous.ok && now - previous.loadedAt < INDEX_REFRESH_MS))) return;
+    const state: IndexState = { loading: true, loadedAt: previous?.loadedAt ?? -Infinity, ok: previous?.ok ?? false, failures: previous?.failures ?? 0, retryAt: 0, reloads: 0 };
+    this.lodBlocks.set(key, state);
     this.lodLoading++;
     const x0 = bx * LOD_INDEX_BLOCK, z0 = bz * LOD_INDEX_BLOCK, x1 = x0 + LOD_INDEX_BLOCK - 1, z1 = z0 + LOD_INDEX_BLOCK - 1;
-    void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/lod?r=${rotation}&l=${level}&x0=${x0}&z0=${z0}&x1=${x1}&z1=${z1}`)
+    const download = this.startDownload();
+    let failed: Response | null = null;
+    void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/lod?r=${rotation}&l=${level}&x0=${x0}&z0=${z0}&x1=${x1}&z1=${z1}`, { signal: download.signal })
       .then(async response => {
         // No bake for this world (the index only answers 404 then): the client's own path from now on.
-        if (response.status === 404) { this.disableLod(); return; }
-        if (!response.ok) throw new Error(String(response.status));
+        if (response.status === 404) { this.answered(); this.disableLod(); return; }
+        if (response.status === 429 || response.status === 503) { this.refused(response); state.retryAt = this.busyUntil; return; }
+        if (!response.ok) { failed = response; throw new Error(String(response.status)); }
         const body = await response.json() as { registryHash: string; atlasHash: string; fresh: boolean; packs: [number, number, string, number, number][] };
         if (this.destroyed || this.lodMode === "off") return;
+        this.answered();
+        this.lodFailures = 0;
         this.acceptLodBlock(rotation, level, bx, bz, body);
+        Object.assign(state, { loadedAt: performance.now(), ok: true, failures: 0, retryAt: 0 });
       })
-      // Retried after 10 s; meanwhile tiles take their own path (merged units wait, showing what they have).
-      .catch(() => { this.lodBlocks.set(key, { loading: false, loadedAt: performance.now() - 110_000, ok: state?.ok ?? false }); })
+      // Backs off; meanwhile tiles wait for it briefly, then take their own path (lodSource), and merged units show what they have.
+      .catch(() => {
+        if (download.signal.aborted) return;
+        state.failures++; this.lodFailures++;
+        state.retryAt = performance.now() + retryDelay(state.failures, failed?.headers.get("retry-after"));
+        this.wakeAt(state.retryAt);
+      })
       .finally(() => {
+        download.done();
+        state.loading = false;
         this.lodLoading--;
         this.visibleKey = ""; this.queueBuiltAt = -Infinity;
         this.pump(); this.requestFrame();
@@ -879,22 +1320,21 @@ export class TileMapRenderer {
     // Drawn with other block assets than ours: its images would not match what this client draws.
     if (body.registryHash !== this.lodAssets.registryHash || body.atlasHash !== this.lodAssets.atlasHash) { this.disableLod(); return; }
     const fresh = body.fresh === true;
-    // Merged units switch between the bake and the client's own merges: start them over.
-    if (this.lodMode === "on" && fresh !== this.lodFresh) this.resetUnits();
-    this.lodMode = "on"; this.lodFresh = fresh;
+    // From the client's own merges to the bake's: start merged units over. Never back (module comment).
+    if (this.lodMode === "on" && fresh && !this.lodFresh) this.resetUnits();
+    this.lodMode = "on"; this.lodFresh ||= fresh;
     const listed = new Set<number>();
     for (const [px, pz, version] of body.packs) {
       const key = unitKey(rotation, level, px, pz), existing = this.lodPacks.get(key);
       listed.add(key);
-      if (existing?.version === version) continue;
+      if (existing?.version === version) { existing.complete = fresh; continue; }
       if (existing) this.forgetLodPack(existing); // a newer bake: what came from the old pack goes
-      this.lodPacks.set(key, { key, rotation, level, px, pz, version, state: "listed", retryAt: 0, failures: 0, wantedAt: 0, priority: 0, held: new Map() });
+      this.lodPacks.set(key, { key, rotation, level, px, pz, version, state: "listed", retryAt: 0, failures: 0, wantedAt: 0, priority: 0, held: new Map(), complete: fresh });
     }
     for (const pack of [...this.lodPacks.values()]) {
       if (pack.rotation === rotation && pack.level === level && !listed.has(pack.key) &&
         Math.floor(pack.px / LOD_INDEX_BLOCK) === bx && Math.floor(pack.pz / LOD_INDEX_BLOCK) === bz) this.forgetLodPack(pack);
     }
-    this.lodBlocks.set(unitKey(rotation, level, bx, bz), { loading: false, loadedAt: performance.now(), ok: true });
   }
 
   /**
@@ -904,15 +1344,15 @@ export class TileMapRenderer {
   private lodPackAt(rotation: Rotation, level: number, ux: number, uz: number): LodPack | null | undefined {
     const px = Math.floor(ux / LOD_PACK_UNITS), pz = Math.floor(uz / LOD_PACK_UNITS);
     const bx = Math.floor(px / LOD_INDEX_BLOCK), bz = Math.floor(pz / LOD_INDEX_BLOCK), block = this.lodBlocks.get(unitKey(rotation, level, bx, bz));
-    if (!block) this.requestLodBlock(rotation, level, bx, bz);
-    if (!block?.ok) return undefined;
+    if (!block?.ok) { this.requestLodBlock(rotation, level, bx, bz); return undefined; }
     return this.lodPacks.get(unitKey(rotation, level, px, pz)) ?? null;
   }
 
   /**
    * Where the tile's image at TILE_MIN_BAND can come from a level-0 pack: the pack (to fetch or wait for),
    * null when it cannot (no bake or pack, the pack backing off, or holding another version of the tile),
-   * undefined while the index block is still loading (worth a short wait: one pack serves 64 tiles).
+   * undefined while the index block is not in yet: unasked, loading or failed at most once (worth a short
+   * wait: one pack serves 64 tiles; a block failing again sends its tiles their own way meanwhile).
    */
   private lodSource(tile: Tile): LodPack | null | undefined {
     if (this.lodMode === "off" || this.tileBand !== TILE_MIN_BAND) return null;
@@ -920,7 +1360,7 @@ export class TileMapRenderer {
     const pack = this.lodPackAt(this.rotation, 0, x, z);
     if (pack === undefined) {
       const block = this.lodBlocks.get(unitKey(this.rotation, 0, Math.floor(Math.floor(x / LOD_PACK_UNITS) / LOD_INDEX_BLOCK), Math.floor(Math.floor(z / LOD_PACK_UNITS) / LOD_INDEX_BLOCK)));
-      return block?.loading ? undefined : null;
+      return !block || block.loading || block.failures < 2 ? undefined : null;
     }
     if (!pack || (pack.state === "listed" && pack.retryAt > performance.now())) return null;
     if (pack.state === "done" && pack.held.get((z - pack.pz * LOD_PACK_UNITS) * LOD_PACK_UNITS + x - pack.px * LOD_PACK_UNITS) !== tile.hash) return null;
@@ -935,7 +1375,7 @@ export class TileMapRenderer {
 
   /** Fetches the packs a merged view wants, nearest first, within the shared fetch limit. */
   private scheduleLodFetches() {
-    if (this.fetches >= MAX_FETCHES || !this.lodWanted.length) return;
+    if (this.fetches >= MAX_FETCHES || !this.lodWanted.length || this.busy) return;
     const now = performance.now();
     this.lodWanted.sort((a, b) => a.priority - b.priority);
     for (const pack of this.lodWanted) {
@@ -946,26 +1386,45 @@ export class TileMapRenderer {
 
   private fetchLodPack(pack: LodPack) {
     this.fetches++; pack.state = "fetching";
-    const backOff = (ms: number) => { pack.state = "listed"; pack.failures++; pack.retryAt = performance.now() + ms; };
-    void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/lod/${pack.rotation}/${pack.level}/${pack.px}/${pack.pz}?v=${pack.version}`)
+    const backOff = (until: number) => { pack.state = "listed"; pack.retryAt = until; this.wakeAt(until); };
+    // Given up (tiles take their own path; merged units show what they have) until a new version is listed.
+    const giveUp = () => { pack.state = "listed"; pack.retryAt = Infinity; };
+    // A merged view's pack is cancelled once the view moved on; level-0 packs serve tiles, which decide themselves.
+    const download = this.startDownload(pack.level > 0 ? () => pack.wantedAt === this.frame && this.lodPacks.get(pack.key) === pack : undefined);
+    let failed: Response | null = null;
+    void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/lod/${pack.rotation}/${pack.level}/${pack.px}/${pack.pz}?v=${pack.version}`, { signal: download.signal })
       .then(async response => {
         if (response.status === 409) {
           // Baked again since the index answered: take the current version (its index entry follows on the next refresh).
           const body = await response.json() as { hash?: unknown };
-          if (typeof body.hash === "string" && /^[0-9a-f]{32}$/.test(body.hash) && pack.failures < 3) { pack.version = body.hash; pack.failures++; pack.state = "listed"; }
-          else backOff(30_000);
+          this.answered();
+          if (typeof body.hash === "string" && /^[0-9a-f]{32}$/.test(body.hash) && ++pack.failures < MAX_LOD_FAILURES) { pack.version = body.hash; pack.state = "listed"; }
+          else giveUp();
           return;
         }
-        if (response.status === 429 || response.status === 503) { pack.state = "listed"; pack.retryAt = performance.now() + 1000; return; }
-        if (!response.ok) throw new Error(String(response.status));
+        if (response.status === 404) {
+          // Gone since the index listed it: its index block is asked again (a newer listing replaces the pack).
+          this.answered(); giveUp();
+          const block = this.lodBlocks.get(unitKey(pack.rotation, pack.level, Math.floor(pack.px / LOD_INDEX_BLOCK), Math.floor(pack.pz / LOD_INDEX_BLOCK)));
+          if (block && !block.loading) { block.loadedAt = -Infinity; this.wakeAt(performance.now() + 1000); }
+          return;
+        }
+        if (response.status === 429 || response.status === 503) { this.refused(response); backOff(this.busyUntil); return; }
+        if (!response.ok) { failed = response; throw new Error(String(response.status)); }
         const buffer = await response.arrayBuffer();
+        this.answered();
         this.stats.downloaded += buffer.byteLength; this.stats.lodDownloaded += buffer.byteLength;
         if (this.destroyed || this.lodPacks.get(pack.key) !== pack) return;
         pack.state = "decoding";
         this.lodQueue.push({ pack, buffer });
       })
-      .catch(() => backOff(Math.min(30_000, 1000 * 2 ** (pack.failures + 1))))
+      .catch(() => {
+        if (download.signal.aborted) { if (pack.state === "fetching") pack.state = "listed"; return; }
+        if (++pack.failures >= MAX_LOD_FAILURES) giveUp();
+        else backOff(performance.now() + retryDelay(pack.failures, failed?.headers.get("retry-after")));
+      })
       .finally(() => {
+        download.done();
         this.fetches--;
         // Tiles skipped while the pack was in flight go back in line (they take it or their own path now).
         this.queueBuiltAt = -Infinity;
@@ -997,7 +1456,8 @@ export class TileMapRenderer {
       }
     }
     // A fresh bake lists every tile with something to draw in this rotation: the rest are empty here.
-    if (pack.level === 0 && this.lodFresh) {
+    // Not so for a pack a lagging answer listed: tiles added since its bake are simply not in it yet.
+    if (pack.level === 0 && pack.complete) {
       for (let lz = 0; lz < LOD_PACK_UNITS; lz++) for (let lx = 0; lx < LOD_PACK_UNITS; lx++) {
         if (pack.held.has(lz * LOD_PACK_UNITS + lx)) continue;
         const ux = pack.px * LOD_PACK_UNITS + lx, uz = pack.pz * LOD_PACK_UNITS + lz;
@@ -1071,13 +1531,15 @@ export class TileMapRenderer {
       if (this.lodPacks.get(pack.key) !== pack) continue; // forgotten meanwhile
       const id = this.nextMeshId++;
       slot.busy = true;
-      this.lodRequests.set(id, pack);
+      this.lodRequests.set(id, { pack, slot });
       slot.worker.postMessage({ type: "lod", id, bytes: buffer, rotation: pack.rotation, level: pack.level, px: pack.px, pz: pack.pz } satisfies TileWorkerRequest, [buffer]);
     }
     const idle = this.workers.filter(w => w.ready && !w.busy);
     if (!idle.length) return;
     this.refreshQueues();
     const rot = this.rotation, queue = this.meshQueue, image = this.imagePath;
+    // Trimmed here, not only after frames: a frame that found the budget full would otherwise stop the queue for good.
+    this.trimMeshes();
     let meshSlots = this.stats.meshBytes > MESH_BUDGET ? 0 : MAX_UNBAKED_MESHES - this.meshRequests.size - this.unbakedCount;
     for (const slot of idle) {
       if (image ? !slot.images : meshSlots <= 0) continue;
@@ -1093,7 +1555,7 @@ export class TileMapRenderer {
       // Every neighbour rim known now goes along; the tile's own rim is asked for until it is known.
       const { rims, ids } = this.neighbourhood(tile);
       rims[CENTRE_SLOT] = null; ids[CENTRE_SLOT] = 0;
-      this.meshRequests.set(id, { tile, rotation: rot, image, rims: ids });
+      this.meshRequests.set(id, { tile, rotation: rot, image, rims: ids, slot });
       const common = { id, bytes: tile.bytes!, encoding: tile.encoding, rotation: rot, rims, rim: !tile.rim };
       slot.worker.postMessage((image ? { type: "image", ...common, band: TILE_MIN_BAND } : { type: "mesh", ...common }) satisfies TileWorkerRequest);
     }
@@ -1102,13 +1564,21 @@ export class TileMapRenderer {
   private onWorker(slot: WorkerSlot, message: TileWorkerResponse) {
     if (this.destroyed) return;
     if (message.type === "ready") { slot.ready = true; slot.images = message.images; this.pump(); this.requestFrame(); return; }
-    if (message.type === "init-error") { this.fail(`블록 정보를 불러오지 못했습니다: ${message.message}`); return; }
+    if (message.type === "init-error") { this.halt(`블록 정보를 불러오지 못했습니다: ${message.message}`); return; }
     slot.busy = false;
-    const lodPack = this.lodRequests.get(message.id);
-    if (lodPack) {
+    const lodRequest = this.lodRequests.get(message.id);
+    if (lodRequest) {
       this.lodRequests.delete(message.id);
-      if (message.type === "lod") this.applyLodPack(lodPack, message.images);
-      else if (this.lodPacks.get(lodPack.key) === lodPack) { lodPack.state = "listed"; lodPack.failures++; lodPack.retryAt = performance.now() + 30_000; } // unreadable: the client's own path meanwhile
+      const lodPack = lodRequest.pack;
+      // Without a context its images cannot become textures: fetched again (an HTTP cache hit) once it is back.
+      if (this.contextLost) { if (lodPack.state === "decoding") lodPack.state = "listed"; }
+      else if (message.type === "lod") this.applyLodPack(lodPack, message.images);
+      else if (this.lodPacks.get(lodPack.key) === lodPack) {
+        // Unreadable: the client's own path meanwhile, and given up after MAX_LOD_FAILURES.
+        lodPack.state = "listed";
+        if (++lodPack.failures >= MAX_LOD_FAILURES) lodPack.retryAt = Infinity;
+        else { lodPack.retryAt = performance.now() + 30_000; this.wakeAt(lodPack.retryAt); }
+      }
       this.queueBuiltAt = -Infinity;
       this.pump(); this.requestFrame();
       return;
@@ -1122,10 +1592,14 @@ export class TileMapRenderer {
     // A newer hash may have replaced this tile while it was meshing; never upload stale geometry.
     if (this.tiles.get(tile.key) !== tile) { this.requestFrame(); return; }
     if (message.type === "mesh-error" || message.type === "lod") { // "lod" answers only LOD requests: a mismatch is a failure
-      tile.failures++; tile.retryAt = performance.now() + 5000;
+      // Unreadable bytes (a damaged transfer, an unknown format): downloaded again a few times, then drawn as nothing.
       if (tile.bytes) { this.stats.bytes -= tile.bytesSize; tile.bytes = null; }
+      if (++tile.decodeFailures >= MAX_DECODE_FAILURES) { tile.emptyRotations = 15; this.invalidateUnitsFor(tile.tx, tile.tz, true); this.visibleKey = ""; }
+      else { tile.retryAt = performance.now() + 5000; this.wakeAt(tile.retryAt); }
       this.requestFrame(); return;
     }
+    // GPU objects cannot be made without a context: the tile is meshed again once it is restored (the bytes stay).
+    if (this.contextLost) return;
     this.acceptResult(tile, rotation, rims, message);
     // The view may have changed band or rotation while this ran, and the queues skipped the tile then
     // (it was busy): queue it again if it still lacks a usable texture, so it cannot wait for input.
@@ -1274,8 +1748,14 @@ export class TileMapRenderer {
 
   private setWanted(tiles: Tile[]) {
     this.wantedTiles = tiles;
-    for (const tile of tiles) tile.wantedAt = this.frame;
-    this.wantedKey = this.visibleKey;
+    // Order-independent, so a re-sorted but equal set keeps its queues.
+    let sum = 0, mix = 0;
+    for (const tile of tiles) {
+      tile.wantedAt = this.frame;
+      const h = Math.imul(tile.serial, 0x9e3779b1);
+      sum = (sum + h) | 0; mix ^= h;
+    }
+    this.wantedKey = `${tiles.length},${sum},${mix}`;
   }
 
   private nearestFirst(tiles: Tile[]) {
@@ -1303,6 +1783,8 @@ export class TileMapRenderer {
    * Pending if any child is pending, else ready if any child is ready, else empty.
    */
   private ensureUnit(unit: Unit, wanted: Set<Tile>, budget: { baked: number; leaves: number }, open: () => boolean): Status {
+    // Children of a visible unit count as seen: eviction must not take them while their parent waits to merge.
+    unit.lastVisible = this.frame;
     if (unit.tex) return "ready";
     if (unit.empty) return "empty";
     let pending = false, ready = false;
@@ -1508,9 +1990,8 @@ export class TileMapRenderer {
     const scale = this.cam.scale;
     // One affine map for every quad, without per-quad rounding: baked texel grids coincide in screen
     // units, so with nearest sampling adjacent tiles meet exactly (per-tile rounding left dotted seams).
-    // A whole-pixel centre keeps texel edges on pixel edges at scale == band (odd canvas sizes put
-    // every pixel centre on a texel edge; see QUAD_FS).
-    const camX = Math.round(this.cam.sx * scale) / scale, camY = Math.round(this.cam.sy * scale) / scale;
+    // Its centre is on a whole device pixel (drawnCamera); overlays get the same map through onView.
+    const { sx: camX, sy: camY } = this.drawnCamera();
     const halfW = Math.floor(width / 2), halfH = Math.floor(height / 2);
     const quad = (originX: number, originY: number, baked: Baked) => {
       const px = (originX + baked.ox - camX) * scale + halfW, py = (originY + baked.oy - camY) * scale + halfH;
@@ -1575,19 +2056,28 @@ export class TileMapRenderer {
     if (all && tile.bytes) { this.stats.bytes -= tile.bytesSize; tile.bytes = null; }
   }
 
+  /**
+   * Meshes only (re)bake: over budget, drops every mesh but those about to bake (wanted, current rotation,
+   * still without a texture), least recently visible first. Tiles meshed while their bounds were guessed
+   * often turn out off screen: their meshes (up to ~12 MiB for a dense tile) must not pin the budget.
+   */
+  private trimMeshes() {
+    if (this.stats.meshBytes <= MESH_BUDGET) return;
+    const candidates = [...this.tiles.values()].filter(t => t.mesh && !(this.isWanted(t) && this.bakeable(t))).sort((a, b) => Math.max(a.lastVisible, a.wantedAt) - Math.max(b.lastVisible, b.wantedAt));
+    for (const tile of candidates) { if (this.stats.meshBytes <= MESH_BUDGET * 0.8) break; this.deleteMesh(tile); }
+  }
+
   private evict() {
     const current = this.frame;
-    // Meshes only (re)bake: over budget, drop meshes that cannot bake now (other rotation, stale) or whose texture exists.
-    if (this.stats.meshBytes > MESH_BUDGET) {
-      const candidates = [...this.tiles.values()].filter(t => t.mesh && (!this.bakeable(t) || !this.needsTexture(t))).sort((a, b) => a.lastVisible - b.lastVisible);
-      for (const tile of candidates) { if (this.stats.meshBytes <= MESH_BUDGET * 0.8) break; this.deleteMesh(tile); }
-    }
+    // Merged views only want their leaf tiles (never "visible"): wanted counts as seen.
+    const seen = (tile: Tile) => Math.max(tile.lastVisible, tile.wantedAt);
+    this.trimMeshes();
     if (this.stats.textureBytes > TEXTURE_BUDGET) {
       const candidates: { lastVisible: number; drop: () => void }[] = [];
       const currentKey = textureKey(this.rotation, this.band);
       for (const tile of this.tiles.values()) for (const [key, baked] of tile.textures) {
         if (tile.lastVisible === current && key === currentKey) continue;
-        candidates.push({ lastVisible: tile.lastVisible, drop: () => { this.deleteTexture(baked); tile.textures.delete(key); } });
+        candidates.push({ lastVisible: seen(tile), drop: () => { this.deleteTexture(baked); tile.textures.delete(key); } });
       }
       for (const unit of this.units.values()) {
         if (!unit.tex || unit.lastVisible === current) continue;
@@ -1597,7 +2087,7 @@ export class TileMapRenderer {
       for (const candidate of candidates) { if (this.stats.textureBytes <= TEXTURE_BUDGET * 0.8) break; candidate.drop(); }
     }
     if (this.stats.bytes > BYTES_BUDGET) {
-      const candidates = [...this.tiles.values()].filter(t => t.bytes && t.lastVisible !== current).sort((a, b) => a.lastVisible - b.lastVisible);
+      const candidates = [...this.tiles.values()].filter(t => t.bytes && seen(t) !== current).sort((a, b) => seen(a) - seen(b));
       for (const tile of candidates) { if (this.stats.bytes <= BYTES_BUDGET * 0.8) break; this.stats.bytes -= tile.bytesSize; tile.bytes = null; }
     }
     // Forget unit records that are neither visible nor holding a texture (keeps the map bounded).
@@ -1606,7 +2096,7 @@ export class TileMapRenderer {
 
   // ------------------------------------------------------------------ status + diagnostics
   private emitStatus(force = false) {
-    if (!this.onStatus) return;
+    if (!this.onStatus || this.destroyed) return;
     const now = performance.now();
     // Throttled, with a trailing update: the frame that finishes loading is often inside the window, and the loop then stops.
     if (!force && now - this.statusAt < 250) {
@@ -1622,6 +2112,7 @@ export class TileMapRenderer {
     const baked = level === 0 ? this.visibleTiles.filter(t => !this.isEmpty(t) && t.textures.has(textureKey(this.rotation, this.band))).length : this.visibleUnits.filter(u => u.tex).length;
     this.onStatus({
       phase: this.error ? "error" : this.loading ? "loading" : "ready", message: this.error ?? undefined,
+      notice: this.contextLost ? "그래픽 장치를 다시 준비하는 중…" : this.busy ? "요청이 많아 잠시 기다리는 중…" : undefined,
       visible, baked,
       pendingFetch: leaves.filter(t => !t.bytes).length + this.lodWanted.filter(p => p.state !== "done").length,
       pendingMesh: leaves.filter(t => t.bytes && !this.bakeable(t)).length,
@@ -1700,8 +2191,7 @@ export class TileMapRenderer {
 
   destroy() {
     this.destroyed = true;
-    if (this.raf) cancelAnimationFrame(this.raf);
-    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.stopWork();
     if (this.statusTimer) clearTimeout(this.statusTimer);
     for (const fn of this.cleanup) fn();
     for (const slot of this.workers) slot.worker.terminate();
@@ -1710,6 +2200,7 @@ export class TileMapRenderer {
     const gl = this.gl;
     if (this.atlas) gl.deleteTexture(this.atlas);
     gl.deleteFramebuffer(this.fbo); gl.deleteRenderbuffer(this.depth);
+    gl.deleteVertexArray(this.quadVao); gl.deleteBuffer(this.quadBuffer);
     gl.deleteProgram(this.bakeProgram); gl.deleteProgram(this.quadProgram);
   }
 }

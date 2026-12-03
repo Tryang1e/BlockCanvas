@@ -77,14 +77,18 @@ function descriptor(name: string, title: string, flags: string | null = null): N
   return { name, title, maps: [{ name: "isometric", title: "입체" }, { name: "surface", title: "평면" }], center: { x: center(values.borderCenterX), y: 64, z: center(values.borderCenterZ) } };
 }
 
-/** Resolve authorization afresh for every request, including renderer cache hits. */
+/**
+ * Resolve authorization afresh for every request, including renderer cache hits. A folder named by more
+ * than one active world is refused: which world's rules apply is unclear, and a grant on one of them
+ * must not open the other's map (the same folder holds only one of their worlds).
+ */
 export async function getAuthorizedMapWorld(name: string): Promise<NativeMapWorld | null> {
   if (!WORLD_NAME.test(name)) return null;
   if (Object.prototype.hasOwnProperty.call(PUBLIC_WORLDS, name)) return descriptor(name, PUBLIC_WORLDS[name]);
   const viewer = await sessionProfile();
-  const rows = await prisma.minecraftWorld.findMany({ where: { mv_world: name, status: "active" }, select: WORLD_SELECT });
-  const world = rows.find((row) => canReadWorld(row, viewer));
-  return world ? descriptor(name, world.name, world.flags) : null;
+  const rows = await prisma.minecraftWorld.findMany({ where: { mv_world: name, status: "active" }, select: WORLD_SELECT, take: 2 });
+  if (rows.length !== 1 || !canReadWorld(rows[0], viewer)) return null;
+  return descriptor(name, rows[0].name, rows[0].flags);
 }
 
 function isMissing(error: unknown): boolean {
@@ -149,16 +153,18 @@ export async function listNativeMapPrebuildSources(): Promise<{ name: string; di
   return sources;
 }
 
-/** Authorization-only inventory, also used by the lightweight Dynmap proxy. */
+/** Authorization-only inventory, also used by the lightweight Dynmap proxy. Folders named by several worlds are left out (getAuthorizedMapWorld). */
 export async function listAuthorizedMapWorlds(): Promise<NativeMapWorld[]> {
   const viewer = await sessionProfile();
   const rows = await prisma.minecraftWorld.findMany({
     where: { status: "active", mv_world: { not: null } }, select: WORLD_SELECT,
     orderBy: { name: "asc" },
   });
+  const named = new Map<string, number>();
+  for (const world of rows) if (world.mv_world) named.set(world.mv_world, (named.get(world.mv_world) ?? 0) + 1);
   const candidates = new Map(Object.entries(PUBLIC_WORLDS).map(([name, title]) => [name, descriptor(name, title)]));
   for (const world of rows) {
-    if (world.mv_world && WORLD_NAME.test(world.mv_world) && canReadWorld(world, viewer) && !candidates.has(world.mv_world)) {
+    if (world.mv_world && WORLD_NAME.test(world.mv_world) && named.get(world.mv_world) === 1 && canReadWorld(world, viewer) && !candidates.has(world.mv_world)) {
       candidates.set(world.mv_world, descriptor(world.mv_world, world.name, world.flags));
     }
   }

@@ -1,6 +1,6 @@
-import { isValidTileHash, isValidWorldName, parseTileCoordinate } from "@/lib/map-tiles/pack-store";
+import { TileStoreError, isValidTileHash, isValidWorldName, parseTileCoordinate } from "@/lib/map-tiles/pack-store";
 import {
-  etagMatches, mapTilesEnabled, pacedTileBody, tileBadRequest, tileHeaders, tileJson, tileLimiter, tileNotFound,
+  etagMatches, mapTilesEnabled, pacedResponse, tileBadRequest, tileHeaders, tileJson, tileLimiter, tileNotFound,
   tileRateLimited, tileStore, tileUnavailable, tileViewer, tileWorldAccess,
 } from "@/lib/map-tiles/server";
 
@@ -33,11 +33,13 @@ export async function GET(request: Request, { params }: { params: Promise<{ worl
     const headers = tileHeaders(access, version !== null, entry.hash, entry.encoding);
     if (etagMatches(request, entry.hash)) return new Response(null, { status: 304, headers });
     // The limiter slot is held until the paced body finishes, bounding concurrent streams per viewer.
-    const stream = pacedTileBody(bytes, viewer, request.signal, () => ticket.release());
+    const response = pacedResponse(request, bytes, headers, viewer, () => ticket.release());
     streaming = true;
-    return new Response(stream, { status: 200, headers });
-  } catch {
-    return tileUnavailable();
+    return response;
+  } catch (error) {
+    // A damaged pack is not coming back until the next extraction rewrites it: like a missing tile (the
+    // client forgets it and asks its index again, which leaves the pack out), not "busy, try again".
+    return error instanceof TileStoreError && error.code === "INVALID_PACK" ? tileNotFound() : tileUnavailable();
   } finally {
     if (!streaming) ticket.release();
   }

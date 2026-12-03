@@ -14,7 +14,7 @@ import * as packStore from "../../src/lib/map-tiles/pack-store.ts";
 import * as limiterModule from "../../src/lib/map-tiles/limiter.ts";
 import { encodeLodPack, lodIndexBytes } from "../../src/lib/map-tiles/client/lod.ts";
 // @ts-expect-error -- plain ESM helper shared with the extractor (no type declarations)
-import { compressTile, decodeTile, encodePack, encodeTile, tileHash } from "../../scripts/map-extract-lib.mjs";
+import { compressTile, decodeTile, encodePack, encodeTile, tileHash, tileTop } from "../../scripts/map-extract-lib.mjs";
 
 const compile = (file: string) => ts.transpileModule(readFileSync(file, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
 const SERVER = compile("src/lib/map-tiles/server.ts");
@@ -40,21 +40,27 @@ async function fixture() {
     const body = Buffer.alloc(4096 + 8);
     body[0] = 1; body.writeInt16LE(65, 1); body[5] = 1; body[6] = 0xf0; body[8] = 1;
     const raw: Buffer = encodeTile({ tx: 1, tz: 2, minY: -64, height: 384, stateNames: [`minecraft:${world === "plotworld" ? "grass_block[snowy=false]" : "stone"}`], biomeNames: ["minecraft:plains"], body });
-    const compressed: Buffer = compressTile(raw), hash: string = tileHash(raw);
-    const pack: Buffer = encodePack({ rx: 0, rz: 0, registryHash: "00112233aabbccdd", tiles: [{ tx: 1, tz: 2, compressed, rawLength: raw.length, hash }] });
+    const compressed: Buffer = compressTile(raw), hash: string = tileHash(raw), top: number = tileTop(body);
+    const pack: Buffer = encodePack({ rx: 0, rz: 0, registryHash: "00112233aabbccdd", tiles: [{ tx: 1, tz: 2, compressed, rawLength: raw.length, hash, top }] });
     tiles[world] = { raw, compressed, hash, pack };
     await writeFile(pathModule.join(dir, "r.0.0.bctp"), pack);
-    await writeFile(pathModule.join(dir, "manifest.json"), JSON.stringify({ format: 1, world, registryHash: "00112233aabbccdd", sections: 24, minSection: -4, generatedAt: "2026-12-02T00:00:00Z", regions: { "0,0": { stamp: "s", tiles: 1, bytes: 1 } } }));
+    await writeFile(pathModule.join(dir, "manifest.json"), JSON.stringify({ format: 1, world, registryHash: "00112233aabbccdd", sections: 24, minSection: -4, generatedAt: "2026-12-02T00:00:00Z", regions: { "0,0": { stamp: "s", tiles: 1, bytes: 1, top } } }));
   }
   return { root, tiles };
 }
 
-function harness(root: string, options: { enabled?: boolean; allowed?: string[]; limiter?: limiterModule.TileRequestLimiter; store?: packStore.TilePackStore } = {}) {
+type FakeTimer = { fn: () => void; ms: number; cleared: boolean; unref(): FakeTimer };
+
+function harness(root: string, options: { enabled?: boolean; allowed?: string[]; limiter?: limiterModule.TileRequestLimiter; store?: packStore.TilePackStore; fakeTimers?: boolean } = {}) {
   const calls = { authorizations: [] as string[], viewers: 0, gates: [] as { weight: number; key: string; len: number }[], ended: 0 };
   const allowed = new Set(options.allowed ?? []);
+  const timers: FakeTimer[] = [];
+  const fakeSetTimeout = (fn: () => void, ms: number) => { const timer: FakeTimer = { fn, ms, cleared: false, unref: () => timer }; timers.push(timer); return timer; };
+  const fakeClearTimeout = (timer?: FakeTimer | null) => { if (timer) timer.cleared = true; };
   const context = vm.createContext({
     Response, Request, Headers, URL, ReadableStream, Uint8Array, Buffer, TextEncoder, TextDecoder, AbortController, AbortSignal,
-    setTimeout, clearTimeout, console, process: { env: { BLOCKCANVAS_MAP_TILES: options.enabled === false ? "0" : "1", BLOCKCANVAS_MAP_TILES_DIR: root }, cwd: () => root },
+    setTimeout: options.fakeTimers ? fakeSetTimeout : setTimeout, clearTimeout: options.fakeTimers ? fakeClearTimeout : clearTimeout,
+    console, process: { env: { BLOCKCANVAS_MAP_TILES: options.enabled === false ? "0" : "1", BLOCKCANVAS_MAP_TILES_DIR: root }, cwd: () => root },
   }) as Record<string, unknown>;
   if (options.limiter) context.__bcTileLimiterV1 = options.limiter;
   if (options.store) context.__bcTileStoreV1 = options.store;
@@ -77,9 +83,15 @@ function harness(root: string, options: { enabled?: boolean; allowed?: string[];
   };
   dependencies["@/lib/map-tiles/server"] = load(SERVER);
   const handlers = Object.fromEntries(Object.entries(ROUTES).map(([name, code]) => [name, load(code).GET as Handler])) as Record<keyof typeof ROUTES, Handler>;
-  const get = (route: keyof typeof ROUTES, path: string, params: Record<string, string> = {}, headers: Record<string, string> = {}) =>
-    handlers[route](new Request(`https://site.invalid${path}`, { headers }), { params: Promise.resolve(params) });
-  return { get, calls, limiter: () => context.__bcTileLimiterV1 as limiterModule.TileRequestLimiter };
+  const request = (route: keyof typeof ROUTES, path: string, params: Record<string, string> = {}, init: RequestInit = {}) =>
+    handlers[route](new Request(`https://site.invalid${path}`, init), { params: Promise.resolve(params) });
+  const get = (route: keyof typeof ROUTES, path: string, params: Record<string, string> = {}, headers: Record<string, string> = {}) => request(route, path, params, { headers });
+  return {
+    get, request, calls, limiter: () => context.__bcTileLimiterV1 as limiterModule.TileRequestLimiter,
+    server: dependencies["@/lib/map-tiles/server"] as { sessionCookie(header: string | null): { value: string | null; pairs: number } },
+    /** Fires every pending fake timer (fakeTimers only). */
+    runTimers: () => { for (const timer of timers.splice(0)) if (!timer.cleared) timer.fn(); },
+  };
 }
 
 const tileParams = (world: string) => ({ world, tx: "1", tz: "2" });
@@ -168,11 +180,14 @@ test("rectangle index: hashes for allowed worlds, cache policy by access, strict
     assert.equal(pub.headers.get("cache-control"), "public, max-age=15");
     const version = packStore.packVersion(f.tiles.plotworld.pack.subarray(0, 64));
     assert.deepEqual(await pub.json(), {
-      world: "plotworld", registryHash: "00112233aabbccdd", minY: -64, height: 384, tiles: [[1, 2, f.tiles.plotworld.hash, f.tiles.plotworld.compressed.length]],
+      world: "plotworld", registryHash: "00112233aabbccdd", minY: -64, height: 384, top: 66, tiles: [[1, 2, f.tiles.plotworld.hash, f.tiles.plotworld.compressed.length, 66]],
       regions: [[0, 0, version, 1, f.tiles.plotworld.pack.length]],
     });
     const priv = await h.get("tiles", "/x?x0=0&z0=0&x1=7&z1=7", { world: "privateworld" });
     assert.match(priv.headers.get("cache-control")!, /private, no-store/);
+    assert.equal(priv.headers.get("content-type"), "application/json");
+    await priv.arrayBuffer();
+    assert.deepEqual(h.calls.gates.map(gate => gate.len > 0), [true, true], "index answers are paced like tile bodies");
     assert.equal((await h.get("tiles", "/x?x0=0&z0=0&x1=7&z1=7", { world: "hiddenworld" })).status, 404);
     for (const query of ["x0=0&z0=0&x1=64&z1=0", "x0=1&z0=0&x1=0&z1=0", "x0=0&z0=0&x1=1", "x0=a&z0=0&x1=1&z1=1"]) {
       assert.equal((await h.get("tiles", `/x?${query}`, { world: "plotworld" })).status, 400, query);
@@ -216,6 +231,20 @@ test("region responses: the stored pack under the version the index lists; stale
     assert.equal(tooLarge.status, 413, "oversized packs send the client back to single tiles");
     assert.deepEqual(await tooLarge.json(), { state: "too_large" });
     assert.equal((await capped.get("tile", `/x?v=${f.tiles.plotworld.hash}`, tileParams("plotworld"))).status, 200);
+  } finally { await rm(f.root, { recursive: true, force: true }); }
+});
+
+test("a damaged pack answers 404 for its tiles and its region (not 503), and the index leaves it out", async () => {
+  const f = await fixture();
+  try {
+    await writeFile(pathModule.join(f.root, "plotworld", "r.0.0.bctp"), Buffer.from("damaged beyond repair: not a pack"));
+    const h = harness(f.root);
+    assert.equal((await h.get("tile", `/x?v=${f.tiles.plotworld.hash}`, tileParams("plotworld"))).status, 404);
+    assert.equal((await h.get("region", "/x", regionParams("plotworld"))).status, 404);
+    const index = await h.get("tiles", "/x?x0=0&z0=0&x1=7&z1=7", { world: "plotworld" });
+    assert.equal(index.status, 200);
+    assert.deepEqual((await index.json() as { tiles: unknown[]; regions: unknown[] }), { world: "plotworld", registryHash: "00112233aabbccdd", minY: -64, height: 384, top: 66, tiles: [], regions: [] });
+    assert.equal(h.limiter().inFlight, 0);
   } finally { await rm(f.root, { recursive: true, force: true }); }
 });
 
@@ -276,12 +305,23 @@ test("renderer assets: manifest is short-cached, hashed files are immutable, oth
     const file = await h.get("assetsFile", `/api/map-tiles/assets/${registryName}`, { file: registryName });
     assert.equal(file.status, 200);
     assert.equal(file.headers.get("cache-control"), "public, max-age=31536000, immutable");
-    assert.equal(file.headers.get("content-type"), "application/json");
-    assert.equal(await file.text(), registry);
-    assert.equal((await h.get("assetsFile", "/x", { file: atlasName })).headers.get("content-type"), "image/png");
+    assert.equal(file.headers.get("content-type"), "application/vnd.blockcanvas.registry+json", "an opaque type, so nothing compresses it again");
+    assert.equal(file.headers.get("x-tile-encoding"), "gzip");
+    assert.equal(zlib.gunzipSync(Buffer.from(await file.arrayBuffer())).toString(), registry);
+    const atlas = await h.get("assetsFile", "/x", { file: atlasName });
+    assert.equal(atlas.headers.get("content-type"), "image/png");
+    assert.equal(atlas.headers.get("x-tile-encoding"), null, "sent as stored");
+    assert.deepEqual(Buffer.from(await atlas.arrayBuffer()), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    assert.equal(h.calls.gates.length, 2, "paced like tiles");
     for (const name of ["client.json", "../plotworld/manifest.json", "registry-XYZ.json", "atlas-0123456789abcdef.png.bak"]) {
       assert.equal((await h.get("assetsFile", "/x", { file: name })).status, 404, name);
     }
+    // The bytes never depend on a query string, so none is accepted: a cache keyed by it could be bypassed at will.
+    assert.equal((await h.get("assetsFile", `/api/map-tiles/assets/${registryName}?bust=1`, { file: registryName })).status, 400);
+    assert.equal((await h.get("assetsClient", "/api/map-tiles/assets/client?v=2")).status, 400);
+    const head = await h.request("assetsFile", "/x", { file: registryName }, { method: "HEAD" });
+    assert.equal(head.status, 200);
+    assert.equal(head.body, null);
     assert.equal(h.limiter().inFlight, 0);
     const disabled = harness(f.root, { enabled: false });
     assert.equal((await disabled.get("assetsClient", "/x")).status, 404);
@@ -326,6 +366,7 @@ test("LOD index: packs by rotation, level and pack rectangle, with the bake's as
     const priv = await h.get("lod", "/x?r=0&l=0&x0=0&z0=0&x1=0&z1=0", { world: "privateworld" }, { cookie: "session=abc" });
     assert.equal(priv.status, 200);
     assert.match(priv.headers.get("cache-control")!, /private, no-store/);
+    await priv.arrayBuffer();
     assert.equal((await h.get("lod", "/x?r=0&l=0&x0=0&z0=0&x1=0&z1=0", { world: "hiddenworld" })).status, 404, "forbidden looks missing");
     for (const query of ["r=4&l=0&x0=0&z0=0&x1=0&z1=0", "r=0&l=6&x0=0&z0=0&x1=0&z1=0", "r=0&l=0&x0=1&z0=0&x1=0&z1=0", "r=0&l=0&x0=0&z0=0&x1=64&z1=0",
       "r=0&l=0&x0=0&z0=0&x1=0", "r=00&l=0&x0=0&z0=0&x1=0&z1=0", "l=0&x0=0&z0=0&x1=0&z1=0"]) {
@@ -379,5 +420,89 @@ test("LOD packs: stored bytes under the listed version; immutable, paced, stale,
     const capped = harness(f.root, { store: new packStore.TilePackStore(f.root, { maxPackBytes: 64 }) });
     assert.equal((await capped.get("lodPack", "/x", lodParams("plotworld"))).status, 413);
     assert.equal((await harness(f.root, { enabled: false }).get("lodPack", "/x", lodParams("plotworld"))).status, 404);
+  } finally { await rm(f.root, { recursive: true, force: true }); }
+});
+
+test("HEAD answers the headers only and gives the limiter slot back at once", async () => {
+  const f = await fixture();
+  try {
+    const packs = await bakeLod(f.root);
+    const h = harness(f.root), hash = f.tiles.plotworld.hash;
+    const head = (route: keyof typeof ROUTES, path: string, params: Record<string, string>) => h.request(route, path, params, { method: "HEAD" });
+    const tile = await head("tile", `/x?v=${hash}`, tileParams("plotworld"));
+    assert.equal(tile.status, 200);
+    assert.equal(tile.body, null);
+    assert.equal(tile.headers.get("etag"), `"${hash}"`);
+    assert.equal(tile.headers.get("x-tile-encoding"), "gzip");
+    assert.equal(h.limiter().inFlight, 0, "Next never reads a HEAD body, so none may wait for it");
+    for (const [route, path, params] of [
+      ["region", "/x", regionParams("plotworld")],
+      ["lodPack", `/x?v=${packs.plotworld.version}`, lodParams("plotworld")],
+      ["tiles", "/x?x0=0&z0=0&x1=7&z1=7", { world: "plotworld" }],
+      ["lod", "/x?r=0&l=0&x0=0&z0=0&x1=0&z1=0", { world: "plotworld" }],
+    ] as [keyof typeof ROUTES, string, Record<string, string>][]) {
+      const response = await head(route, path, params);
+      assert.equal(response.status, 200, route);
+      assert.equal(response.body, null, route);
+      assert.equal(h.limiter().inFlight, 0, route);
+    }
+    assert.equal(h.calls.gates.length, 0, "no bytes paced");
+    assert.equal(h.calls.ended, 0, "no download session opened");
+  } finally { await rm(f.root, { recursive: true, force: true }); }
+});
+
+test("a request aborted before or while its body waits gives its limiter slot back", async () => {
+  const f = await fixture();
+  try {
+    const h = harness(f.root), hash = f.tiles.plotworld.hash;
+    const gone = new AbortController();
+    gone.abort();
+    const early = await h.request("tile", `/x?v=${hash}`, tileParams("plotworld"), { signal: gone.signal });
+    assert.equal(early.status, 200);
+    assert.equal(h.limiter().inFlight, 0, "left before Next piped the body: no abort event comes later");
+    const leaving = new AbortController();
+    const late = await h.request("region", "/x", regionParams("plotworld"), { signal: leaving.signal });
+    assert.equal(late.status, 200);
+    assert.equal(h.limiter().inFlight, 1, "held while the body waits to be read");
+    leaving.abort();
+    assert.equal(h.limiter().inFlight, 0);
+    assert.equal(h.calls.ended, 2, "both budget sessions closed");
+  } finally { await rm(f.root, { recursive: true, force: true }); }
+});
+
+test("a body nobody reads gives its limiter slot back after the idle timeout", async () => {
+  const f = await fixture();
+  try {
+    const h = harness(f.root, { fakeTimers: true });
+    const unread = await h.get("tile", `/x?v=${f.tiles.plotworld.hash}`, tileParams("plotworld"));
+    assert.equal(unread.status, 200);
+    assert.equal(h.limiter().inFlight, 1);
+    h.runTimers();
+    assert.equal(h.limiter().inFlight, 0);
+    assert.equal(h.calls.ended, 1);
+    const read = await h.get("tile", `/x?v=${f.tiles.plotworld.hash}`, tileParams("plotworld"));
+    assert.deepEqual(Buffer.from(await read.arrayBuffer()), f.tiles.plotworld.compressed);
+    h.runTimers();
+    assert.equal(h.calls.ended, 2, "a finished body leaves no timer that would end it twice");
+    assert.equal(h.limiter().inFlight, 0);
+  } finally { await rm(f.root, { recursive: true, force: true }); }
+});
+
+test("several session cookies are decided afresh and never cached under the guest key", async () => {
+  const f = await fixture();
+  try {
+    const h = harness(f.root, { allowed: ["privateworld"] });
+    const cookie = (header: string | null) => ({ ...h.server.sessionCookie(header) }); // a plain object of this realm
+    assert.deepEqual(cookie("session=; session=abc"), { value: "abc", pairs: 2 }, "the last pair wins, as in Next's cookies()");
+    assert.deepEqual(cookie("theme=dark;session=a%20b"), { value: "a b", pairs: 1 });
+    assert.deepEqual(cookie("session=%E0%A4%A; x=1"), { value: null, pairs: 1 }, "a value that does not decode is skipped");
+    assert.deepEqual(cookie("session"), { value: "true", pairs: 1 });
+    assert.deepEqual(cookie(null), { value: null, pairs: 0 });
+    const url = `/x?v=${f.tiles.privateworld.hash}`;
+    for (let i = 0; i < 2; i++) await (await h.get("tile", url, tileParams("privateworld"), { cookie: "session=; session=abc" })).arrayBuffer();
+    assert.deepEqual(h.calls.authorizations, ["privateworld", "privateworld"], "never cached");
+    assert.equal(h.calls.viewers, 2);
+    await (await h.get("tile", url, tileParams("privateworld"))).arrayBuffer();
+    assert.equal(h.calls.authorizations.length, 3, "an anonymous request is decided on its own, not from a grant filed as guest");
   } finally { await rm(f.root, { recursive: true, force: true }); }
 });

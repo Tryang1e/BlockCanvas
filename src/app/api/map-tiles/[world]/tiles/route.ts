@@ -1,6 +1,6 @@
 import { MAX_QUERY_SPAN, isValidWorldName, parseTileCoordinate } from "@/lib/map-tiles/pack-store";
 import {
-  NO_STORE_HEADERS, PUBLIC_SHORT_HEADERS, mapTilesEnabled, tileBadRequest, tileJson, tileLimiter, tileNotFound,
+  NO_STORE_HEADERS, PUBLIC_SHORT_HEADERS, mapTilesEnabled, pacedJson, tileBadRequest, tileLimiter, tileNotFound,
   tileRateLimited, tileStore, tileUnavailable, tileViewer, tileWorldAccess,
 } from "@/lib/map-tiles/server";
 
@@ -9,7 +9,8 @@ export const dynamic = "force-dynamic";
 
 /**
  * Tile hashes inside an inclusive tile rectangle: /api/map-tiles/{world}/tiles?x0=&z0=&x1=&z1= (at most 64x64 tiles).
- * Clients request tiles with ?v=<hash> so those URLs can be cached as immutable.
+ * Clients request tiles with ?v=<hash> so those URLs can be cached as immutable. A full rectangle answers
+ * ~200 KiB, so it goes through the paced download path like tile bodies, holding its limiter slot.
  */
 export async function GET(request: Request, { params }: { params: Promise<{ world: string }> }) {
   if (!mapTilesEnabled()) return tileNotFound();
@@ -20,6 +21,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ worl
     x1 < x0 || z1 < z0 || x1 - x0 >= MAX_QUERY_SPAN || z1 - z0 >= MAX_QUERY_SPAN) return tileBadRequest();
   const ticket = tileLimiter().admit();
   if (!ticket) return tileRateLimited();
+  let streaming = false;
   try {
     const viewer = await tileViewer(request);
     if (!ticket.identify(viewer.key)) return tileRateLimited();
@@ -30,13 +32,18 @@ export async function GET(request: Request, { params }: { params: Promise<{ worl
     const summary = await store.world(world);
     if (!summary) return tileNotFound();
     const { entries, regions } = await store.queryRegions(world, x0, z0, x1, z1);
-    return tileJson({
-      world, registryHash: summary.registryHash, minY: summary.minY, height: summary.height,
-      tiles: entries.map(entry => [entry.tx, entry.tz, entry.hash, entry.length]),
+    const response = pacedJson(request, {
+      world, registryHash: summary.registryHash, minY: summary.minY, height: summary.height, top: summary.top,
+      // [tx, tz, hash, stored bytes, top (the Y just above the tile's highest block, or null when not recorded)]
+      tiles: entries.map(entry => [entry.tx, entry.tz, entry.hash, entry.length, entry.top]),
       // Packs holding these tiles, for whole-region requests: /api/map-tiles/{world}/region/{rx}/{rz}?v=<version>.
       regions: regions.map(region => [region.rx, region.rz, region.version, region.tiles, region.bytes]),
-    }, 200, access === "public" ? PUBLIC_SHORT_HEADERS : NO_STORE_HEADERS);
+    }, access === "public" ? PUBLIC_SHORT_HEADERS : NO_STORE_HEADERS, viewer, () => ticket.release());
+    streaming = true;
+    return response;
   } catch {
     return tileUnavailable();
-  } finally { ticket.release(); }
+  } finally {
+    if (!streaming) ticket.release();
+  }
 }

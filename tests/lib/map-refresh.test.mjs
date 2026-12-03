@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -75,5 +75,43 @@ test("a world whose extraction fails is reported with the extractor's error, and
     assert.match(world.error, /^Error: Registry missing/);
     assert.deepEqual([pass.pass, pass.failed], ["done", 1]);
     assert.equal(existsSync(env.lock), false);
+  } finally { await rm(env.base, { recursive: true, force: true }); }
+});
+
+test("a world another run is extracting waits for the next pass (busy, not failed); a pass holding the lock for hours is stuck", async () => {
+  const env = await setup();
+  try {
+    // Far enough for the extractor to reach the world lock: a registry in the tiles root (the WASM core is in the repository).
+    await writeFile(path.join(env.tiles, "registry.json"), JSON.stringify({ registryHash: "0011223344556677" }));
+    const worldLock = path.join(env.tiles, "a", ".map-world.lock");
+    const held = JSON.stringify({ token: "manual", pid: process.pid, startedAt: new Date().toISOString(), by: "map-extract" });
+    await writeFile(worldLock, held);
+    const run = refresh(env, "--worlds", "a");
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(run.lines.map(({ seconds, ...rest }) => rest), [{ pass: "done", worlds: 1, changed: 0, failed: 0, busy: ["a"] }]);
+    assert.equal(await readFile(worldLock, "utf8"), held, "the other run's lock is left alone");
+
+    const since = new Date(Date.now() - 4 * 3600_000).toISOString();
+    await writeFile(env.lock, JSON.stringify({ pid: process.pid, startedAt: since }));
+    const stuck = refresh(env);
+    assert.equal(stuck.status, 1, "a pass that has held the lock this long is not making progress");
+    assert.deepEqual(stuck.lines, [{ pass: "stuck", holder: process.pid, since }]);
+  } finally { await rm(env.base, { recursive: true, force: true }); }
+});
+
+test("a world running longer than --world-timeout-minutes is stopped and reported as failed", async () => {
+  const env = await setup();
+  try {
+    // A registry and a region file the extractor reads very slowly would be needed for a real hang; instead
+    // the timeout is so short that the extractor is stopped while it starts up.
+    await writeFile(path.join(env.tiles, "registry.json"), JSON.stringify({ registryHash: "0011223344556677" }));
+    const run = refresh(env, "--worlds", "a", "--world-timeout-minutes", "0.0005");
+    assert.equal(run.status, 1, run.stderr);
+    const [world, pass] = run.lines;
+    assert.deepEqual([world.world, world.status, world.error], ["a", "failed", "stopped after 0.0005 minutes"]);
+    assert.deepEqual([pass.pass, pass.failed], ["done", 1]);
+    // Stopped by force, the extractor cannot release its lock if it took one; a dead holder is replaced by the next run.
+    const left = path.join(env.tiles, "a", ".map-world.lock");
+    if (existsSync(left)) assert.throws(() => process.kill(JSON.parse(readFileSync(left, "utf8")).pid, 0), "its holder is gone");
   } finally { await rm(env.base, { recursive: true, force: true }); }
 });

@@ -10,6 +10,7 @@ import { parseLodPack } from "./lod";
 import { MeshContext, buildTileMesh, computeCellColors, computeTileRim, decodeTile, rasterizeTile, type ClientRegistry, type TileImage, type TileMesh } from "./mesher";
 import { readPng, unfilterPng } from "./png";
 import type { Rotation } from "./projection";
+import { fetchWithRetry } from "./retry";
 
 /** `rims`: the neighbours' rims to blend with (by neighbourSlot); `rim`: also send back this tile's own. */
 type TileJob = { id: number; bytes: ArrayBuffer; encoding: string; rotation: Rotation; rims: NeighbourRims; rim: boolean };
@@ -66,7 +67,7 @@ async function decodePng(bytes: Uint8Array, bottomUp = false) {
 async function loadCellColors(url: string, registry: ClientRegistry): Promise<Float32Array | null> {
   let bytes: ArrayBuffer;
   try {
-    const response = await fetch(url);
+    const response = await fetchWithRetry(url);
     if (!response.ok) return null;
     bytes = await response.arrayBuffer();
   } catch { return null; }
@@ -92,9 +93,12 @@ scope.onmessage = event => {
   const message = event.data;
   if (message.type === "init") {
     ready = (async () => {
-      const response = await fetch(message.registryUrl);
+      // Retried while the server refuses (429/503): a worker without the registry is useless.
+      const response = await fetchWithRetry(message.registryUrl);
       if (!response.ok) throw new Error(`Registry request failed (${response.status})`);
-      const registry = await response.json() as ClientRegistry;
+      // Sent gzip-compressed as an opaque body like tiles (X-Tile-Encoding); a plain JSON answer still reads.
+      const bytes = await inflate(await response.arrayBuffer(), response.headers.get("x-tile-encoding") || "identity");
+      const registry = JSON.parse(new TextDecoder().decode(bytes)) as ClientRegistry;
       context = new MeshContext(registry);
       cellColors = await loadCellColors(message.atlasUrl, registry);
     })();

@@ -115,6 +115,17 @@ test("catalog lists only saved explicit plots and active public, owned or exact-
   assert.equal(await h.catalog.getAuthorizedMapWorld("arbitrary_folder"), null);
 });
 
+test("a folder named by two active worlds opens to nobody: a grant on one must not open the other", async (t) => {
+  const h = await harness(t);
+  h.state.token = signSession("viewer", 2);
+  h.state.rows = [row("w_shared"), row("w_shared", { name: "mine too", owner_id: h.profile.id }), row("w_mine", { owner_id: h.profile.id })];
+  await h.region("w_shared"); await h.region("w_mine");
+  assert.equal(await h.catalog.getAuthorizedMapWorld("w_shared"), null);
+  assert.deepEqual(Array.from(await h.catalog.listNativeMapWorlds(), world => world.name), ["w_mine"]);
+  h.state.rows = h.state.rows.slice(1);
+  assert.equal((await h.catalog.getAuthorizedMapWorld("w_shared"))?.name, "w_shared", "once one world names it, its owner reads it again");
+});
+
 test("internal prebuild inventory includes active private worlds without a session but grants no viewer access", async t => {
   const h = await harness(t);
   h.state.rows = [row("w_private"), row("w_archived", { status: "archived" }), row("../outside"), row("w_empty")];

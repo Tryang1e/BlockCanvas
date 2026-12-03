@@ -37,3 +37,13 @@ test("packs that are corrupt or belong to another region are rejected", () => {
   duplicate[64] = duplicate[32]; duplicate[65] = duplicate[33]; // second entry at the first one's place
   assert.throws(() => parsePack(arrayBuffer(duplicate), 1, 1), /Invalid pack entry/);
 });
+
+test("each tile's top comes with it (the Y above its highest block); packs that do not record it say null", () => {
+  const tiles = [
+    { tx: 8, tz: 8, compressed: Buffer.from("tall"), rawLength: 10, hash: "00112233445566778899aabbccddeeff", top: 312 },
+    { tx: 9, tz: 8, compressed: Buffer.from("below zero"), rawLength: 10, hash: "ffeeddccbbaa99887766554433221100", top: -60 },
+    { tx: 10, tz: 8, compressed: Buffer.from("older"), rawLength: 10, hash: "0f0e0d0c0b0a09080706050403020100" },
+  ];
+  const parsed = parsePack(arrayBuffer(encodePack({ rx: 1, rz: 1, registryHash: "0", tiles }) as Buffer), 1, 1);
+  assert.deepEqual(parsed.tiles.map(t => t.top), [312, -60, null]);
+});

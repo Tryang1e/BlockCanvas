@@ -5,16 +5,21 @@
  * region, up to 64 tiles of 64x64 blocks). Packs are replaced atomically by rename. On Windows a rename
  * over a file that another process holds open fails (EPERM), so no handle is kept between requests:
  * each tile read opens the pack, validates the cached index against fstat of that same handle, reads
- * and closes. Index and bytes therefore always come from one file version.
+ * and closes. Index and bytes therefore always come from one file version. Region responses read the
+ * pack slice by slice, reopening it for each slice and checking it is still the same file.
  * Baked far-view packs (scripts/map-lod.mjs; format: client/lod.ts) live below <root>/<world>/lod/:
  * manifest.json and <rotation>.<level>.<px>.<pz>.bclp, read the same way.
+ * Only packs of regions the extraction manifest lists with tiles are served (index queries, region and
+ * tile reads): a pack left behind by a region that is gone, or written before its manifest, is not part
+ * of the map. A damaged pack (INVALID_PACK) is left out of index queries so the rest of the rectangle
+ * still answers; the next incremental extraction rewrites it.
  * This module never authorizes anything: callers must check world access first.
  * Only node: imports (and the pure LOD format module), so it stays unit-testable without the Next.js runtime.
  */
 import { createHash } from "node:crypto";
 import { open, readFile, stat, type FileHandle } from "node:fs/promises";
 import path from "node:path";
-import { LOD_MAX_LEVEL, LOD_PACK_UNITS, lodIndexBytes, parseLodPack } from "./client/lod";
+import { LOD_ENTRY, LOD_HEADER, LOD_MAX_LEVEL, LOD_PACK_UNITS, lodIndexBytes, parseLodPack } from "./client/lod";
 
 export const TILE_BLOCKS = 64;
 export const REGION_TILES = 8;
@@ -30,16 +35,25 @@ export const MAX_PACK_RESPONSE_BYTES = 16 * 1024 * 1024;
 export type TileEncoding = "br" | "gzip";
 const ENCODINGS: Record<number, TileEncoding> = { 1: "br", 2: "gzip" };
 
-export type PackEntry = { tx: number; tz: number; offset: number; length: number; rawLength: number; hash: string; encoding: TileEncoding };
+/** `top`: the Y just above the tile's highest block (index entry bytes 2-3, biased by TOP_BIAS); null in packs written before it was recorded. */
+export type PackEntry = { tx: number; tz: number; top: number | null; offset: number; length: number; rawLength: number; hash: string; encoding: TileEncoding };
+const TOP_BIAS = 32768;
 export type TileBounds = { minTx: number; maxTx: number; minTz: number; maxTz: number };
 /** A pack found by an index query: `version` names its content for /region/{rx}/{rz}?v= URLs. */
 export type RegionSummary = { rx: number; rz: number; version: string; tiles: number; bytes: number };
-export type RegionPack = { bytes: Buffer; version: string; encoding: TileEncoding; entries: Map<number, PackEntry> };
+/**
+ * A region pack opened for one response: its index (read and checked once), content version and size.
+ * `read` returns body slices; each reopens the file (see the module comment), so a slow paced transfer
+ * never holds the pack open, and fails with READ_FAILED if the file is no longer the one indexed.
+ */
+export type RegionPack = { version: string; encoding: TileEncoding; size: number; entries: Map<number, PackEntry>; read(offset: number, length: number): Promise<Buffer> };
 export type WorldTiles = {
   world: string;
   registryHash: string;
   minY: number;
   height: number;
+  /** The Y just above the highest block of any tile; null when some region does not record it (older extractions). */
+  top: number | null;
   generatedAt: string | null;
   tiles: number;
   bounds: TileBounds | null;
@@ -52,7 +66,8 @@ export type LodPackSummary = { px: number; pz: number; version: string; units: n
  * extraction the tiles come from now (otherwise its merged images may disagree with the tiles).
  */
 export type LodQuery = { registryHash: string; atlasHash: string; fresh: boolean; generatedAt: string | null; packs: LodPackSummary[] };
-export type LodPackData = { bytes: Buffer; version: string; units: number };
+/** A LOD pack opened for one response: header and index checked, body read in slices like RegionPack. */
+export type LodPackData = { version: string; units: number; size: number; read(offset: number, length: number): Promise<Buffer> };
 
 export class TileStoreError extends Error {
   constructor(message: string, readonly code: "INVALID_PACK" | "INVALID_MANIFEST" | "READ_FAILED" | "TOO_LARGE") { super(message); }
@@ -96,8 +111,15 @@ export function parseLodLevel(value: string | null | undefined): number | null {
 /**
  * Stamp of an extraction (its manifest.json): every region's stamp and tile count plus the settings
  * that shape every tile. scripts/map-lod.mjs records the stamp it baked from; a LOD whose stamp differs
- * from the current manifest's is stale until the next bake.
+ * from the current manifest's is stale until the next bake. Manifests written by the current extractor
+ * carry their own `stamp` (which also covers the extractor code and each pack's content); this
+ * computation stands in for manifests written before it did.
  */
+export function manifestStampOf(manifest: Record<string, unknown>): string {
+  return typeof manifest.stamp === "string" && /^[0-9a-f]{24}$/.test(manifest.stamp) ? manifest.stamp : extractionStamp(manifest);
+}
+
+/** The stamp older manifests (without their own `stamp`) are known by; see manifestStampOf. */
 export function extractionStamp(manifest: Record<string, unknown>): string {
   const regions = manifest.regions && typeof manifest.regions === "object" ? manifest.regions as Record<string, { stamp?: unknown; tiles?: unknown } | null> : {};
   const hash = createHash("sha256").update(`${String(manifest.registryHash)}|${String(manifest.sections)}|${String(manifest.minSection)}`);
@@ -126,7 +148,8 @@ export function parsePackIndex(buf: Buffer, fileSize: number, rx: number, rz: nu
     }
     const local = lz * REGION_TILES + lx;
     if (entries.has(local)) throw new TileStoreError("Duplicate pack entry", "INVALID_PACK");
-    entries.set(local, { tx: rx * REGION_TILES + lx, tz: rz * REGION_TILES + lz, offset, length, rawLength, hash: buf.toString("hex", e + 16, e + 32), encoding });
+    const top = buf.readUInt16LE(e + 2);
+    entries.set(local, { tx: rx * REGION_TILES + lx, tz: rz * REGION_TILES + lz, top: top ? top - TOP_BIAS : null, offset, length, rawLength, hash: buf.toString("hex", e + 16, e + 32), encoding });
   }
   return entries;
 }
@@ -141,30 +164,53 @@ export function packVersion(index: Buffer): string {
 
 type IndexCacheEntry = { size: number; mtimeMs: number; checkedAt: number; entries: Map<number, PackEntry> | null; version: string | null };
 type RegionIndex = { entries: Map<number, PackEntry>; version: string; size: number };
-type ManifestEntry = { mtimeMs: number; size: number; checkedAt: number; value: WorldTiles | null; stamp: string | null };
+/** `regions`: "rx,rz" of every region the manifest lists with tiles; index queries look at those only. */
+type ManifestEntry = { mtimeMs: number; size: number; checkedAt: number; value: WorldTiles | null; stamp: string | null; regions: Set<string> };
+type FileIdentity = { size: number; mtimeMs: number; ino: number };
 /** A parsed LOD manifest: packs grouped by rotation * 8 + level. */
 type LodManifest = { registryHash: string; atlasHash: string; source: string | null; generatedAt: string | null; groups: Map<number, LodPackSummary[]> };
 type LodManifestEntry = { mtimeMs: number; size: number; checkedAt: number; value: LodManifest | null };
 
 export type TilePackStoreOptions = { maxIndexes?: number; statIntervalMs?: number; maxPackBytes?: number; now?: () => number };
 
-async function readIndex(handle: FileHandle, size: number, rx: number, rz: number): Promise<{ entries: Map<number, PackEntry>; version: string }> {
+async function readIndex(handle: FileHandle, size: number, rx: number, rz: number): Promise<{ entries: Map<number, PackEntry>; version: string; encoding: TileEncoding }> {
   const head = Buffer.alloc(PACK_HEADER);
   if ((await handle.read(head, 0, PACK_HEADER, 0)).bytesRead !== PACK_HEADER) throw new TileStoreError("Truncated pack", "INVALID_PACK");
   const count = head.readUInt16LE(6), buf = Buffer.alloc(PACK_HEADER + Math.min(count, REGION_TILES * REGION_TILES) * PACK_ENTRY);
   head.copy(buf);
   if (buf.length > PACK_HEADER) await handle.read(buf, PACK_HEADER, buf.length - PACK_HEADER, PACK_HEADER);
-  return { entries: parsePackIndex(buf, size, rx, rz), version: packVersion(buf) };
+  const entries = parsePackIndex(buf, size, rx, rz); // validates the codec byte too
+  return { entries, version: packVersion(buf), encoding: ENCODINGS[buf[5]] };
 }
 
-async function readAll(handle: FileHandle, size: number): Promise<Buffer> {
-  const bytes = Buffer.alloc(size);
-  for (let offset = 0; offset < size;) {
-    const { bytesRead } = await handle.read(bytes, offset, size - offset, offset);
+/** `length` bytes from `offset`, or READ_FAILED when the file ends first. */
+async function readRange(handle: FileHandle, offset: number, length: number): Promise<Buffer> {
+  const bytes = Buffer.alloc(length);
+  for (let at = 0; at < length;) {
+    const { bytesRead } = await handle.read(bytes, at, length - at, offset + at);
     if (!bytesRead) throw new TileStoreError("Short pack read", "READ_FAILED");
-    offset += bytesRead;
+    at += bytesRead;
   }
   return bytes;
+}
+
+/**
+ * Body slices of a pack checked earlier. Each slice opens the file afresh (no handle is held between
+ * slices: see the module comment) and fails with READ_FAILED once the file is not that one any more,
+ * so a response never mixes two versions of a pack.
+ */
+function sliceReader(file: string, identity: FileIdentity): (offset: number, length: number) => Promise<Buffer> {
+  return async (offset, length) => {
+    if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length < 0 || offset + length > identity.size) throw new RangeError("Pack slice out of range");
+    let handle: FileHandle;
+    try { handle = await open(file, "r"); }
+    catch (error) { throw new TileStoreError(isMissing(error) ? "Pack removed during transfer" : "Pack read failed", "READ_FAILED"); }
+    try {
+      const now = await handle.stat();
+      if (now.ino !== identity.ino || now.size !== identity.size || now.mtimeMs !== identity.mtimeMs) throw new TileStoreError("Pack replaced during transfer", "READ_FAILED");
+      return await readRange(handle, offset, length);
+    } finally { await handle.close(); }
+  };
 }
 
 export class TilePackStore {
@@ -207,7 +253,7 @@ export class TilePackStore {
     let info;
     try { info = await stat(file); } catch (error) {
       if (!isMissing(error)) throw error;
-      const missing = { mtimeMs: 0, size: 0, checkedAt: now, value: null, stamp: null };
+      const missing: ManifestEntry = { mtimeMs: 0, size: 0, checkedAt: now, value: null, stamp: null, regions: new Set() };
       this.manifests.set(world, missing);
       return missing;
     }
@@ -215,8 +261,8 @@ export class TilePackStore {
     if (!info.isFile() || info.size > 64 * 1024 * 1024) throw new TileStoreError("Invalid manifest file", "INVALID_MANIFEST");
     let raw: unknown;
     try { raw = JSON.parse(await readFile(file, "utf8")); } catch { throw new TileStoreError("Unreadable manifest", "INVALID_MANIFEST"); }
-    const value = summarizeManifest(world, raw);
-    const entry = { mtimeMs: info.mtimeMs, size: info.size, checkedAt: now, value, stamp: extractionStamp(raw as Record<string, unknown>) };
+    const { value, regions } = summarizeManifest(world, raw);
+    const entry: ManifestEntry = { mtimeMs: info.mtimeMs, size: info.size, checkedAt: now, value, stamp: manifestStampOf(raw as Record<string, unknown>), regions };
     this.manifests.set(world, entry);
     return entry;
   }
@@ -260,8 +306,10 @@ export class TilePackStore {
   }
 
   /**
-   * One baked LOD pack, read whole from one handle and validated against its position; null when it
-   * does not exist. Larger than maxPackBytes: TOO_LARGE.
+   * One baked LOD pack for a response; null when it does not exist. Only its header and index are read
+   * here, checked against its name and the file size (the version hashes them), so stale (409),
+   * not-modified (304) and HEAD answers never read the images; the body is read slice by slice as it
+   * is sent, from the same file, like region packs. Larger than maxPackBytes: TOO_LARGE.
    */
   async lodPack(world: string, rotation: number, level: number, px: number, pz: number): Promise<LodPackData | null> {
     if (!isValidTileCoordinate(px * REGION_TILES) || !isValidTileCoordinate(pz * REGION_TILES) ||
@@ -269,16 +317,19 @@ export class TilePackStore {
     const file = path.join(this.worldDir(world), "lod", `${rotation}.${level}.${px}.${pz}.bclp`);
     let handle: FileHandle;
     try { handle = await open(file, "r"); } catch (error) { if (isMissing(error)) return null; throw error; }
+    let index: Buffer, units: number, identity: FileIdentity;
     try {
       const opened = await handle.stat();
       if (!opened.isFile()) throw new TileStoreError("LOD pack is not a regular file", "INVALID_PACK");
       if (opened.size > this.maxPackBytes) throw new TileStoreError("LOD pack too large for one response", "TOO_LARGE");
-      const bytes = await readAll(handle, opened.size);
-      let units: number;
-      try { units = parseLodPack(bytes, { rotation, level, px, pz }).entries.length; }
+      if (opened.size < LOD_HEADER) throw new TileStoreError("Truncated LOD pack", "INVALID_PACK");
+      const count = Math.min((await readRange(handle, 0, LOD_HEADER)).readUInt16LE(16), LOD_PACK_UNITS * LOD_PACK_UNITS);
+      index = await readRange(handle, 0, Math.min(opened.size, LOD_HEADER + count * LOD_ENTRY));
+      try { units = parseLodPack(index, { rotation, level, px, pz }, opened.size).entries.length; }
       catch (error) { throw new TileStoreError(error instanceof Error ? error.message : "Invalid LOD pack", "INVALID_PACK"); }
-      return { bytes, version: packVersion(bytes.subarray(0, lodIndexBytes(bytes))), units };
+      identity = { size: opened.size, mtimeMs: opened.mtimeMs, ino: opened.ino };
     } finally { await handle.close(); }
+    return { version: packVersion(index.subarray(0, lodIndexBytes(index))), units, size: identity.size, read: sliceReader(file, identity) };
   }
 
   /** Cached index and content version of one region pack; null when the region has no pack. */
@@ -312,18 +363,30 @@ export class TilePackStore {
     return (await this.region(world, rx, rz))?.entries ?? null;
   }
 
+  /** True when the extraction manifest lists region (rx, rz) with tiles (see the module comment). */
+  private async listed(world: string, rx: number, rz: number): Promise<boolean> {
+    return (await this.extraction(world)).regions.has(`${rx},${rz}`);
+  }
+
   /**
    * Every tile entry inside the inclusive tile rectangle (bounded by MAX_QUERY_SPAN), plus the packs
-   * holding them, both from the same cached index reads.
+   * holding them, both from the same cached index reads. Only regions the extraction manifest lists
+   * are looked at: a rectangle outside the world costs no file access and fills no cache entries.
+   * A damaged pack is left out (`damaged` counts them) rather than failing the whole rectangle.
    */
-  async queryRegions(world: string, x0: number, z0: number, x1: number, z1: number): Promise<{ entries: PackEntry[]; regions: RegionSummary[] }> {
+  async queryRegions(world: string, x0: number, z0: number, x1: number, z1: number): Promise<{ entries: PackEntry[]; regions: RegionSummary[]; damaged: number }> {
     if (![x0, z0, x1, z1].every(isValidTileCoordinate) || x1 < x0 || z1 < z0 || x1 - x0 >= MAX_QUERY_SPAN || z1 - z0 >= MAX_QUERY_SPAN) {
       throw new RangeError("Invalid tile rectangle");
     }
+    const listed = (await this.extraction(world)).regions;
     const entries: PackEntry[] = [], regions: RegionSummary[] = [];
+    let damaged = 0;
     for (let rz = Math.floor(z0 / REGION_TILES); rz <= Math.floor(z1 / REGION_TILES); rz++) {
       for (let rx = Math.floor(x0 / REGION_TILES); rx <= Math.floor(x1 / REGION_TILES); rx++) {
-        const region = await this.region(world, rx, rz);
+        if (!listed.has(`${rx},${rz}`)) continue;
+        let region: RegionIndex | null;
+        try { region = await this.region(world, rx, rz); }
+        catch (error) { if (error instanceof TileStoreError && error.code === "INVALID_PACK") { damaged++; continue; } throw error; }
         if (!region) continue;
         let inside = 0;
         for (const entry of region.entries.values()) if (entry.tx >= x0 && entry.tx <= x1 && entry.tz >= z0 && entry.tz <= z1) { entries.push(entry); inside++; }
@@ -331,7 +394,7 @@ export class TilePackStore {
       }
     }
     entries.sort((a, b) => a.tz - b.tz || a.tx - b.tx);
-    return { entries, regions };
+    return { entries, regions, damaged };
   }
 
   /** Every tile entry inside the inclusive tile rectangle (bounded by MAX_QUERY_SPAN). */
@@ -340,34 +403,42 @@ export class TilePackStore {
   }
 
   /**
-   * The whole pack of one region (header, index and every stored tile) for a region response, read
-   * from one handle like tile() so index and bytes are one file version; null when there is no pack.
+   * The whole pack of one region (header, index and every stored tile) for a region response; null
+   * when there is no pack. The index is read and checked here; the body is read slice by slice as the
+   * response is paced out, so a request holds one slice in memory, not the pack (up to 16 MiB).
+   * Every slice comes from the file the index was read from (same inode, size and mtime): when the
+   * extractor replaces the pack mid-transfer, the next slice fails (READ_FAILED) and the response is
+   * cut short rather than mixing two versions; the client then asks again and learns the new version.
    * Packs above maxPackBytes (default MAX_PACK_RESPONSE_BYTES) are refused (TOO_LARGE) so clients fall back to single tiles.
+   * Regions the extraction manifest does not list answer null like missing ones.
    */
   async regionPack(world: string, rx: number, rz: number): Promise<RegionPack | null> {
     if (!isValidTileCoordinate(rx * REGION_TILES) || !isValidTileCoordinate(rz * REGION_TILES)) return null;
+    if (!await this.listed(world, rx, rz)) return null;
     const file = this.packPath(world, rx, rz);
     let handle: FileHandle;
     try { handle = await open(file, "r"); } catch (error) { if (isMissing(error)) return null; throw error; }
+    let index: Awaited<ReturnType<typeof readIndex>>, identity: FileIdentity;
     try {
       const opened = await handle.stat();
       if (!opened.isFile()) throw new TileStoreError("Pack is not a regular file", "INVALID_PACK");
       if (opened.size > this.maxPackBytes) throw new TileStoreError("Pack too large for one response", "TOO_LARGE");
-      const bytes = await readAll(handle, opened.size);
-      const entries = parsePackIndex(bytes, opened.size, rx, rz);
-      const version = packVersion(bytes.subarray(0, PACK_HEADER + entries.size * PACK_ENTRY));
-      this.remember(file, { size: opened.size, mtimeMs: opened.mtimeMs, checkedAt: this.now(), entries, version });
-      return { bytes, version, encoding: ENCODINGS[bytes[5]], entries };
+      index = await readIndex(handle, opened.size, rx, rz);
+      identity = { size: opened.size, mtimeMs: opened.mtimeMs, ino: opened.ino };
+      this.remember(file, { size: opened.size, mtimeMs: opened.mtimeMs, checkedAt: this.now(), entries: index.entries, version: index.version });
     } finally { await handle.close(); }
+    return { version: index.version, encoding: index.encoding, size: identity.size, entries: index.entries, read: sliceReader(file, identity) };
   }
 
   /**
    * Index entry and compressed bytes of one tile. The pack is opened for this read only; the cached
    * index is reused when fstat of this very handle matches it, otherwise it is re-read from the handle.
+   * Tiles of regions the extraction manifest does not list answer null like missing ones.
    */
   async tile(world: string, tx: number, tz: number): Promise<{ entry: PackEntry; bytes: Buffer } | null> {
     if (!isValidTileCoordinate(tx) || !isValidTileCoordinate(tz)) return null;
     const rx = Math.floor(tx / REGION_TILES), rz = Math.floor(tz / REGION_TILES);
+    if (!await this.listed(world, rx, rz)) return null;
     const local = (tz - rz * REGION_TILES) * REGION_TILES + (tx - rx * REGION_TILES);
     const file = this.packPath(world, rx, rz);
     let handle: FileHandle;
@@ -438,29 +509,37 @@ function parseLodManifest(raw: unknown): LodManifest {
   };
 }
 
-function summarizeManifest(world: string, raw: unknown): WorldTiles | null {
+/** World summary of an extraction manifest, and "rx,rz" of each region it lists with tiles. */
+function summarizeManifest(world: string, raw: unknown): { value: WorldTiles | null; regions: Set<string> } {
   if (!raw || typeof raw !== "object") throw new TileStoreError("Invalid manifest", "INVALID_MANIFEST");
   const m = raw as Record<string, unknown>;
   if (m.format !== 1 || typeof m.registryHash !== "string" || !Number.isInteger(m.sections) || !Number.isInteger(m.minSection)) {
     throw new TileStoreError("Unsupported manifest", "INVALID_MANIFEST");
   }
   const regions = m.regions && typeof m.regions === "object" ? m.regions as Record<string, unknown> : {};
-  let tiles = 0, bounds: TileBounds | null = null;
+  const listed = new Set<string>();
+  let tiles = 0, bounds: TileBounds | null = null, top: number | null = null, topKnown = true;
   for (const [key, value] of Object.entries(regions)) {
     const match = /^(-?\d+),(-?\d+)$/.exec(key);
     const count = value && typeof value === "object" && Number.isInteger((value as { tiles?: unknown }).tiles) ? (value as { tiles: number }).tiles : 0;
     if (!match || count <= 0) continue;
     tiles += count;
+    const regionTop = (value as { top?: unknown }).top;
+    if (Number.isSafeInteger(regionTop)) top = Math.max(top ?? -Infinity, regionTop as number); else topKnown = false;
     const rx = Number(match[1]), rz = Number(match[2]);
+    listed.add(`${rx},${rz}`);
     const next = { minTx: rx * REGION_TILES, maxTx: rx * REGION_TILES + REGION_TILES - 1, minTz: rz * REGION_TILES, maxTz: rz * REGION_TILES + REGION_TILES - 1 };
     bounds = bounds ? {
       minTx: Math.min(bounds.minTx, next.minTx), maxTx: Math.max(bounds.maxTx, next.maxTx),
       minTz: Math.min(bounds.minTz, next.minTz), maxTz: Math.max(bounds.maxTz, next.maxTz),
     } : next;
   }
-  if (!tiles) return null;
+  if (!tiles) return { value: null, regions: listed };
   return {
-    world, registryHash: m.registryHash, minY: (m.minSection as number) * 16, height: (m.sections as number) * 16,
-    generatedAt: typeof m.generatedAt === "string" ? m.generatedAt : null, tiles, bounds,
+    value: {
+      world, registryHash: m.registryHash, minY: (m.minSection as number) * 16, height: (m.sections as number) * 16, top: topKnown ? top : null,
+      generatedAt: typeof m.generatedAt === "string" ? m.generatedAt : null, tiles, bounds,
+    },
+    regions: listed,
   };
 }

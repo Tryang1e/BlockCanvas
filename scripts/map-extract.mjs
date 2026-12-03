@@ -5,16 +5,23 @@
 // Then bakes the world's far-view images (scripts/map-lod.mjs, incremental) so they never lag behind
 // the tiles; --no-lod leaves that out (a failed bake keeps the extraction and exits with 1).
 // Runs at below-normal priority in its own process; never starts/stops servers or touches the web.
+// One extraction or bake per world at a time (<out>/<world>/.map-world.lock, scripts/map-lock.mjs):
+// a run that finds the world busy exits with 75 and changes nothing.
+//
+// Incremental runs skip a region only when its 3x3 neighbourhood of region files is unchanged, it was
+// read without errors, its pack is intact (size and index), and the tile-shaping code is the same
+// (extractorFingerprint); otherwise it is extracted again.
 //
 //   node scripts/map-extract.mjs --world <name|dimension dir> [--out dir] [--threads n]
 //        [--regions "rx,rz;rx,rz"] [--limit-regions n] [--compression gzip|br] [--level n] [--incremental] [--verify n] [--no-lod]
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
-import { PACK_COMPRESSION, RegionReader, bakeLod, parseChunkNbt, renameWithRetry } from "./map-extract-lib.mjs";
+import { PACK_COMPRESSION, RegionReader, bakeLod, extractorFingerprint, isPublishTemp, manifestStamp, packIntact, parseChunkNbt, publishFile } from "./map-extract-lib.mjs";
+import { exitOnSignals, takeLock } from "./map-lock.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -43,13 +50,39 @@ const registryHash = JSON.parse(readFileSync(registryPath, "utf8")).registryHash
 
 try { os.setPriority(0, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* best effort */ }
 
+// ---- one extraction or bake of this world at a time (a manual run next to the scheduled refresh)
+await mkdir(outDir, { recursive: true });
+exitOnSignals();
+const lock = takeLock(path.join(outDir, ".map-world.lock"), { by: "map-extract" });
+if (lock.busy) {
+  console.error(`Error: ${worldName} is being extracted or baked by another run (pid ${lock.busy.pid ?? "?"} since ${lock.busy.startedAt ?? "?"})`);
+  process.exit(75);
+}
+const extractor = extractorFingerprint(wasmPath);
+
 // ---- regions
-let regions = (await readdir(regionDir)).map(f => /^r\.(-?\d+)\.(-?\d+)\.mca$/.exec(f)).filter(Boolean).map(m => [Number(m[1]), Number(m[2])]);
+const listing = (await readdir(regionDir)).map(f => /^r\.(-?\d+)\.(-?\d+)\.mca$/.exec(f)).filter(Boolean).map(m => [Number(m[1]), Number(m[2])]);
+// Each region file is stat'ed at most once, when first needed: sizes for sorting and the neighbourhood
+// stamps below share it, and names not in the listing are absent without a stat. (A stat per sort
+// comparison cost ~35 s on a 34k-region world; a stat per neighbour, 9 per region, ~10 s of every refresh.)
+const listed = new Set(listing.map(([rx, rz]) => `${rx},${rz}`));
+const files = new Map();
+const fileOf = (rx, rz) => {
+  const key = `${rx},${rz}`;
+  if (!listed.has(key)) return null;
+  if (!files.has(key)) {
+    let info = null; // removed since the listing: absent
+    try { const s = statSync(path.join(regionDir, `r.${rx}.${rz}.mca`)); info = { size: s.size, stamp: `${s.size}:${Math.floor(s.mtimeMs)}` }; } catch { /* removed meanwhile */ }
+    files.set(key, info);
+  }
+  return files.get(key);
+};
+let regions = listing;
 if (opt("regions")) {
   const want = new Set(opt("regions").split(";").map(s => s.trim()));
   regions = regions.filter(([rx, rz]) => want.has(`${rx},${rz}`));
 }
-const sizeOf = ([rx, rz]) => { try { return statSync(path.join(regionDir, `r.${rx}.${rz}.mca`)).size; } catch { return 0; } };
+const sizeOf = ([rx, rz]) => fileOf(rx, rz)?.size ?? 0;
 regions.sort((a, b) => sizeOf(b) - sizeOf(a));
 if (opt("limit-regions")) regions = regions.slice(0, Number(opt("limit-regions")));
 
@@ -78,18 +111,19 @@ let previous = null;
 try { previous = JSON.parse(readFileSync(manifestPath, "utf8")); } catch { /* first run */ }
 const stampOf = ([rx, rz]) => {
   const parts = [];
-  for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
-    try { const s = statSync(path.join(regionDir, `r.${rx + dx}.${rz + dz}.mca`)); parts.push(`${s.size}:${Math.floor(s.mtimeMs)}`); } catch { parts.push("-"); }
-  }
+  for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) parts.push(fileOf(rx + dx, rz + dz)?.stamp ?? "-");
   return parts.join("|");
 };
 const stamps = new Map(regions.map(r => [`${r[0]},${r[1]}`, stampOf(r)]));
+// The earlier run's entries describe packs made the same way only with the same block registry, extractor code and height range.
+const sameSettings = previous?.registryHash === registryHash && previous.extractor === extractor && previous.sections === sections && previous.minSection === minSection;
 let todo = regions;
-if (flag("incremental") && previous?.registryHash === registryHash && previous.sections === sections && previous.minSection === minSection) {
+if (flag("incremental") && sameSettings) {
   todo = regions.filter(([rx, rz]) => {
-    const key = `${rx},${rz}`, old = previous.regions?.[key];
-    // Regions that produced no tiles have no pack file; their manifest entry alone proves freshness.
-    return !(old && old.stamp === stamps.get(key) && (old.tiles === 0 || existsSync(path.join(outDir, `r.${rx}.${rz}.bctp`))));
+    const key = `${rx},${rz}`, old = previous.regions?.[key], pack = path.join(outDir, `r.${rx}.${rz}.bctp`);
+    // A null stamp records a region read with errors: tried again. Regions without tiles have no pack.
+    if (!old?.stamp || old.stamp !== stamps.get(key)) return true;
+    return old.tiles === 0 ? existsSync(pack) : !packIntact(pack, old.bytes, rx, rz);
   });
 }
 
@@ -98,9 +132,13 @@ const buckets = Array.from({ length: threads }, () => ({ load: 0, regions: [] })
 for (const r of todo) { const b = buckets.reduce((a, c) => (c.load < a.load ? c : a)); b.regions.push(r); b.load += sizeOf(r) + 1; }
 
 const started = performance.now();
-const results = new Map(previous?.registryHash === registryHash ? Object.entries(previous.regions || {}) : []);
+// Earlier entries stay listed with the same registry. Made with another extractor or height range they lose their
+// stamp: the manifest takes this run's settings, and regions a partial run (--regions, --limit-regions) did not
+// redo must not look current under them, or every later incremental run would skip them. The next run redoes them.
+const results = new Map(previous?.registryHash === registryHash
+  ? Object.entries(previous.regions || {}).map(([key, entry]) => [key, sameSettings ? entry : { ...entry, stamp: null }]) : []);
 const done = [];
-const totals = { regions: 0, tiles: 0, records: 0, faces: 0, raw: 0, compressed: 0, packBytes: 0 };
+const totals = { regions: 0, tiles: 0, records: 0, faces: 0, raw: 0, compressed: 0, packBytes: 0, regionsWithErrors: 0 };
 await Promise.all(buckets.filter(b => b.regions.length).map(bucket => new Promise((resolve, reject) => {
   const worker = new Worker(new URL("./map-extract-worker.mjs", import.meta.url), {
     workerData: { regionDir, outDir, regions: bucket.regions, registryPath, wasmPath, sections, minSection, compression, compressionLevel, verifyPerRegion, cacheChunks: 320, statusFilter: true },
@@ -110,7 +148,13 @@ await Promise.all(buckets.filter(b => b.regions.length).map(bucket => new Promis
       if (message.skipped) return;
       totals.regions++; totals.tiles += message.tiles; totals.records += message.records || 0; totals.faces += message.faces || 0;
       totals.raw += message.raw || 0; totals.compressed += message.compressed || 0; totals.packBytes += message.packBytes || 0;
-      results.set(`${message.rx},${message.rz}`, { stamp: stamps.get(`${message.rx},${message.rz}`), tiles: message.tiles, bytes: message.packBytes || 0 });
+      // Read with errors: kept (partial is better than nothing) but without a stamp, so the next run tries again.
+      if (message.errors) totals.regionsWithErrors++;
+      results.set(`${message.rx},${message.rz}`, {
+        stamp: message.errors ? null : stamps.get(`${message.rx},${message.rz}`), tiles: message.tiles, bytes: message.packBytes || 0,
+        ...(message.hash ? { hash: message.hash } : {}), ...(Number.isInteger(message.top) ? { top: message.top } : {}),
+        ...(message.errors ? { errors: message.errors } : {}), ...(message.unsupported ? { unsupported: message.unsupported } : {}),
+      });
       if (process.stderr.isTTY || flag("progress")) process.stderr.write(`\rregions ${totals.regions}/${todo.length} tiles ${totals.tiles}   `);
     } else if (message.type === "done") { done.push(message); resolve(); }
   });
@@ -119,29 +163,47 @@ await Promise.all(buckets.filter(b => b.regions.length).map(bucket => new Promis
 })));
 const seconds = (performance.now() - started) / 1000;
 
-await mkdir(outDir, { recursive: true });
-// On full runs, drop packs whose region file no longer exists (e.g. a world reset or trimmed area).
+// On full runs, drop regions whose region file no longer exists (e.g. a world reset or trimmed area), and
+// every pack on disk the manifest does not list with tiles: packs of an older manifest that was lost or
+// replaced (a registry change starts a new one) would otherwise stay and be served and baked.
 let pruned = 0;
 if (!opt("regions") && !opt("limit-regions")) {
   const current = new Set(regions.map(([rx, rz]) => `${rx},${rz}`));
-  for (const key of [...results.keys()]) {
-    if (current.has(key)) continue;
-    const [rx, rz] = key.split(",");
-    await rm(path.join(outDir, `r.${rx}.${rz}.bctp`), { force: true });
-    results.delete(key); pruned++;
+  for (const key of [...results.keys()]) if (!current.has(key)) { results.delete(key); pruned++; }
+  for (const file of await readdir(outDir)) {
+    const match = /^r\.(-?\d+)\.(-?\d+)\.bctp$/.exec(file);
+    if (match && !(results.get(`${match[1]},${match[2]}`)?.tiles > 0)) await rm(path.join(outDir, file), { force: true });
   }
 }
-const manifest = { format: 1, world: worldName, registryHash, sections, minSection, generatedAt: new Date().toISOString(), regions: Object.fromEntries(results) };
-await writeFile(`${manifestPath}.tmp`, JSON.stringify(manifest));
-await renameWithRetry(`${manifestPath}.tmp`, manifestPath);
+// Temporary files of runs that died before publishing (none can be in use: this run holds the world lock).
+for (const file of await readdir(outDir)) {
+  if (!isPublishTemp(file)) continue;
+  try { if (Date.now() - statSync(path.join(outDir, file)).mtimeMs > 10 * 60_000) await rm(path.join(outDir, file), { force: true }); } catch { /* gone meanwhile */ }
+}
+const manifest = { format: 1, world: worldName, registryHash, extractor, sections, minSection, generatedAt: new Date().toISOString(), regions: Object.fromEntries(results) };
+manifest.stamp = manifestStamp(manifest);
+// Rewritten only when something changed: the tile server re-reads the manifest whenever the file does.
+const unchanged = previous?.stamp === manifest.stamp && previous.world === manifest.world && previous.format === manifest.format &&
+  JSON.stringify(previous.regions) === JSON.stringify(manifest.regions);
+if (!unchanged) await publishFile(manifestPath, JSON.stringify(manifest));
+let manifestWritten = !unchanged, damagedPacks = 0;
 
 // ---- far-view images of what was just written (also when nothing changed: the bake then only records this extraction)
 let lod = { skipped: "--no-lod" };
 if (!flag("no-lod")) {
   if (process.stderr.isTTY || flag("progress")) process.stderr.write("\n");
-  lod = bakeLod({ world: worldName, root: outRoot, threads, progress: flag("progress") });
+  lod = await bakeLod({ world: worldName, root: outRoot, threads, progress: flag("progress"), lockToken: lock.token });
   if (lod.skipped) console.error(`LOD bake skipped: ${lod.skipped}`);
   if (lod.error) { console.error(`Tiles extracted, but the LOD bake failed (${lod.error}); far views fall back to the tiles until a bake succeeds.`); process.exitCode = 1; }
+  // Packs the bake could not read (whole, or some of their tiles; this run checks headers and indexes
+  // only): their regions lose their stamp, so the next incremental run extracts them again.
+  const damaged = Array.isArray(lod.damagedRegions) ? lod.damagedRegions.filter(k => typeof k === "string" && manifest.regions[k]?.stamp) : [];
+  if (damaged.length) {
+    for (const k of damaged) manifest.regions[k] = { ...manifest.regions[k], stamp: null };
+    manifest.stamp = manifestStamp(manifest);
+    await publishFile(manifestPath, JSON.stringify(manifest));
+    manifestWritten = true; damagedPacks = damaged.length;
+  }
 }
 
 const sum = key => done.reduce((s, d) => s + (d.counters[key] || 0), 0);
@@ -156,6 +218,10 @@ console.log(JSON.stringify({
   avgCompressedKiBPerTile: totals.tiles ? +(totals.compressed / totals.tiles / 1024).toFixed(2) : 0,
   avgRecordsPerTile: totals.tiles ? Math.round(totals.records / totals.tiles) : 0, avgFacesPerTile: totals.tiles ? Math.round(totals.faces / totals.tiles) : 0,
   workerMs: timing, verifiedTiles: sum("verifiedTiles"), verifyMismatches: sum("verifyMismatches"),
-  readErrors: done.reduce((s, d) => s + d.io.errors, 0), unknownStates: done.reduce((s, d) => s + d.unknownCount, 0), unknownSample: done.flatMap(d => d.unknownStates).slice(0, 5),
+  // Chunks that could not be read (their regions are tried again next run) and chunks in formats not decoded here.
+  readErrors: done.reduce((s, d) => s + d.io.errors, 0) + sum("misplacedChunks"), regionsWithErrors: totals.regionsWithErrors,
+  unsupportedChunks: done.reduce((s, d) => s + (d.io.unsupported || 0), 0) + sum("legacyChunks"),
+  unknownStates: done.reduce((s, d) => s + d.unknownCount, 0), unknownSample: done.flatMap(d => d.unknownStates).slice(0, 5),
+  manifestWritten, ...(damagedPacks ? { damagedPacks } : {}),
   lod,
 }));

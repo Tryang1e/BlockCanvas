@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promise
 import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
-import { TilePackStore, TileStoreError, extractionStamp, isValidTileHash, parseLodLevel, parseLodRotation, parseRegionCoordinate, parseTileCoordinate } from "../../src/lib/map-tiles/pack-store.ts";
+import { TilePackStore, TileStoreError, extractionStamp, isValidTileHash, manifestStampOf, parseLodLevel, parseLodRotation, parseRegionCoordinate, parseTileCoordinate } from "../../src/lib/map-tiles/pack-store.ts";
 import { encodeLodPack, lodIndexBytes } from "../../src/lib/map-tiles/client/lod.ts";
 import { TileRequestLimiter } from "../../src/lib/map-tiles/limiter.ts";
 // @ts-expect-error -- plain ESM helper shared with the extractor (no type declarations)
@@ -49,11 +49,28 @@ test("world summary comes from the manifest and ignores empty regions", async ()
   try {
     const summary = await f.store.world("testworld");
     assert.deepEqual(summary, {
-      world: "testworld", registryHash: "0123456789abcdef", minY: -64, height: 384, generatedAt: "2026-12-02T00:00:00.000Z",
+      world: "testworld", registryHash: "0123456789abcdef", minY: -64, height: 384, top: null, generatedAt: "2026-12-02T00:00:00.000Z",
       tiles: 4, bounds: { minTx: -8, maxTx: 7, minTz: 0, maxTz: 7 },
-    });
+    }, "regions that do not record their top leave the world's unknown");
     assert.equal(await f.store.world("missing_world"), null);
     await assert.rejects(f.store.world("../escape"), TileStoreError);
+  } finally { await f.store.close(); await rm(f.root, { recursive: true, force: true }); }
+});
+
+test("the world's top is the highest its regions record; tiles carry their own from the pack index", async () => {
+  const f = await fixture();
+  try {
+    const file = path.join(f.dir, "manifest.json"), manifest = JSON.parse(await readFile(file, "utf8"));
+    manifest.regions["0,0"].top = 140; manifest.regions["-1,0"].top = 233;
+    await writeFile(file, JSON.stringify(manifest));
+    f.advance(1500);
+    assert.equal((await f.store.world("testworld"))!.top, 233, "regions without tiles do not count");
+    const raw: Buffer = encodeTile({ tx: 16, tz: 16, minY: -64, height: 384, stateNames: ["minecraft:stone"], biomeNames: ["minecraft:plains"], body: Buffer.alloc(4096) });
+    await listRegions(f, { "2,2": 1 });
+    await writeFile(path.join(f.dir, "r.2.2.bctp"), encodePack({ rx: 2, rz: 2, registryHash: "0", tiles: [{ tx: 16, tz: 16, compressed: compressTile(raw), rawLength: raw.length, hash: tileHash(raw), top: 75 }] }));
+    assert.equal((await f.store.tile("testworld", 16, 16))!.entry.top, 75);
+    assert.equal((await f.store.tile("testworld", 0, 0))!.entry.top, null, "packs written before tops were recorded");
+    assert.equal((await f.store.world("testworld"))!.top, null, "a listed region without a recorded top makes the world's unknown");
   } finally { await f.store.close(); await rm(f.root, { recursive: true, force: true }); }
 });
 
@@ -89,6 +106,7 @@ test("Brotli packs are reported as such so clients pick the right decoder", asyn
   try {
     const raw: Buffer = encodeTile({ tx: 16, tz: 16, minY: -64, height: 384, stateNames: ["minecraft:stone"], biomeNames: ["minecraft:plains"], body: Buffer.alloc(4096) });
     const compressed: Buffer = compressTile(raw, PACK_COMPRESSION.brotli);
+    await listRegions(f, { "2,2": 1 });
     await writeFile(path.join(f.dir, "r.2.2.bctp"), encodePack({ rx: 2, rz: 2, registryHash: "0", compression: PACK_COMPRESSION.brotli, tiles: [{ tx: 16, tz: 16, compressed, rawLength: raw.length, hash: tileHash(raw) }] }));
     const found = await f.store.tile("testworld", 16, 16);
     assert.equal(found?.entry.encoding, "br");
@@ -121,9 +139,12 @@ test("region packs: the whole stored file under the version the index lists; the
     const listed = regions.find(r => r.rx === 0)!;
     const pack = await f.store.regionPack("testworld", 0, 0);
     assert.ok(pack);
-    assert.deepEqual(pack.bytes, await readFile(path.join(f.dir, "r.0.0.bctp")), "the stored pack, byte for byte");
+    const stored = await readFile(path.join(f.dir, "r.0.0.bctp"));
+    assert.deepEqual(await pack.read(0, pack.size), stored, "the stored pack, byte for byte");
+    assert.deepEqual(Buffer.concat([await pack.read(0, 100), await pack.read(100, pack.size - 100)]), stored, "in slices too");
+    await assert.rejects(pack.read(pack.size - 1, 2), RangeError, "no slice past the end");
     assert.equal(pack.version, listed.version);
-    assert.equal(listed.bytes, pack.bytes.length);
+    assert.equal(listed.bytes, pack.size);
     assert.equal(pack.encoding, "gzip");
     assert.equal(pack.entries.size, 3);
     assert.ok(isValidTileHash(pack.version), "versions use the tile hash syntax (?v=)");
@@ -141,6 +162,23 @@ test("region packs: the whole stored file under the version the index lists; the
   } finally { await f.store.close(); await rm(f.root, { recursive: true, force: true }); }
 });
 
+test("a region pack replaced or removed while its response is sent fails the next slice instead of mixing versions", async () => {
+  const f = await fixture();
+  try {
+    const pack = await f.store.regionPack("testworld", 0, 0);
+    assert.ok(pack);
+    const first = await pack.read(0, 64);
+    assert.equal(first.toString("ascii", 0, 4), "BCTP");
+    // The extractor replaces packs by rename; nothing is held open between slices, so this works on Windows too.
+    await writePack(f.dir, 0, 0, [[0, 0, 70], [7, 7, 71], [3, 2, 99]]);
+    await assert.rejects(pack.read(64, 64), (error: unknown) => error instanceof TileStoreError && error.code === "READ_FAILED");
+    const fresh = await f.store.regionPack("testworld", 0, 0);
+    assert.notEqual(fresh!.version, pack.version);
+    await rm(path.join(f.dir, "r.0.0.bctp"));
+    await assert.rejects(fresh!.read(0, 64), (error: unknown) => error instanceof TileStoreError && error.code === "READ_FAILED");
+  } finally { await f.store.close(); await rm(f.root, { recursive: true, force: true }); }
+});
+
 test("packs above the size cap are refused for region responses; single tiles still work", async () => {
   const f = await fixture();
   try {
@@ -150,16 +188,59 @@ test("packs above the size cap are refused for region responses; single tiles st
   } finally { await f.store.close(); await rm(f.root, { recursive: true, force: true }); }
 });
 
-test("corrupted or mislabelled packs are rejected", async () => {
+/** Lists more regions in the fixture's extraction manifest (index queries only look at listed regions). */
+async function listRegions(f: Awaited<ReturnType<typeof fixture>>, regions: Record<string, number>) {
+  const file = path.join(f.dir, "manifest.json"), manifest = JSON.parse(await readFile(file, "utf8"));
+  for (const [key, tiles] of Object.entries(regions)) manifest.regions[key] = { stamp: `listed-${key}`, tiles, bytes: 1 };
+  await writeFile(file, JSON.stringify(manifest));
+  f.advance(1500);
+}
+
+test("corrupted or mislabelled packs are rejected, and index queries leave them out instead of failing", async () => {
   const f = await fixture();
   try {
+    await listRegions(f, { "2,2": 1, "3,3": 1 });
     await writeFile(path.join(f.dir, "r.2.2.bctp"), Buffer.from("not a pack at all, definitely not"));
-    await assert.rejects(f.store.query("testworld", 16, 16, 16, 16), TileStoreError);
+    const invalid = (error: unknown) => error instanceof TileStoreError && error.code === "INVALID_PACK";
+    await assert.rejects(f.store.tile("testworld", 16, 16), invalid);
     // A valid pack stored under the wrong region name must not be served for that region.
     const misplaced = encodePack({ rx: 0, rz: 0, registryHash: "0", tiles: f.a.slice(0, 1) });
     await writeFile(path.join(f.dir, "r.3.3.bctp"), misplaced);
-    await assert.rejects(f.store.tile("testworld", 24, 24), TileStoreError);
-    await assert.rejects(f.store.regionPack("testworld", 3, 3), TileStoreError, "region responses validate the pack too");
+    await assert.rejects(f.store.tile("testworld", 24, 24), invalid);
+    await assert.rejects(f.store.regionPack("testworld", 3, 3), invalid, "region responses validate the pack too");
+    // One damaged pack does not take the rest of the rectangle down with it.
+    const { entries, regions, damaged } = await f.store.queryRegions("testworld", -8, 0, 31, 31);
+    assert.equal(damaged, 2);
+    assert.deepEqual(entries.map(e => [e.tx, e.tz]), [[-1, 0], [0, 0], [3, 2], [7, 7]]);
+    assert.deepEqual(regions.map(r => [r.rx, r.rz]).sort(), [[-1, 0], [0, 0]]);
+  } finally { await f.store.close(); await rm(f.root, { recursive: true, force: true }); }
+});
+
+test("packs of regions the extraction manifest does not list are not served, by index, region or tile", async () => {
+  const f = await fixture();
+  try {
+    await writePack(f.dir, 9, 9, [[72, 72, 60]]); // a leftover, or written before its manifest
+    assert.equal(await f.store.tile("testworld", 72, 72), null);
+    assert.equal(await f.store.regionPack("testworld", 9, 9), null);
+    await rm(path.join(f.dir, "manifest.json"));
+    f.advance(1500);
+    assert.equal(await f.store.tile("testworld", 0, 0), null, "no manifest: nothing is part of the map");
+    assert.equal(await f.store.regionPack("testworld", 0, 0), null);
+  } finally { await f.store.close(); await rm(f.root, { recursive: true, force: true }); }
+});
+
+test("index queries only open regions the extraction manifest lists", async () => {
+  const f = await fixture();
+  try {
+    const indexes = (f.store as unknown as { indexes: Map<string, unknown> }).indexes;
+    await writePack(f.dir, 9, 9, [[72, 72, 60]]); // on disk, but not (yet) part of the extraction
+    assert.deepEqual(await f.store.query("testworld", 72, 72, 79, 79), [], "unlisted packs are not looked at");
+    const before = indexes.size;
+    await f.store.query("testworld", 400_000, 400_000, 400_063, 400_063);
+    assert.equal(indexes.size, before, "a rectangle outside the world costs no file access and no cache entries");
+    await listRegions(f, { "9,9": 1 });
+    assert.deepEqual((await f.store.query("testworld", 72, 72, 79, 79)).map(e => [e.tx, e.tz]), [[72, 72]], "listed with the next manifest");
+    assert.deepEqual(await f.store.query("missing_world", 0, 0, 7, 7), [], "no manifest, nothing to list");
   } finally { await f.store.close(); await rm(f.root, { recursive: true, force: true }); }
 });
 
@@ -186,6 +267,33 @@ test("tile limiter applies viewer burst, refill, concurrency and global caps", (
   held.forEach(t => t.release());
   assert.equal(limiter.inFlight, 0);
   const b = limiter.admit()!; assert.ok(b.identify("b"), "other viewers keep their own lane"); b.release();
+});
+
+test("a request its own lane refuses gives the shared token back", () => {
+  const limiter = new TileRequestLimiter({ viewerRate: 0.001, viewerBurst: 1, viewerConcurrency: 4, globalRate: 0.001, globalBurst: 2, globalConcurrency: 10, now: () => 0 });
+  const first = limiter.admit()!; assert.ok(first.identify("a")); first.release();
+  for (let i = 0; i < 5; i++) { const over = limiter.admit()!; assert.ok(over, "refunded, so the shared token is still there"); assert.equal(over.identify("a"), false); over.release(); }
+  const other = limiter.admit();
+  assert.ok(other && other.identify("b"), "one client over its own rate does not use up the rate everyone shares");
+  other.release();
+  assert.equal(limiter.admit(), null, "the shared burst itself still applies");
+});
+
+test("newcomers share one overflow lane while the viewer table is full of busy lanes", () => {
+  let now = 0;
+  const limiter = new TileRequestLimiter({ viewerRate: 100, viewerBurst: 100, viewerConcurrency: 1, globalRate: 1000, globalBurst: 1000, globalConcurrency: 100, maxViewers: 2, now: () => now });
+  const a = limiter.admit()!, b = limiter.admit()!;
+  assert.ok(a.identify("a") && b.identify("b"));
+  const c = limiter.admit()!; assert.ok(c.identify("c"), "a newcomer still gets in");
+  const d = limiter.admit()!; assert.equal(d.identify("d"), false, "but shares the overflow lane's limits with other newcomers"); d.release();
+  c.release();
+  const e = limiter.admit()!; assert.ok(e.identify("e")); e.release();
+  a.release(); b.release();
+  now += 61_000; // idle lanes are evicted, so newcomers get lanes of their own again
+  const f1 = limiter.admit()!, f2 = limiter.admit()!;
+  assert.ok(f1.identify("f") && f2.identify("g"));
+  f1.release(); f2.release();
+  assert.equal(limiter.inFlight, 0);
 });
 
 // ---------------------------------------------------------------- baked LOD packs
@@ -241,7 +349,8 @@ test("LOD packs: the stored file under its version, validated against its name a
     const { lodDir, a, b } = await bake(f);
     const pack = await f.store.lodPack("testworld", 0, 0, 0, 0);
     assert.ok(pack);
-    assert.deepEqual(new Uint8Array(pack.bytes), a, "byte for byte");
+    assert.equal(pack.size, a.length);
+    assert.deepEqual(new Uint8Array(await pack.read(0, pack.size)), a, "byte for byte");
     assert.equal(pack.version, lodVersion(a), "the version the manifest lists");
     assert.equal(pack.units, 2);
     assert.equal((await f.store.lodPack("testworld", 1, 2, -1, 0))?.version, lodVersion(b));
@@ -253,6 +362,28 @@ test("LOD packs: the stored file under its version, validated against its name a
     await assert.rejects(f.store.lodPack("testworld", 0, 1, 0, 0), (error: unknown) => error instanceof TileStoreError && error.code === "INVALID_PACK");
     const small = new TilePackStore(f.root, { maxPackBytes: 64 });
     await assert.rejects(small.lodPack("testworld", 0, 0, 0, 0), (error: unknown) => error instanceof TileStoreError && error.code === "TOO_LARGE");
+  } finally { await f.store.close(); await rm(f.root, { recursive: true, force: true }); }
+});
+
+test("LOD packs are checked from header and index alone; images are read while sent, from the same file", async () => {
+  const f = await fixture();
+  try {
+    const { lodDir, a } = await bake(f);
+    const file = path.join(lodDir, "0.0.0.0.bclp");
+    await writeFile(file, a.subarray(0, a.length - 1));
+    await assert.rejects(f.store.lodPack("testworld", 0, 0, 0, 0), (error: unknown) => error instanceof TileStoreError && error.code === "INVALID_PACK", "an image past the end of the file");
+    await writeFile(file, a.subarray(0, 20));
+    await assert.rejects(f.store.lodPack("testworld", 0, 0, 0, 0), (error: unknown) => error instanceof TileStoreError && error.code === "INVALID_PACK", "shorter than a header");
+    await writeFile(file, a);
+    const pack = await f.store.lodPack("testworld", 0, 0, 0, 0);
+    assert.ok(pack);
+    const head = await pack.read(0, 48);
+    assert.equal(head.toString("ascii", 0, 4), "BCLP");
+    await writeFile(`${file}.tmp`, encodeLodPack({ ...LOD_ASSETS, rotation: 0, level: 0, px: 0, pz: 0 }, [lodImage(1, 1)]));
+    await rename(`${file}.tmp`, file); // the baker replaces packs by rename; nothing is held open meanwhile
+    await assert.rejects(pack.read(48, pack.size - 48), (error: unknown) => error instanceof TileStoreError && error.code === "READ_FAILED", "never a mix of two versions");
+    await assert.rejects(pack.read(0, pack.size + 1), RangeError);
+    assert.notEqual((await f.store.lodPack("testworld", 0, 0, 0, 0))!.version, pack.version);
   } finally { await f.store.close(); await rm(f.root, { recursive: true, force: true }); }
 });
 
@@ -278,6 +409,22 @@ test("LOD freshness follows the extraction; a missing bake is null and a broken 
     await writeFile(path.join(lodDir, "manifest.json"), JSON.stringify({ ...manifest, format: 2 }));
     f.advance(1500);
     await assert.rejects(f.store.lodQuery("testworld", 0, 0, 0, 0, 0, 0), TileStoreError);
+  } finally { await f.store.close(); await rm(f.root, { recursive: true, force: true }); }
+});
+
+test("an extraction that carries its own stamp is known by it, as the baker records it", async () => {
+  const f = await fixture();
+  try {
+    const { lodDir, extraction, manifest } = await bake(f);
+    const stamp = "0123456789abcdef01234567";
+    await writeFile(path.join(f.dir, "manifest.json"), JSON.stringify({ ...extraction, stamp }));
+    f.advance(1500);
+    assert.equal((await f.store.lodQuery("testworld", 0, 0, 0, 0, 0, 0))!.fresh, false, "baked from the computed stamp; the manifest now names its own");
+    await writeFile(path.join(lodDir, "manifest.json"), JSON.stringify({ ...manifest, source: stamp }));
+    f.advance(1500);
+    assert.equal((await f.store.lodQuery("testworld", 0, 0, 0, 0, 0, 0))!.fresh, true);
+    assert.equal(manifestStampOf({ ...extraction, stamp }), stamp);
+    assert.equal(manifestStampOf({ ...extraction, stamp: "NOT-A-STAMP" }), extractionStamp(extraction), "a malformed stamp is not trusted");
   } finally { await f.store.close(); await rm(f.root, { recursive: true, force: true }); }
 });
 

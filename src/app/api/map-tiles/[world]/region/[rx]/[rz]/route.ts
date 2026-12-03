@@ -1,6 +1,6 @@
 import { TileStoreError, isValidTileHash, isValidWorldName, parseRegionCoordinate } from "@/lib/map-tiles/pack-store";
 import {
-  TILE_PACK_CONTENT_TYPE, etagMatches, mapTilesEnabled, pacedTileBody, tileBadRequest, tileHeaders, tileJson, tileLimiter,
+  TILE_PACK_CONTENT_TYPE, etagMatches, mapTilesEnabled, pacedResponse, tileBadRequest, tileHeaders, tileJson, tileLimiter,
   tileNotFound, tileRateLimited, tileStore, tileTooLarge, tileUnavailable, tileViewer, tileWorldAccess,
 } from "@/lib/map-tiles/server";
 
@@ -34,12 +34,15 @@ export async function GET(request: Request, { params }: { params: Promise<{ worl
     if (version !== null && version !== pack.version) return tileJson({ state: "stale", hash: pack.version }, 409);
     const headers = tileHeaders(access, version !== null, pack.version, pack.encoding, TILE_PACK_CONTENT_TYPE);
     if (etagMatches(request, pack.version)) return new Response(null, { status: 304, headers });
-    // The limiter slot is held until the paced body finishes, as for single tiles.
-    const stream = pacedTileBody(pack.bytes, viewer, request.signal, () => ticket.release());
+    // The limiter slot is held until the paced body finishes, as for single tiles. The pack is read
+    // slice by slice as it goes out; if it is replaced meanwhile the body is cut short (the client retries).
+    const response = pacedResponse(request, pack, headers, viewer, () => ticket.release());
     streaming = true;
-    return new Response(stream, { status: 200, headers });
+    return response;
   } catch (error) {
-    return error instanceof TileStoreError && error.code === "TOO_LARGE" ? tileTooLarge() : tileUnavailable();
+    if (error instanceof TileStoreError && error.code === "TOO_LARGE") return tileTooLarge();
+    // Damaged: the client stops asking for this region (as for a missing one) instead of pausing everything.
+    return error instanceof TileStoreError && error.code === "INVALID_PACK" ? tileNotFound() : tileUnavailable();
   } finally {
     if (!streaming) ticket.release();
   }

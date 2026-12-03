@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -11,7 +12,7 @@ import { encodePng, readPng, unfilterPng } from "../../src/lib/map-tiles/client/
 import { lodBand, mergeUnitImage, parseLodPack, type LodImage } from "../../src/lib/map-tiles/client/lod.ts";
 import { neighbourSlot } from "../../src/lib/map-tiles/client/biome-colors.ts";
 import { rotateTile, type Rotation } from "../../src/lib/map-tiles/client/projection.ts";
-import { extractionStamp } from "../../src/lib/map-tiles/pack-store.ts";
+import { manifestStampOf } from "../../src/lib/map-tiles/pack-store.ts";
 // @ts-expect-error -- plain ESM helper shared with the extractor (no type declarations)
 import { bakeLod, compressTile, encodePack, encodeTile, tileHash } from "../../scripts/map-extract-lib.mjs";
 
@@ -127,7 +128,7 @@ test("the baker draws every tile exactly like the browser, merges like the rende
     assert.ok(first.images.slice(1).every(n => n > 0), "every merge level has images");
     const manifest = await readManifest(world);
     const extraction = JSON.parse(await readFile(path.join(world.dir, "manifest.json"), "utf8"));
-    assert.equal(manifest.source, extractionStamp(extraction), "records the extraction it was baked from");
+    assert.equal(manifest.source, manifestStampOf(extraction), "records the extraction it was baked from");
     assert.equal(Object.keys(manifest.packs).length, first.packs);
     const files = (await readdir(lodDir(world))).filter(f => f.endsWith(".bclp"));
     assert.deepEqual(files.map(f => f.slice(0, -5)).sort(), Object.keys(manifest.packs).sort(), "one file per listed pack, nothing else");
@@ -214,20 +215,70 @@ test("the extractor's follow-up bake (bakeLod) records every extraction, also on
   const world = await setup();
   const elsewhere = await mkdtemp(path.join(os.tmpdir(), "bc-lod-bake-none-"));
   try {
-    const first = bakeLod({ world: "testworld", root: world.root, threads: 2, stderr: "ignore" });
+    const first = await bakeLod({ world: "testworld", root: world.root, threads: 2, stderr: "ignore" });
     assert.equal(first.regionsDrawn, 3, JSON.stringify(first));
     // Region files saved again without a visible change: a new extraction stamp over the same tiles.
     const extraction = await writeExtractionManifest(world, "v2");
-    const again = bakeLod({ world: "testworld", root: world.root, threads: 2, stderr: "ignore" });
+    const again = await bakeLod({ world: "testworld", root: world.root, threads: 2, stderr: "ignore" });
     assert.deepEqual([again.regionsDrawn, again.packsWritten], [0, 0], "nothing is redrawn");
-    assert.equal((await readManifest(world)).source, extractionStamp(extraction), "yet the bake now matches the new extraction (fresh)");
+    assert.equal((await readManifest(world)).source, manifestStampOf(extraction), "yet the bake now matches the new extraction (fresh)");
 
-    assert.match(bakeLod({ world: "bad.name", root: world.root, threads: 2 }).skipped ?? "", /cannot be served/);
-    assert.match(bakeLod({ world: "testworld", root: elsewhere, threads: 2 }).skipped ?? "", /no client assets/);
+    assert.match((await bakeLod({ world: "bad.name", root: world.root, threads: 2 })).skipped ?? "", /cannot be served/);
+    assert.match((await bakeLod({ world: "testworld", root: elsewhere, threads: 2 })).skipped ?? "", /no client assets/);
     await writeFile(path.join(world.root, "client", "client.json"), "{}");
-    assert.match(bakeLod({ world: "testworld", root: world.root, threads: 2, stderr: "ignore" }).error ?? "", /exited with 1/);
+    assert.match((await bakeLod({ world: "testworld", root: world.root, threads: 2, stderr: "ignore" })).error ?? "", /exited with 1/);
   } finally {
     await rm(world.root, { recursive: true, force: true });
     await rm(elsewhere, { recursive: true, force: true });
   }
+});
+
+type BakeSummary = ReturnType<typeof bake> & { badPacks?: number; badTiles?: number; damagedRegions?: string[]; fresh?: boolean };
+
+test("damaged packs are left out, reported, and never baked as current; whole again, the bake is fresh", async () => {
+  const world = await setup();
+  try {
+    bake(world);
+    const extraction = JSON.parse(await readFile(path.join(world.dir, "manifest.json"), "utf8"));
+    const file = path.join(world.dir, "r.1.0.bctp"), whole = await readFile(file);
+    await writeFile(file, Buffer.from("damaged"));
+    const broken = bake(world) as BakeSummary;
+    assert.deepEqual([broken.badPacks, broken.badTiles, broken.damagedRegions, broken.fresh], [1, 0, ["1,0"], false]);
+    assert.equal((await readManifest(world)).source, null, "never claims to match the extraction");
+
+    // Header and index whole, one tile's stored bytes damaged: found when the region is drawn.
+    const bytes = Buffer.from(whole), offset = bytes.readUInt32LE(32 + 4);
+    bytes.fill(0, offset, offset + 8);
+    await writeFile(file, bytes);
+    const badTile = bake(world) as BakeSummary;
+    assert.deepEqual([badTile.badPacks, badTile.badTiles, badTile.damagedRegions, badTile.fresh], [0, 1, ["1,0"], false]);
+    const again = bake(world) as BakeSummary;
+    assert.deepEqual([again.regionsDrawn, again.badTiles, again.fresh], [1, 1, false], "drawn and reported again until the pack is whole");
+
+    await writeFile(file, whole);
+    const healed = bake(world) as BakeSummary;
+    assert.deepEqual([healed.regionsDrawn, healed.fresh, healed.damagedRegions], [1, undefined, undefined]);
+    assert.equal((await readManifest(world)).source, manifestStampOf(extraction));
+  } finally { await rm(world.root, { recursive: true, force: true }); }
+});
+
+test("one extraction or bake per world: a live holder makes the bake exit 75; a lock passed down or left by a dead run does not", async () => {
+  const world = await setup();
+  try {
+    const lockFile = path.join(world.dir, ".map-world.lock");
+    const lod = (...extra: string[]) => spawnSync(process.execPath, ["scripts/map-lod.mjs", "--world", "testworld", "--root", world.root, "--threads", "1", ...extra], { encoding: "utf8", timeout: 120_000 });
+    const held = JSON.stringify({ token: "parent-token", pid: process.pid, startedAt: new Date().toISOString(), by: "map-extract" });
+    await writeFile(lockFile, held);
+    const busy = lod();
+    assert.equal(busy.status, 75, busy.stderr);
+    assert.match(busy.stderr, /being extracted or baked by another run/);
+    assert.equal(lod("--held-lock", "someone-else").status, 75, "a token that is not the holder's");
+    bake(world, "--held-lock", "parent-token");
+    assert.equal(await readFile(lockFile, "utf8"), held, "the parent's lock is kept, not released");
+
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid; // has exited by now
+    await writeFile(lockFile, JSON.stringify({ token: "dead", pid: dead, startedAt: new Date().toISOString() }));
+    bake(world);
+    assert.equal(existsSync(lockFile), false, "replaced, then released when the bake ended");
+  } finally { await rm(world.root, { recursive: true, force: true }); }
 });

@@ -8,7 +8,8 @@ export const REGION_TILES = 8;
 const HEADER = 32, ENTRY = 32;
 const ENCODINGS: Record<number, "br" | "gzip"> = { 1: "br", 2: "gzip" };
 
-export type PackTile = { tx: number; tz: number; offset: number; length: number; hash: string };
+/** `top`: the Y just above the tile's highest block (entry bytes 2-3 minus 32768), null when not recorded (0). */
+export type PackTile = { tx: number; tz: number; top: number | null; offset: number; length: number; hash: string };
 export type ParsedPack = { encoding: "br" | "gzip"; tiles: PackTile[] };
 
 /** Validates the pack against the requested region and returns where each tile's bytes are. */
@@ -33,7 +34,8 @@ export function parsePack(buffer: ArrayBuffer, rx: number, rz: number): ParsedPa
     seen.add(lz * REGION_TILES + lx);
     let hash = "";
     for (let k = e + 16; k < e + 32; k++) hash += bytes[k].toString(16).padStart(2, "0");
-    tiles.push({ tx: rx * REGION_TILES + lx, tz: rz * REGION_TILES + lz, offset, length, hash });
+    const top = view.getUint16(e + 2, true);
+    tiles.push({ tx: rx * REGION_TILES + lx, tz: rz * REGION_TILES + lz, top: top ? top - 32768 : null, offset, length, hash });
   }
   return { encoding: ENCODINGS[bytes[5]], tiles };
 }

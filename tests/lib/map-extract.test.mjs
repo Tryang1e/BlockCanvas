@@ -1,8 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { deflateSync } from "node:zlib";
 import {
-  ExtractorCore, FLAG, PaletteMapper, UNKNOWN_BASE, WINDOW, decodeTile, encodePack, encodeTile, readPack, referenceTile, tileHash,
+  ExtractorCore, FLAG, PaletteMapper, RegionReader, UNKNOWN_BASE, WINDOW, compressTile, decodeTile, encodePack, encodeTile, isPublishTemp,
+  manifestStamp, packIntact, parseChunkNbt, publishFile, readPack, referenceTile, tileHash, tileTop,
 } from "../../scripts/map-extract-lib.mjs";
 
 const WASM = "native/map-extract/target/map-extract.wasm";
@@ -110,4 +115,209 @@ test("optimized Rust core matches the straightforward reference on mixed terrain
   assert.ok(!at(71, 71).some(r => r.y === 10), "leaf blob core is hidden by its own group");
   assert.ok(at(43, 61).some(r => r.y === 7), "floor under water stays visible");
   assert.ok(!at(18, 18).some(r => r.y === 9), "empty (barrier) blocks are never emitted");
+});
+
+// ---- NBT, region files and pack files as the extractor meets them on disk
+const nbtString = text => { const bytes = Buffer.from(text, "utf8"), head = Buffer.alloc(2); head.writeUInt16BE(bytes.length); return Buffer.concat([head, bytes]); };
+const nbtInt = value => { const bytes = Buffer.alloc(4); bytes.writeInt32BE(value); return bytes; };
+const named = (type, name, payload) => Buffer.concat([Buffer.from([type]), nbtString(name), payload]);
+const compound = (...entries) => Buffer.concat([...entries, Buffer.from([0])]);
+const chunkRoot = (...entries) => Buffer.concat([Buffer.from([10]), nbtString(""), compound(...entries)]);
+
+test("chunk NBT: the root keys a tile needs are read, the rest skipped, and Level marks a chunk from before 1.18", () => {
+  const chunk = chunkRoot(
+    named(3, "xPos", nbtInt(5)), named(3, "zPos", nbtInt(-2)), named(8, "Status", nbtString("minecraft:full")), named(3, "yPos", nbtInt(-4)),
+    named(9, "Heightmaps", Buffer.concat([Buffer.from([4]), nbtInt(2), Buffer.alloc(16)])), // a list of longs, skipped in one step
+    named(10, "Level", compound(named(1, "x", Buffer.from([1])))),
+  );
+  assert.deepEqual({ ...parseChunkNbt(chunk) }, { xPos: 5, zPos: -2, Status: "minecraft:full", yPos: -4, Level: true });
+});
+
+test("crafted or truncated chunk NBT fails at once instead of reading on", () => {
+  const started = performance.now();
+  // Lists and arrays claiming far more than the bytes left.
+  assert.throws(() => parseChunkNbt(chunkRoot(named(9, "junk", Buffer.concat([Buffer.from([1]), nbtInt(0x7fffffff)])))), /Truncated NBT/);
+  assert.throws(() => parseChunkNbt(chunkRoot(named(9, "junk", Buffer.concat([Buffer.from([10]), nbtInt(1e9)])))), /Truncated NBT/);
+  assert.throws(() => parseChunkNbt(chunkRoot(named(7, "sections", nbtInt(1e9)))), /Truncated NBT/);
+  assert.throws(() => parseChunkNbt(chunkRoot(named(12, "junk", nbtInt(1e9)))), /Truncated NBT/);
+  assert.ok(performance.now() - started < 200, "no time spent walking a list that is not there");
+  // Negative lengths, unknown tags and cut-off names.
+  assert.throws(() => parseChunkNbt(chunkRoot(named(9, "junk", Buffer.concat([Buffer.from([1]), nbtInt(-1)])))), /Negative NBT list length/);
+  assert.throws(() => parseChunkNbt(chunkRoot(named(9, "junk", Buffer.concat([Buffer.from([13]), nbtInt(1)])))), /Invalid NBT list tag/);
+  assert.throws(() => parseChunkNbt(chunkRoot(named(13, "junk", Buffer.alloc(4)))), /Invalid NBT tag/);
+  assert.throws(() => parseChunkNbt(Buffer.concat([Buffer.from([10]), nbtString(""), Buffer.from([8, 0, 4, 0x61])])), /Truncated NBT/);
+  assert.throws(() => parseChunkNbt(Buffer.from([8, 0, 0])), /not a compound/);
+});
+
+/** A region file holding chunk (0, 0) only, stored with `compression` (2 = zlib). */
+function regionFile(compression, data) {
+  const file = Buffer.alloc(8192 + 4096);
+  file.writeUInt32BE((2 << 8) | 1, 0); // chunk (0, 0): sector 2, one sector
+  file.writeUInt32BE(data.length + 1, 8192);
+  file[8196] = compression;
+  data.copy(file, 8197);
+  return file;
+}
+
+test("region chunks: unreadable ones count as errors (tried again), other storage formats as unsupported", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "bc-region-"));
+  try {
+    const chunk = chunkRoot(named(3, "xPos", nbtInt(0)), named(3, "zPos", nbtInt(0)));
+    writeFileSync(path.join(dir, "r.0.0.mca"), regionFile(2, deflateSync(chunk)));
+    const reader = new RegionReader(dir);
+    assert.deepEqual(await reader.readChunk(0, 0), chunk);
+    assert.equal(reader.lastError, null);
+    await reader.close();
+
+    writeFileSync(path.join(dir, "r.0.0.mca"), regionFile(4, Buffer.from("lz4 data, not decoded here")));
+    reader.resetHeaders();
+    assert.equal(await reader.readChunk(0, 0), null);
+    assert.equal(reader.lastError, "unsupported");
+    await reader.close();
+
+    writeFileSync(path.join(dir, "r.0.0.mca"), regionFile(2, Buffer.from("not zlib at all")));
+    reader.resetHeaders();
+    assert.equal(await reader.readChunk(0, 0), null);
+    assert.equal(reader.lastError, "error");
+    assert.equal(await reader.readChunk(1, 0), null, "a chunk never saved");
+    assert.equal(reader.lastError, null, "is not an error");
+    assert.deepEqual([reader.stats.errors, reader.stats.unsupported], [1, 1]);
+    await reader.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+/** Region (rx, rz) holding one finished chunk, its (0, 0) chunk, whose section Y 0 is all stone. */
+function stoneRegion(rx, rz) {
+  const listOf = (type, items) => Buffer.concat([Buffer.from([type]), nbtInt(items.length), ...items]);
+  const section = compound(
+    named(1, "Y", Buffer.from([0])),
+    named(10, "block_states", compound(named(9, "palette", listOf(10, [compound(named(8, "Name", nbtString("minecraft:stone")))])))),
+  );
+  const chunk = chunkRoot(named(3, "xPos", nbtInt(rx * 32)), named(3, "zPos", nbtInt(rz * 32)), named(3, "yPos", nbtInt(0)),
+    named(8, "Status", nbtString("minecraft:full")), named(9, "sections", listOf(10, [section])));
+  return regionFile(2, deflateSync(chunk));
+}
+
+test("incremental extraction redoes a region only when a region file of its 3x3 neighbourhood changed, and drops removed ones", { skip: !existsSync(WASM) && "build the WASM core first" }, () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "bc-extract-"));
+  try {
+    const regionDir = path.join(dir, "world", "region"), out = path.join(dir, "out"), manifestPath = path.join(out, "world", "manifest.json");
+    mkdirSync(regionDir, { recursive: true });
+    mkdirSync(out);
+    // A two-state registry (the real one comes from scripts/map-extract-registry.mts).
+    writeFileSync(path.join(out, "registry.json"), JSON.stringify({
+      format: 1, registryHash: "0123456789abcdef", states: ["minecraft:air", "minecraft:stone"], defaults: {},
+      flags: Buffer.from([FLAG.EMPTY, FLAG.OCCLUDING]).toString("base64"), groups: Buffer.alloc(4).toString("base64"), colors: Buffer.alloc(8).toString("base64"),
+    }));
+    // (2, 1) touches (1, 0) and (3, 0) only at a corner; (3, 0) is two regions from (0, 0) and (1, 0).
+    for (const [rx, rz] of [[0, 0], [1, 0], [3, 0], [2, 1]]) writeFileSync(path.join(regionDir, `r.${rx}.${rz}.mca`), stoneRegion(rx, rz));
+    const extract = (...more) => {
+      const run = spawnSync(process.execPath, ["scripts/map-extract.mjs", "--world", path.join(dir, "world"), "--out", out, "--threads", "1", "--no-lod", ...more], { encoding: "utf8" });
+      assert.equal(run.status, 0, run.stderr);
+      return JSON.parse(run.stdout.trim().split(/\r?\n/).at(-1));
+    };
+    const readManifest = () => JSON.parse(readFileSync(manifestPath, "utf8"));
+    const first = extract();
+    assert.equal(first.regionsBuilt, 4);
+    assert.equal(first.tiles, 4, "each region's stone chunk makes one tile");
+
+    const again = extract("--incremental");
+    assert.deepEqual([again.regionsBuilt, again.manifestWritten], [0, false], "nothing changed: nothing redone, the manifest kept");
+
+    // A newer save of region (1, 0) redoes it and its neighbours, the diagonal one included; (3, 0) is two regions away.
+    const later = new Date(Date.now() + 60_000);
+    utimesSync(path.join(regionDir, "r.1.0.mca"), later, later);
+    const touched = extract("--incremental");
+    assert.deepEqual([touched.regionsBuilt, touched.regionsSkipped], [3, 1], "(1, 0), (0, 0) and (2, 1) redone");
+
+    // The stamp: `size:mtime` of the nine region files around, row by row (z outer, x inner), "-" where there is
+    // none. Every manifest records it, so changing the format re-extracts every world once.
+    const stampOf = (rx, rz) => {
+      const parts = [];
+      for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+        const file = path.join(regionDir, `r.${rx + dx}.${rz + dz}.mca`);
+        if (!existsSync(file)) { parts.push("-"); continue; }
+        const stat = statSync(file);
+        parts.push(`${stat.size}:${Math.floor(stat.mtimeMs)}`);
+      }
+      return parts.join("|");
+    };
+    for (const [key, entry] of Object.entries(readManifest().regions)) {
+      const [rx, rz] = key.split(",").map(Number);
+      assert.equal(entry.stamp, stampOf(rx, rz), `region ${key}`);
+    }
+
+    // A removed region file takes its pack and manifest entry with it, and redoes its neighbour (2, 1).
+    rmSync(path.join(regionDir, "r.3.0.mca"));
+    const removed = extract("--incremental");
+    assert.deepEqual([removed.regionsBuilt, removed.packsPruned], [1, 1]);
+    assert.deepEqual(Object.keys(readManifest().regions).sort(), ["0,0", "1,0", "2,1"]);
+    assert.equal(existsSync(path.join(out, "world", "r.3.0.bctp")), false);
+
+    // Packs of an older extractor: a partial run redoes its regions only, and the manifest it writes (with this
+    // extractor) must leave the others to be redone, not looking current.
+    writeFileSync(manifestPath, JSON.stringify({ ...readManifest(), extractor: "an older extractor" }));
+    const partial = extract("--incremental", "--regions", "0,0");
+    assert.equal(partial.regionsBuilt, 1);
+    const afterPartial = readManifest();
+    assert.notEqual(afterPartial.extractor, "an older extractor");
+    assert.deepEqual(Object.entries(afterPartial.regions).filter(([, entry]) => entry.stamp).map(([key]) => key), ["0,0"]);
+    const rest = extract("--incremental");
+    assert.deepEqual([rest.regionsBuilt, rest.regionsSkipped], [2, 1], "(1, 0) and (2, 1) redone with this extractor");
+    assert.ok(Object.values(readManifest().regions).every(entry => entry.stamp));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("packIntact: whole packs of the right region at the recorded size only", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "bc-pack-"));
+  try {
+    const raw = encodeTile({ tx: 8, tz: 16, minY: -64, height: 384, stateNames: ["minecraft:stone"], biomeNames: ["minecraft:plains"], body: Buffer.alloc(4096) });
+    const pack = encodePack({ rx: 1, rz: 2, registryHash: "0", tiles: [{ tx: 8, tz: 16, compressed: compressTile(raw), rawLength: raw.length, hash: tileHash(raw) }] });
+    const file = path.join(dir, "r.1.2.bctp");
+    writeFileSync(file, pack);
+    assert.equal(packIntact(file, pack.length, 1, 2), true);
+    assert.equal(packIntact(file, pack.length + 1, 1, 2), false, "not the size recorded when it was written");
+    assert.equal(packIntact(file, pack.length, 2, 2), false, "another region's pack");
+    writeFileSync(file, pack.subarray(0, pack.length - 1));
+    assert.equal(packIntact(file, pack.length - 1, 1, 2), false, "a tile running past the end");
+    const zeroed = Buffer.from(pack); zeroed.fill(0, 0, 32);
+    writeFileSync(file, zeroed);
+    assert.equal(packIntact(file, pack.length, 1, 2), false, "zeros where the header was (power cut)");
+    assert.equal(packIntact(path.join(dir, "r.9.9.bctp"), 100, 9, 9), false, "missing");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("manifestStamp follows the extractor code, the settings, and every region's stamp, tiles and pack content", () => {
+  const base = { registryHash: "r", sections: 24, minSection: -4, extractor: "e1", regions: { "0,0": { stamp: "a", tiles: 3, hash: "h1" }, "1,0": { stamp: "b", tiles: 0 } } };
+  const stamp = manifestStamp(base);
+  assert.match(stamp, /^[0-9a-f]{24}$/);
+  assert.equal(manifestStamp({ ...base, regions: { "1,0": base.regions["1,0"], "0,0": base.regions["0,0"] } }), stamp, "key order does not matter");
+  const region = changes => ({ ...base, regions: { ...base.regions, "0,0": { ...base.regions["0,0"], ...changes } } });
+  for (const changed of [{ ...base, extractor: "e2" }, { ...base, sections: 25 }, region({ hash: "h2" }), region({ stamp: null }), region({ tiles: 4 })]) {
+    assert.notEqual(manifestStamp(changed), stamp, JSON.stringify(changed));
+  }
+});
+
+test("publishFile replaces a file whole and leaves no temporary file; old temporaries are recognised", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "bc-publish-"));
+  try {
+    const file = path.join(dir, "manifest.json");
+    await publishFile(file, "one");
+    await publishFile(file, Buffer.from("two"));
+    assert.equal(readFileSync(file, "utf8"), "two");
+    assert.deepEqual(readdirSync(dir), ["manifest.json"]);
+    for (const name of ["r.0.0.bctp.1234.0a1b2c3d.tmp", "manifest.json.tmp", "0.0.1.1.bclp.tmp"]) assert.equal(isPublishTemp(name), true, name);
+    for (const name of ["r.0.0.bctp", "manifest.json", "notes.tmpx", "tmp"]) assert.equal(isPublishTemp(name), false, name);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a tile's top is the Y above its highest block, recorded in its pack entry (null when there is none)", () => {
+  const column = (...ys) => { const bytes = Buffer.alloc(1 + ys.length * 8); bytes[0] = ys.length; ys.forEach((y, i) => bytes.writeInt16LE(y, 1 + i * 8)); return bytes; };
+  const empty = Buffer.alloc(1);
+  const body = Buffer.concat([column(70, 12), ...Array(100).fill(empty), column(-61), column(201, 200, 64), ...Array(4096 - 103).fill(empty)]);
+  assert.equal(tileTop(body), 202);
+  assert.equal(tileTop(Buffer.alloc(4096)), null, "no records");
+  assert.equal(tileTop(Buffer.concat([column(-64), Buffer.alloc(4095)])), -63);
+  const tiles = [{ tx: 0, tz: 0, compressed: Buffer.from("a"), rawLength: 1, hash: "00".repeat(16), top: 202 }, { tx: 1, tz: 0, compressed: Buffer.from("b"), rawLength: 1, hash: "11".repeat(16) }];
+  assert.deepEqual(readPack(encodePack({ rx: 0, rz: 0, registryHash: "0", tiles })).tiles.map(t => t.top), [202, null]);
 });

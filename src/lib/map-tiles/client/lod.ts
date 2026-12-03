@@ -75,8 +75,12 @@ export function encodeLodPack(header: LodPackHeader, images: LodPackImage[]): Ui
   return out;
 }
 
-/** Validates a pack (optionally against the expected position) and returns where each image is. */
-export function parseLodPack(bytes: Uint8Array, expect?: { rotation: number; level: number; px: number; pz: number }): { header: LodPackHeader; entries: LodEntry[] } {
+/**
+ * Validates a pack (optionally against the expected position) and returns where each image is.
+ * `size`: the whole pack's size when `bytes` holds only its header and index (the server checks a
+ * pack that way before reading its images).
+ */
+export function parseLodPack(bytes: Uint8Array, expect?: { rotation: number; level: number; px: number; pz: number }, size = bytes.length): { header: LodPackHeader; entries: LodEntry[] } {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (bytes.length < LOD_HEADER || bytes[0] !== 66 || bytes[1] !== 67 || bytes[2] !== 76 || bytes[3] !== 80 || bytes[4] !== 1) throw new Error("Not a BCLP v1 pack");
   const header: LodPackHeader = {
@@ -87,7 +91,7 @@ export function parseLodPack(bytes: Uint8Array, expect?: { rotation: number; lev
   if (header.rotation > 3 || header.level > LOD_MAX_LEVEL || count > LOD_PACK_UNITS * LOD_PACK_UNITS || view.getUint16(18, true) !== LOD_ENTRY) throw new Error("Bad pack header");
   if (expect && (expect.rotation !== header.rotation || expect.level !== header.level || expect.px !== header.px || expect.pz !== header.pz)) throw new Error("Pack header does not match its position");
   const indexEnd = LOD_HEADER + count * LOD_ENTRY;
-  if (bytes.length < indexEnd) throw new Error("Truncated pack index");
+  if (bytes.length < indexEnd || size < indexEnd) throw new Error("Truncated pack index");
   const entries: LodEntry[] = [], seen = new Set<number>();
   for (let i = 0; i < count; i++) {
     const e = LOD_HEADER + i * LOD_ENTRY;
@@ -97,7 +101,7 @@ export function parseLodPack(bytes: Uint8Array, expect?: { rotation: number; lev
       contentHash: bytesToHex(bytes, e + 24, 16), sourceHash: bytesToHex(bytes, e + 40, 16), inputHash: bytesToHex(bytes, e + 56, 8),
     };
     const local = entry.lz * LOD_PACK_UNITS + entry.lx;
-    if (entry.lx >= LOD_PACK_UNITS || entry.lz >= LOD_PACK_UNITS || seen.has(local) || !entry.w || !entry.h || !entry.length || entry.offset < indexEnd || entry.offset + entry.length > bytes.length) {
+    if (entry.lx >= LOD_PACK_UNITS || entry.lz >= LOD_PACK_UNITS || seen.has(local) || !entry.w || !entry.h || !entry.length || entry.offset < indexEnd || entry.offset + entry.length > size) {
       throw new Error("Bad pack entry");
     }
     seen.add(local);

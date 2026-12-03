@@ -1,6 +1,6 @@
 import { TileStoreError, isValidTileHash, isValidWorldName, parseLodLevel, parseLodRotation, parseRegionCoordinate } from "@/lib/map-tiles/pack-store";
 import {
-  LOD_PACK_CONTENT_TYPE, etagMatches, mapTilesEnabled, pacedTileBody, tileBadRequest, tileHeaders, tileJson, tileLimiter,
+  LOD_PACK_CONTENT_TYPE, etagMatches, mapTilesEnabled, pacedResponse, tileBadRequest, tileHeaders, tileJson, tileLimiter,
   tileNotFound, tileRateLimited, tileStore, tileTooLarge, tileUnavailable, tileViewer, tileWorldAccess,
 } from "@/lib/map-tiles/server";
 
@@ -32,10 +32,11 @@ export async function GET(request: Request, { params }: { params: Promise<{ worl
     if (version !== null && version !== pack.version) return tileJson({ state: "stale", hash: pack.version }, 409);
     const headers = tileHeaders(access, version !== null, pack.version, null, LOD_PACK_CONTENT_TYPE);
     if (etagMatches(request, pack.version)) return new Response(null, { status: 304, headers });
-    // The limiter slot is held until the paced body finishes, as for tiles and regions.
-    const stream = pacedTileBody(pack.bytes, viewer, request.signal, () => ticket.release());
+    // Only the header and index were read so far; the images go out slice by slice like region packs,
+    // holding the limiter slot until the paced body finishes.
+    const response = pacedResponse(request, pack, headers, viewer, () => ticket.release());
     streaming = true;
-    return new Response(stream, { status: 200, headers });
+    return response;
   } catch (error) {
     return error instanceof TileStoreError && error.code === "TOO_LARGE" ? tileTooLarge() : tileUnavailable();
   } finally {

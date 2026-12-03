@@ -16,7 +16,7 @@ export async function GET(request: Request) {
       format: 1, tileBlocks: 64,
       worlds: worlds.map(world => ({
         name: world.world, title: world.title, public: world.public, center: world.center,
-        minY: world.minY, height: world.height, registryHash: world.registryHash,
+        minY: world.minY, height: world.height, top: world.top, registryHash: world.registryHash,
         generatedAt: world.generatedAt, tiles: world.tiles, bounds: world.bounds,
       })),
     });

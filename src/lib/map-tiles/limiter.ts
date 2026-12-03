@@ -21,6 +21,11 @@ export type TileTicket = { identify(key: string): boolean; release(): void };
 
 export class TileRequestLimiter {
   private readonly lanes = new Map<string, Lane>();
+  /**
+   * Newcomers share this lane while the table is full of lanes in use: a flood of fresh identities
+   * (many IPv6 networks, many accounts) then throttles newcomers together instead of refusing them all.
+   */
+  private readonly overflow: Lane;
   private readonly options: TileLimiterOptions;
   private active = 0;
   private tokens: number;
@@ -30,9 +35,14 @@ export class TileRequestLimiter {
     this.options = { ...DEFAULT_TILE_LIMITS, now: Date.now, ...options };
     this.tokens = this.options.globalBurst;
     this.refilledAt = this.options.now();
+    this.overflow = { active: 0, tokens: this.options.viewerBurst, refilledAt: this.refilledAt, touchedAt: this.refilledAt };
   }
 
-  /** Global gate first (before any session or disk work), then `identify` applies the viewer's lane. */
+  /**
+   * Global gate first (before any session or disk work), then `identify` applies the viewer's lane.
+   * A request its lane refuses gives the global token back: one client over its own lane's rate must
+   * not use up the rate every other viewer shares.
+   */
   admit(): TileTicket | null {
     const o = this.options, now = o.now();
     this.tokens = Math.min(o.globalBurst, this.tokens + Math.max(0, now - this.refilledAt) * o.globalRate / 1000);
@@ -47,14 +57,19 @@ export class TileRequestLimiter {
         let candidate = this.lanes.get(key);
         if (!candidate) {
           if (this.lanes.size >= o.maxViewers) this.evictIdle(at);
-          if (this.lanes.size >= o.maxViewers) return false;
-          candidate = { active: 0, tokens: o.viewerBurst, refilledAt: at, touchedAt: at };
-          this.lanes.set(key, candidate);
+          if (this.lanes.size >= o.maxViewers) candidate = this.overflow;
+          else {
+            candidate = { active: 0, tokens: o.viewerBurst, refilledAt: at, touchedAt: at };
+            this.lanes.set(key, candidate);
+          }
         }
         candidate.tokens = Math.min(o.viewerBurst, candidate.tokens + Math.max(0, at - candidate.refilledAt) * o.viewerRate / 1000);
         candidate.refilledAt = at;
         candidate.touchedAt = at;
-        if (candidate.active >= o.viewerConcurrency || candidate.tokens < 1) return false;
+        if (candidate.active >= o.viewerConcurrency || candidate.tokens < 1) {
+          this.tokens = Math.min(o.globalBurst, this.tokens + 1);
+          return false;
+        }
         candidate.tokens--; candidate.active++;
         lane = candidate;
         return true;
