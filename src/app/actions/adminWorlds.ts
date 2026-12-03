@@ -1,16 +1,18 @@
 "use server";
+import { restoreImportRequestId } from "@/lib/worldImportRequest";
 
 import { promises as fs } from "fs";
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 import { requireStaff, requireSuperAdmin } from "@/lib/admin-auth";
-import { backupCore, type WorldActor } from "@/lib/worldManage";
+import { backupCore, parseFlags, type WorldActor } from "@/lib/worldManage";
 import { archiveWorld, unlinkAllBackups } from "@/lib/worldLifecycle";
 import { importMinecraftWorld, deleteMinecraftWorld, cancelAuction } from "@/lib/minecraft";
 import { evaluateQuota } from "@/lib/worldQuotaEnforcement";
 import { walkSchematics, deletePlayerSchematic } from "@/lib/schematics";
 import { formatBytes } from "@/lib/worldQuota";
 import { getThrottleStats } from "@/lib/uploadThrottle";
+import { minecraftUuidVariants, normalizeMinecraftUuid } from "@/lib/minecraftUuid";
 
 // 전역 월드 관리 콘솔 액션 — 소유자 게이트를 우회하는 관리자 대행(강제 백업/아카이브/복구/삭제 + 쿼터 재평가).
 // 열람·백업·아카이브·복구·재평가 = staff. 영구 삭제 = super 전용(파괴적).
@@ -27,6 +29,8 @@ async function loadWorldWithOwner(worldId: string) {
         select: {
           id: true, role: true, minecraft_uuid: true, minecraft_username: true,
           creator_name: true, world_quota_state: true, subscription_until: true,
+          // WorldActor 필수 필드(3종 인증 게이트 unverifiedResponse 가 참조)
+          discord_id: true, discord_in_guild: true, email: true, password: true,
         },
       },
     },
@@ -80,7 +84,10 @@ export async function adminRestoreWorld(worldId: string) {
     if (world.status !== "archived") return { error: "보관된 월드만 복구할 수 있습니다." };
     if (!world.mv_world || !world.backup_path) return { error: "복구할 백업이 없습니다." };
 
-    const res = await importMinecraftWorld(world.mv_world, world.backup_path, world.border);
+    const savedFlags = parseFlags(world.flags);
+    const compatibilityLimit = typeof savedFlags.compatibilityLimit === "string" ? savedFlags.compatibilityLimit : undefined;
+    const res = await importMinecraftWorld(world.mv_world, world.backup_path, world.border, compatibilityLimit, undefined,
+      restoreImportRequestId(world.id, world.archived_at, world.backup_path));
     if (!res.success) return { error: res.error || "복구 실패 (서버 연결 확인)" };
 
     await prisma.minecraftWorld.update({
@@ -91,6 +98,10 @@ export async function adminRestoreWorld(worldId: string) {
         last_active_at: new Date(),
         size_bytes: BigInt(res.sizeBytes ?? Number(world.size_bytes)),
         version: res.version ?? world.version,
+        flags: JSON.stringify({
+          ...savedFlags,
+          ...(res.compatibilityLimit ? { compatibilityLimit: res.compatibilityLimit } : {}),
+        }),
       },
     });
     try { await evaluateQuota(world.owner_id); } catch { /* 평가 실패 무시 */ }
@@ -115,7 +126,10 @@ export async function adminDeleteWorld(worldId: string, reason: string) {
     const world = await loadWorldWithOwner(worldId);
     if (!world) return { error: "월드를 찾을 수 없습니다." };
 
-    if (world.mv_world) await deleteMinecraftWorld(world.mv_world);
+    if (world.mv_world) {
+      const removed = await deleteMinecraftWorld(world.mv_world);
+      if (!removed.success) return { success: false as const, retryable: true, error: "서버에서 월드를 삭제하지 못했습니다. 진행 중인 작업이 끝난 뒤 다시 시도해 주세요." };
+    }
     await unlinkAllBackups(world.backups);
     if (world.backup_path) await fs.unlink(world.backup_path).catch(() => {});
     await prisma.minecraftWorld.delete({ where: { id: world.id } });
@@ -164,13 +178,33 @@ export async function adminListPlotSupervision() {
         where: { status: "pending" },
         orderBy: { created_at: "desc" },
         take: 200,
-        select: { id: true, plot_id: true, world: true, target_name: true, created_at: true, from: { select: { id: true, creator_name: true } } },
+        select: { id: true, plot_id: true, world: true, target_name: true, target_uuid: true, created_at: true, from: { select: { id: true, creator_name: true } } },
       }),
     ]);
+    const targetUuids = transfers.map((transfer) => transfer.target_uuid).filter((uuid): uuid is string => !!uuid);
+    const targetProfiles = targetUuids.length
+      ? await prisma.profile.findMany({
+          where: { minecraft_uuid: { in: [...new Set(targetUuids.flatMap(minecraftUuidVariants))] } },
+          select: { minecraft_uuid: true, minecraft_username: true, minecraft_nick: true },
+        })
+      : [];
+    const targetByUuid = new Map(targetProfiles.map((profile) => [normalizeMinecraftUuid(profile.minecraft_uuid), profile]));
     return {
       success: true as const,
       auctions: auctions.map((a) => ({ cacheId: a.id, plotId: a.plot_id, world: a.world, alias: a.alias, price: a.auction_price ?? 0, ownerId: a.owner.id, ownerName: a.owner.creator_name })),
-      transfers: transfers.map((t) => ({ id: t.id, plotId: t.plot_id, world: t.world, target: t.target_name, fromId: t.from.id, fromName: t.from.creator_name, at: t.created_at.getTime() })),
+      transfers: transfers.map((t) => {
+        const target = t.target_uuid ? targetByUuid.get(normalizeMinecraftUuid(t.target_uuid)) : null;
+        return {
+          id: t.id,
+          plotId: t.plot_id,
+          world: t.world,
+          target: target?.minecraft_nick || target?.minecraft_username || t.target_name,
+          targetUuid: t.target_uuid,
+          fromId: t.from.id,
+          fromName: t.from.creator_name,
+          at: t.created_at.getTime(),
+        };
+      }),
     };
   } catch (e: unknown) {
     return { success: false as const, error: e instanceof Error ? e.message : String(e), auctions: [], transfers: [] };
@@ -222,10 +256,10 @@ export async function adminListUserSchematics(userId: string) {
   }
 }
 
-/** 스키매틱 파일 삭제(관리자 테이크다운) — 사유 필수(소유자 통지). 삭제 후 쿼터 재평가. */
+/** 스키매틱 파일 삭제(관리자 테이크다운) — 🔒 최종 관리자 전용(파일 영구삭제·복구 불가). 사유 필수(소유자 통지). 삭제 후 쿼터 재평가. */
 export async function adminDeleteUserSchematic(userId: string, relPath: string, reason: string) {
   try {
-    const admin = await requireStaff();
+    const admin = await requireSuperAdmin();
     if (!reason || !reason.trim()) return { error: "삭제 사유를 입력해주세요(소유자 안내)." };
     const p = await prisma.profile.findUnique({ where: { id: userId }, select: { minecraft_uuid: true, creator_name: true } });
     if (!p) return { error: "회원을 찾을 수 없습니다." };

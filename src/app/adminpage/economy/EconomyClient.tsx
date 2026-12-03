@@ -1,11 +1,12 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useState, useEffect, type ReactNode } from "react";
 import {
   Loader2, Save, CheckCircle2, ShieldAlert, Coins, TrendingUp, TrendingDown, Users,
   ArrowDownToLine, ArrowUpFromLine, ArrowLeftRight, Download,
 } from "lucide-react";
-import { saveEconomyConfig, exportCoinLedger, type EconomyStats, type EconomySourceRow, type EconomyUserRow } from "@/app/actions/economy";
+import { saveEconomyConfig, exportCoinLedger, loadServerUptimeDays, setServerDayExcused, type EconomyStats, type EconomySourceRow, type EconomyUserRow } from "@/app/actions/economy";
+import type { UptimeDayView } from "@/lib/serverUptime";
 import type { EconomyConfig } from "@/lib/economyConfig";
 import { AdminPageHeader } from "@/components/admin/ui";
 import { useAdminUserModal } from "@/components/admin/AdminUserModal";
@@ -13,7 +14,7 @@ import { useAdminUserModal } from "@/components/admin/AdminUserModal";
 const GROUPS: { group: string; note?: string; items: { key: keyof EconomyConfig; label: string; unit: string }[] }[] = [
   {
     group: "코인 보상 (획득)",
-    note: "다운로드·반응은 2트랙: 기본(개당, step=1) + 보너스(N개 누적). 예) 반응 20개 = 기본 200 + 보너스 200. 다운로드 20회 = 기본 100 + 보너스 60.",
+    note: "다운로드·반응은 2트랙: 기본(개당, step=1) + 보너스(N개 누적). 예) 반응 20개 = 기본 200 + 보너스 200. 다운로드 20회 = 기본 100 + 보너스 60. · 블록·접속 마일스톤은 '이미 보상한 지점'부터 다시 세므로, 간격을 바꿔도 과거 이력이 소급 지급되거나 보상이 멈추지 않습니다(변경 시점부터 적용).",
     items: [
       { key: "downloadStep", label: "다운로드 기본 지급 간격 (1=매 다운로드)", unit: "회" },
       { key: "downloadCoin", label: "다운로드 기본 코인 (개당)", unit: "코인" },
@@ -27,17 +28,41 @@ const GROUPS: { group: string; note?: string; items: { key: keyof EconomyConfig;
       { key: "blockCoin", label: "블록 보상 코인 · 플러그인 필요", unit: "코인" },
       { key: "playtimeStep", label: "누적접속 마일스톤 (N분마다) · 플러그인 필요", unit: "분" },
       { key: "playtimeCoin", label: "접속 보상 코인 · 플러그인 필요", unit: "코인" },
+      { key: "subscriberBoostPercent", label: "구독자 부스트 — 접속·블록 보상 추가 비율 (100=2배 · 0=없음 · 프리미엄 전용)", unit: "%" },
       { key: "signupBonusCoin", label: "가입 인증 완료 보너스 (디스코드+마크+웹가입 3종 최초 완료 시 1회)", unit: "코인" },
       { key: "forumWeeklyCoin", label: "전시관 주간 최다 반응 게시물 보상 (매주 1개 · 0=비활성)", unit: "코인" },
+      { key: "forumPostCoin", label: "게시 보상 — 전시관·블루프린트·자료공간 새 글 작성 (0=비활성)", unit: "코인" },
+      { key: "forumPostDailyMax", label: "게시 보상 하루 한도 (유저당 하루 보상 게시글 수 · 0=무제한)", unit: "개" },
+      { key: "recommendCoin", label: "건축물 추천 보상 — 추천한 사람·추천받은 사람에게 각각 (0=코인 없이 추천만)", unit: "코인" },
+      { key: "recommendDailyMax", label: "추천 하루 한도 (월드·플롯 종류별로 각각 · 0=무제한)", unit: "회" },
+    ],
+  },
+  {
+    group: "일일 퀘스트 (일퀘)",
+    note:
+      "매일 KST 자정에 3개(건축·오늘의 블록·커뮤니티)가 배정됩니다. 보상은 수동 수령이며, 여기서 바꾼 값은 " +
+      "'내일 배정분'부터 적용됩니다 — 이미 배정된 오늘 퀘스트는 목표치·보상이 배정 시점으로 고정돼 소급되지 않습니다. " +
+      "블록 관련 퀘스트는 손으로 놓은 블록만 셉니다(월드에디트·Axiom 제외).",
+    items: [
+      { key: "questCoin", label: "퀘스트 1개 기본 보상 (추천·반응 퀘는 0.6배 적용 · 0=일퀘 전체 비활성)", unit: "코인" },
+      { key: "questDailyBonusCoin", label: "일일 보너스 상자 — 하루 3개 완주 시 (0=상자 없음)", unit: "코인" },
+      { key: "questStreakBonusPercent", label: "연속 보너스 — 연속 1일당 일일 상자 추가 비율", unit: "%" },
+      { key: "questStreakBonusMaxPercent", label: "연속 보너스 상한 (100=최대 2배)", unit: "%" },
+      { key: "questWeeklyBonusCoin", label: "주간 보너스 상자 (0=주간 상자 없음)", unit: "코인" },
+      { key: "questWeeklyTargetDays", label: "주간 상자 조건 — 그 주 완주 일수 (1~7)", unit: "일" },
+      { key: "questFreezePerWeek", label: "연속 유예 — 주당 자동 충전 횟수 (0=하루 빠지면 즉시 0)", unit: "회" },
+      { key: "questClaimGraceDays", label: "미수령 보상 유예 (0=그날 안에만 수령 가능)", unit: "일" },
     ],
   },
   {
     group: "상점 가격 (소비)",
     note: "변경 즉시 웹·인게임 상점 GUI에 함께 반영됩니다. (플롯 크기별 분양가는 플러그인 config.yml)",
     items: [
-      { key: "subscriptionPrice", label: "구독 가격", unit: "코인" },
-      { key: "subscriptionDays", label: "구독 기간", unit: "일" },
+      { key: "subscriptionPrice", label: "구독 가격 (프리미엄 · BLOCKCANVAS 구독)", unit: "코인" },
+      { key: "liteSubscriptionPrice", label: "라이트 구독 가격 (프리미엄과 동일 혜택 · 클라우드 5GB · 포트폴리오 없음)", unit: "코인" },
+      { key: "subscriptionDays", label: "구독 기간 (프리미엄·라이트 공용)", unit: "일" },
       { key: "nickPrice", label: "닉네임 변경권 가격", unit: "코인" },
+      { key: "nickResetPrice", label: "닉네임 초기화권 가격", unit: "코인" },
       { key: "plotSlotBase", label: "플롯 확장 구매권 첫 가격 (구매마다 2배)", unit: "코인" },
       { key: "plotSlotMax", label: "플롯 확장 구매권 1인당 최대 개수 (0=무제한)", unit: "개" },
     ],
@@ -70,16 +95,23 @@ const SOURCE_LABEL: Record<string, string> = {
   blueprint_download_bonus: "다운로드 누적 보너스",
   blueprint_reaction: "이모지 반응",
   blueprint_reaction_bonus: "이모지 누적 보너스",
-  forum_reaction: "전시관 반응",
-  forum_reaction_bonus: "전시관 반응 보너스",
+  forum_reaction: "포럼 반응",
+  forum_reaction_bonus: "포럼 반응 보너스",
   forum_weekly: "전시관 주간 우수작",
+  forum_post: "게시 보상",
   block_place: "블록 설치",
   playtime: "누적접속",
   admin_grant: "관리자 지급",
   signup_verification: "가입 인증 보너스",
+  recommend_given: "건축물 추천(추천한 사람)",
+  recommend_received: "건축물 추천(추천받은 사람)",
+  quest_daily: "일일 퀘스트",
+  quest_daily_bonus: "일일 보너스 상자",
+  quest_weekly_bonus: "주간 보너스 상자",
   // 유출(sink)
   shop_subscription: "구독 결제",
   shop_nickname: "닉네임 변경",
+  shop_nickname_reset: "닉네임 초기화",
   shop_item: "상점 구매",
   shop_plot_slot: "플롯 확장권",
   plot_claim: "플롯 분양",
@@ -298,6 +330,9 @@ export default function EconomyClient({ config, stats, canEdit }: { config: Econ
         )}
       </section>
 
+      {/* 서버 가동 / 점검일 — 일일 퀘스트 연속 보호 */}
+      <UptimePanel canEdit={canEdit} />
+
       {/* 설정 편집 */}
       <section className="space-y-3">
         <h2 className="text-sm font-bold text-neutral-700">보상·가격·통제 설정</h2>
@@ -349,5 +384,84 @@ export default function EconomyClient({ config, stats, canEdit }: { config: Econ
         )}
       </section>
     </div>
+  );
+}
+
+/**
+ * 서버 가동 / 점검일 패널 — 일일 퀘스트 '연속(streak)' 보호의 관리 화면.
+ *
+ * 자동 판정(하트비트 누적)이 대부분을 처리하지만, 두 경우엔 사람이 정해야 한다:
+ *  ① 예정된 점검을 <b>미리</b> 찍어두기(그날 하트비트가 쌓이기 전에)
+ *  ② 자동 판정이 어긋났을 때 되돌리기(짧은 재시작인데 면제로 잡혔다거나, 그 반대)
+ */
+function UptimePanel({ canEdit }: { canEdit: boolean }) {
+  const [days, setDays] = useState<UptimeDayView[] | null>(null);
+  const [threshold, setThreshold] = useState(0);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    loadServerUptimeDays(14).then((r) => {
+      if (!alive) return;
+      if (r.success) { setDays(r.days); setThreshold(r.thresholdMinutes); }
+      else setErr(r.error);
+    });
+    return () => { alive = false; };
+  }, []);
+
+  const toggle = async (d: UptimeDayView) => {
+    if (!canEdit) return;
+    setBusy(d.dayKey);
+    setErr(null);
+    // 자동 → 점검일 강제 → 정상 강제 → 다시 자동. 세 상태를 한 버튼으로 돌린다.
+    const next = d.manual === null ? true : d.manual === true ? false : null;
+    const r = await setServerDayExcused(d.dayKey, next);
+    if (r.success) setDays(r.days); else setErr(r.error);
+    setBusy(null);
+  };
+
+  return (
+    <section className="space-y-3">
+      <h2 className="text-sm font-bold text-neutral-700">서버 가동 · 점검일 (일일 퀘스트 연속 보호)</h2>
+      <div className="bg-white rounded-2xl border border-neutral-200 p-4">
+        <p className="text-[12px] text-neutral-500 leading-relaxed mb-3">
+          점검·장애로 서버가 닫혀 있던 날은 <strong>연속(streak)이 끊기지 않고</strong> 주간 목표 일수에서도 빠집니다.
+          하루 가동이 <strong>{threshold}분</strong> 미만이면 자동으로 점검일이 됩니다(60초 하트비트 누적 기준 · 하루 1440분).
+          날짜를 눌러 <strong>자동 → 점검일 → 정상 → 자동</strong> 순으로 직접 지정할 수 있습니다.
+        </p>
+        {err && <p className="text-xs font-medium text-rose-600 mb-2">{err}</p>}
+        {days === null ? (
+          // 실패했으면 위에 사유가 이미 떠 있다 — '불러오는 중'을 같이 띄우면 영영 로딩처럼 보인다.
+          !err && <p className="text-sm text-neutral-400">불러오는 중…</p>
+        ) : (
+          <div className="grid grid-cols-7 gap-1.5">
+            {[...days].reverse().map((d) => {
+              const label = d.dayKey.slice(5); // MM-DD
+              const tone = d.excused
+                ? "bg-sky-50 border-sky-300 text-sky-700"
+                : d.uptimePercent >= 90
+                  ? "bg-emerald-50 border-emerald-200 text-emerald-700"
+                  : "bg-white border-neutral-200 text-neutral-500";
+              return (
+                <button
+                  key={d.dayKey}
+                  onClick={() => toggle(d)}
+                  disabled={!canEdit || busy === d.dayKey}
+                  title={`${d.dayKey} · 가동 ${d.uptimePercent}% (${d.heartbeats}분)\n${d.manual === null ? "자동 판정" : d.manual ? "관리자 지정: 점검일" : "관리자 지정: 정상"}`}
+                  className={`rounded-lg border p-2 text-center transition-colors disabled:opacity-60 ${tone} ${canEdit ? "hover:border-black" : ""}`}
+                >
+                  <div className="text-[10px] font-bold tabular-nums">{label}</div>
+                  <div className="text-[13px] font-black tabular-nums">{d.uptimePercent}%</div>
+                  <div className="text-[9px] font-bold mt-0.5">
+                    {d.manual !== null ? (d.manual ? "점검(지정)" : "정상(지정)") : d.excused ? "점검" : " "}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </section>
   );
 }

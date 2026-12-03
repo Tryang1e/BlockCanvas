@@ -1,8 +1,10 @@
 'use client'
 
+import Image from 'next/image'
 import React, { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { roleLabel } from '@/lib/roles'
+import { adminCreatorHref } from '@/lib/adminUserLinks'
 import {
   applyPunishmentAction,
   liftMuteAction,
@@ -22,11 +24,12 @@ import {
 interface Data {
   id: string; creator_name: string; display_name: string | null; avatar_url: string | null
   email: string | null; role: string; discord_id: string | null; discord_username: string | null
-  minecraft_uuid: string | null; minecraft_username: string | null; two_factor_enabled: boolean
-  privacy_consent_version: string | null; created_at: string; last_seen_at: string | null
+  minecraft_uuid: string | null; minecraft_username: string | null; minecraft_nick: string | null
+  patreon_user_id: string | null; patreon_full_name: string | null; two_factor_enabled: boolean
+  privacy_consent_version: string | null; age_confirmed_at: string | null; created_at: string; last_seen_at: string | null
   portfolio_published: boolean; status: string; suspended_until: string | null; muted_until: string | null
   moderation_reason: string | null; isBanned: boolean; isSuspended: boolean; isMuted: boolean
-  subscription_until: string | null; plot_slot_bonus: number
+  subscription_until: string | null; lite_subscription_until: string | null; plot_slot_bonus: number
 }
 interface ServerData {
   coinBalance: number | null; playtimeLabel: string; mcOnline: boolean; plotCount: number
@@ -109,7 +112,7 @@ export default function UserManageClient({
       {/* 헤더 */}
       <div className="bg-white border border-neutral-200 rounded-2xl shadow-sm p-6 flex items-center gap-4">
         <div className="w-16 h-16 rounded-2xl bg-neutral-100 border border-neutral-200 overflow-hidden flex items-center justify-center text-2xl font-black text-blue-600">
-          {data.avatar_url ? <img src={data.avatar_url} alt="" className="w-full h-full object-cover" /> : (data.display_name || data.creator_name).charAt(0).toUpperCase()}
+          {data.avatar_url ? <Image unoptimized width={64} height={64} src={data.avatar_url} alt="" className="w-full h-full object-cover" /> : (data.display_name || data.creator_name).charAt(0).toUpperCase()}
         </div>
         <div className="flex-1">
           <div className="flex items-center gap-2 flex-wrap">
@@ -183,7 +186,7 @@ export default function UserManageClient({
               <span>항소 절차가 끝났다면 회원 데이터를 영구 삭제(파기)할 수 있습니다. 이 작업은 되돌릴 수 없습니다.</span>
             </div>
             <button
-              onClick={() => { if (confirm(`정말로 [${data.creator_name}] 회원과 모든 데이터를 영구 삭제(파기)하시겠습니까?\n되돌릴 수 없습니다.`)) run('delete', async () => { const r = await deleteUserAction(data.id); if (!r?.error) window.location.href = '/adminpage'; return r }) }}
+              onClick={() => { if (confirm(`정말로 [${data.creator_name}] 회원과 모든 데이터를 영구 삭제(파기)하시겠습니까?\n되돌릴 수 없습니다.`)) run('delete', async () => { const r = await deleteUserAction(data.id); if (!r?.error) router.push('/adminpage'); return r }) }}
               disabled={busy !== null}
               className="px-3 py-2 rounded-lg text-xs font-bold bg-red-700 text-white hover:bg-red-800 disabled:opacity-40 flex items-center gap-1 shrink-0"
             ><Trash2 className="size-3.5" /> DB 영구삭제</button>
@@ -212,7 +215,9 @@ export default function UserManageClient({
             <input type="number" min={1} value={subQty} onChange={(e) => setSubQty(e.target.value)} className="mt-1 block w-24 border border-neutral-300 rounded-lg px-2 py-1.5 text-sm" />
           </label>
           <span className="text-[11px] text-neutral-400 pb-2">
-            현재: {data.subscription_until && new Date(data.subscription_until) > new Date() ? `구독중 ~${new Date(data.subscription_until).toLocaleDateString('ko-KR')}` : '구독 없음'}
+            현재: {data.subscription_until && new Date(data.subscription_until) > new Date() ? `프리미엄 ~${new Date(data.subscription_until).toLocaleDateString('ko-KR')}` : '프리미엄 없음'}
+            {data.lite_subscription_until && new Date(data.lite_subscription_until) > new Date() ? ` · 라이트 ~${new Date(data.lite_subscription_until).toLocaleDateString('ko-KR')}` : ''}
+            {' '}(선물=프리미엄)
           </span>
           <button
             onClick={() => { const n = Number(subQty); if (!n || n <= 0) { alert('구독권 수량을 입력하세요.'); return } run('sub', async () => { const r = await grantSubscriptionToUsers([data.id], n, coinReason || undefined); if ('error' in r) return { error: r.error }; if (r.failed > 0) return { error: r.errors[0]?.error || '지급 실패' }; return { success: true } }, '구독권을 선물했습니다.') }}
@@ -244,11 +249,13 @@ export default function UserManageClient({
           </div>
         </div>
 
-        {/* 기타 액션 */}
+        {/* 기타 액션 — 대행 로그인·비밀번호 리셋은 계정 인수 경로라 최종 관리자 전용(서버 게이트와 짝). */}
         <div className="flex flex-wrap gap-2 pt-2 border-t border-neutral-100">
-          <button onClick={() => { if (confirm(`[${data.creator_name}] 계정으로 대행 로그인하시겠습니까?`)) run('imp', async () => { const r = await impersonateUserAction(data.creator_name); if (!r?.error) window.location.href = `https://${data.creator_name}.craftopia.work/dashboard`; return r }) }} disabled={busy !== null} className="px-3 py-2 rounded-lg text-xs font-bold bg-violet-600 text-white hover:bg-violet-700 disabled:opacity-40 flex items-center gap-1"><UserCog className="size-3.5" /> 대행 로그인</button>
+          {canSuper && (
+            <button onClick={() => { if (confirm(`[${data.creator_name}] 계정으로 대행 로그인하시겠습니까?`)) run('imp', async () => { const r = await impersonateUserAction(data.creator_name); if (!r?.error) window.location.href = adminCreatorHref(data.creator_name, 'dashboard', window.location.origin); return r }) }} disabled={busy !== null} className="px-3 py-2 rounded-lg text-xs font-bold bg-violet-600 text-white hover:bg-violet-700 disabled:opacity-40 flex items-center gap-1"><UserCog className="size-3.5" /> 대행 로그인</button>
+          )}
           {data.two_factor_enabled && <button onClick={() => { if (confirm('2FA를 강제 초기화하시겠습니까?')) run('2fa', () => resetUser2FAAction(data.id), '2FA 초기화 완료') }} disabled={busy !== null} className="px-3 py-2 rounded-lg text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 disabled:opacity-40 flex items-center gap-1"><KeyRound className="size-3.5" /> 2FA 초기화</button>}
-          {data.email && <a href={`/adminpage/password-reset?email=${encodeURIComponent(data.email)}`} className="px-3 py-2 rounded-lg text-xs font-bold bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 flex items-center gap-1"><KeyRound className="size-3.5" /> 비밀번호 리셋</a>}
+          {canSuper && data.email && <a href={`/adminpage/password-reset?email=${encodeURIComponent(data.email)}`} className="px-3 py-2 rounded-lg text-xs font-bold bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 flex items-center gap-1"><KeyRound className="size-3.5" /> 비밀번호 리셋</a>}
         </div>
 
         {/* 역할 변경 — 최종관리자만 */}
@@ -257,6 +264,7 @@ export default function UserManageClient({
             <label className="text-xs font-bold text-neutral-600">역할 변경
               <select value={selectedRole} onChange={(e) => setSelectedRole(e.target.value)} className="mt-1 block border border-neutral-300 rounded-lg px-2 py-1.5 text-sm">
                 <option value="user">일반 사용자 (user)</option>
+                <option value="lite">라이트 구독 (lite · 포트폴리오 없음)</option>
                 <option value="creator">일반 크리에이터 (creator)</option>
                 <option value="official">공식 크리에이터 (official)</option>
                 <option value="manager">중간 관리자 (manager/staff)</option>
@@ -300,10 +308,12 @@ export default function UserManageClient({
           <Row k="이메일" v={data.email || '—'} />
           <Row k="2FA" v={data.two_factor_enabled ? '✅ 활성화' : '미설정'} />
           <Row k="Discord" v={data.discord_id ? `${data.discord_username || ''} (${data.discord_id})` : '미연동'} />
-          <Row k="Minecraft" v={data.minecraft_uuid ? `${data.minecraft_username || ''}` : '미연동'} />
+          <Row k="Minecraft" v={data.minecraft_uuid ? `${data.minecraft_nick || data.minecraft_username || ''} · ${data.minecraft_uuid}` : '미연동'} />
+          <Row k="Patreon" v={data.patreon_user_id ? `${data.patreon_full_name || ''} (${data.patreon_user_id})` : '미연동'} />
           <Row k="가입일" v={fmtDateOnly(data.created_at)} />
           <Row k="마지막 인게임 접속" v={fmtDateOnly(data.last_seen_at)} />
           <Row k="개인정보 동의 버전" v={data.privacy_consent_version || '레거시/미동의'} />
+          <Row k="연령 확인(만 14세+)" v={data.age_confirmed_at ? `${fmtDateOnly(data.age_confirmed_at)} 확인` : '미확인/레거시'} />
           <Row k="포트폴리오" v={data.portfolio_published ? '공개' : '비공개/없음'} />
           <Row k="게시물 수" v={`${projectCount} 개`} />
           <Row k="쿼터 상태" v={serverData.worldQuotaState} />

@@ -16,15 +16,19 @@ export default function ComplianceClient() {
   const [logins, setLogins] = useState<any | null>(null)
   const [loading, setLoading] = useState(true)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    const [a, b, c, d] = await Promise.all([
+  const fetchRows = useCallback(() => {
+    return Promise.all([
       adminStaffAuditSummary(30), adminConsentStatus(), adminListSweepRuns(), adminLoginSignals(),
-    ])
-    setStaff(a); setConsent(b); setSweeps(c); setLogins(d)
-    setLoading(false)
+    ]).then(([a, b, c, d]) => {
+      setStaff(a);
+      setConsent(b);
+      setSweeps(c);
+      setLogins(d)
+      setLoading(false)
+    })
   }, [])
-  useEffect(() => { load() }, [load])
+  const load = () => { setLoading(true); return fetchRows() }
+  useEffect(() => { fetchRows() }, [fetchRows])
 
   if (loading) {
     return (

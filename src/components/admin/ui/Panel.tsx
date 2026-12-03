@@ -5,7 +5,7 @@ import { cn } from '@/lib/utils'
 
 export function Panel({ className, children }: { className?: string; children: ReactNode }) {
   return (
-    <div className={cn('rounded-xl border border-neutral-200 bg-white shadow-sm', className)}>
+    <div className={cn('min-w-0 rounded-lg border border-neutral-200 bg-white', className)}>
       {children}
     </div>
   )
@@ -27,15 +27,15 @@ export function PanelHeader({
   return (
     <div
       className={cn(
-        'flex items-center justify-between gap-3 border-b border-neutral-200 px-5 py-4',
+        'flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 px-5 py-4',
         className,
       )}
     >
       <div className="flex min-w-0 items-center gap-2.5">
         {icon && <span className="shrink-0 text-neutral-400">{icon}</span>}
         <div className="min-w-0">
-          <h3 className="truncate text-sm font-bold text-neutral-800">{title}</h3>
-          {description && <p className="mt-0.5 text-xs text-neutral-500">{description}</p>}
+          <h3 className="text-sm font-bold text-neutral-800">{title}</h3>
+          {description && <p className="mt-1 text-xs leading-relaxed text-neutral-500">{description}</p>}
         </div>
       </div>
       {action && <div className="shrink-0">{action}</div>}
@@ -51,7 +51,7 @@ export function PanelFooter({ className, children }: { className?: string; child
   return (
     <div
       className={cn(
-        'flex items-center justify-between gap-3 border-t border-neutral-100 bg-neutral-50/60 px-5 py-3 text-xs text-neutral-500',
+        'flex flex-wrap items-center justify-between gap-3 rounded-b-lg border-t border-neutral-100 bg-neutral-50/60 px-5 py-3 text-xs text-neutral-500',
         className,
       )}
     >

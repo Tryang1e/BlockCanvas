@@ -38,10 +38,14 @@ export async function adminForceLogout(userId: string, reason?: string) {
   }
 }
 
-/** 칭호 강제 회수 — 현재 적용 칭호 해제(+선택적으로 보유 해금(Purchase)도 무효화). */
+/**
+ * 칭호 강제 회수 — 현재 적용 칭호 해제(+선택적으로 보유 해금(Purchase)도 무효화).
+ * 🔒 해금 무효화(alsoVoidPurchase)는 유상 구매가치 소멸이라 최종 관리자 전용(정산·환불과 동급).
+ *    칭호 해제 자체는 조정 업무라 스태프도 가능하다.
+ */
 export async function adminRevokeTitle(userId: string, alsoVoidPurchase: boolean, itemKey?: string | null, reason?: string) {
   try {
-    const admin = await requireStaff();
+    const admin = alsoVoidPurchase ? await requireSuperAdmin() : await requireStaff();
     const t = await prisma.profile.findUnique({ where: { id: userId }, select: { creator_name: true, role: true, active_title: true } });
     if (!t) return { error: "대상 회원을 찾을 수 없습니다." };
     await assertCanActOn(t);
@@ -100,7 +104,7 @@ export async function adminBulkUpdateRole(userIds: string[], role: string) {
 export async function adminRecheckGuildMembership(userId: string) {
   try {
     const admin = await requireStaff();
-    if (!isGuildGateEnabled()) return { error: "길드 게이트 미설정(DISCORD_GUILD_ID/BOT_TOKEN 없음) — 확인 불가." };
+    if (!isGuildGateEnabled()) return { error: "디스코드 참여 확인 설정이 없어 상태를 확인할 수 없습니다. (DISCORD_GUILD_ID/BOT_TOKEN 미설정)" };
     const t = await prisma.profile.findUnique({ where: { id: userId }, select: { creator_name: true, discord_id: true, discord_in_guild: true } });
     if (!t) return { error: "대상 회원을 찾을 수 없습니다." };
     if (!t.discord_id) return { error: "Discord 미연동 회원입니다." };
@@ -110,7 +114,7 @@ export async function adminRecheckGuildMembership(userId: string) {
     await audit(admin, "GUILD_RECHECK", userId, `${t.creator_name}: ${t.discord_in_guild ? "재적" : "이탈"} → ${inGuild ? "재적" : "이탈"}${res.changed ? " (보정됨)" : " (일치)"}`);
     revalidatePath(`/adminpage/users/${userId}`);
     revalidatePath("/adminpage/members");
-    return { success: true, inGuild, changed: res.changed, message: `현재 상태: ${inGuild ? "길드 재적 중" : "길드 이탈"}${res.changed ? " — 플래그/권한을 보정했습니다." : " — 기록과 일치합니다."}` };
+    return { success: true, inGuild, changed: res.changed, message: `현재 상태: ${inGuild ? "디스코드 참여 중" : "디스코드 이탈"}${res.changed ? " — 플래그/권한을 보정했습니다." : " — 기록과 일치합니다."}` };
   } catch (e: unknown) {
     return { error: e instanceof Error ? e.message : "조회 실패(레이트리밋/네트워크)" };
   }

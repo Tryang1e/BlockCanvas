@@ -6,6 +6,8 @@ import { requireSuperAdmin } from "@/lib/admin-auth";
 import { chargeCoins, syncSubscription } from "@/lib/minecraft";
 import { logCoinAward } from "@/lib/economyConfig";
 import { evaluateQuota } from "@/lib/worldQuotaEnforcement";
+import { resolveSubGrantedRole, latestSubscriptionUntil } from "@/lib/subscription";
+import { pushWebRoleToLp, evaluateBuildAccess } from "@/lib/roleSync";
 
 // 어드민 경제 통제 — 지급(adminGrants)의 반대편: 회수(clawback)와 구독 조정(해지/만료일 설정).
 // 🔒 requireSuperAdmin — 무상 가치의 발행/회수는 최종 관리자 전용(C-2 대칭).
@@ -65,75 +67,126 @@ export async function clawbackCoinsFromUser(userId: string, amount: number, reas
 }
 
 /**
- * 구독 조정 — 즉시 해지(revoke) 또는 만료일 직접 설정(expiry).
- * 구독 혜택으로 승격된(role_granted_by_sub) creator 는 구독이 사라지면 user 로 강등(게이트만 닫힘, 데이터 보존).
- * 마크 연동 시 인게임 구독 권한도 동기화(best-effort).
+ * 구독 조정 — 즉시 해지(revoke)·만료일 직접 설정(expiry)·기간 차감(deduct, 오지급 회수용).
+ *  - tier: 조정 대상 클럭. "full"=프리미엄(subscription_until, 기본) / "lite"=라이트(lite_subscription_until).
+ *  - deduct: 현재 만료일에서 N일을 빼서 잘못 부여된 기간만 정밀 회수한다(정당하게 쌓인 잔여 기간은 보존).
+ *    남은 기간보다 크게 차감하면 즉시 만료와 동일하게 동작한다.
+ * 구독 혜택으로 승격된(role_granted_by_sub) 계정은 조정 후 두 클럭으로 역할을 재판정한다(resolveSubGrantedRole):
+ *  프리미엄 활성=creator / 라이트만 활성=lite / 둘 다 만료=user 강등(게이트만 닫힘, 데이터 보존).
+ *  만료일 '연장' 부여 시 일반 user 도 해당 구독 역할로 승격된다(결제 혜택과 동일 규칙).
+ * 마크 연동 시 인게임 구독 권한(프리미엄 클럭 기준)도 동기화(best-effort).
+ * value: expiry 모드=만료일 ISO 문자열, deduct 모드=차감 일수(number).
  */
 export async function setSubscriptionForUser(
   userId: string,
-  mode: "revoke" | "expiry",
-  expiryIso?: string | null,
+  mode: "revoke" | "expiry" | "deduct",
+  value?: string | number | null,
   reason?: string | null,
+  tier: "full" | "lite" = "full",
 ) {
   try {
     const admin = await requireSuperAdmin();
     const t = await prisma.profile.findUnique({
       where: { id: userId },
-      select: { id: true, creator_name: true, role: true, role_granted_by_sub: true, minecraft_uuid: true, subscription_until: true },
+      select: { id: true, creator_name: true, role: true, role_granted_by_sub: true, minecraft_uuid: true, subscription_until: true, lite_subscription_until: true },
     });
     if (!t) return { error: "대상 회원을 찾을 수 없습니다." };
 
+    const tierLabel = tier === "lite" ? "라이트" : "프리미엄";
+    const curUntil = tier === "lite" ? t.lite_subscription_until : t.subscription_until;
+
     let until: Date | null;
+    let deductDays = 0;
     if (mode === "revoke") {
       until = null;
+    } else if (mode === "deduct") {
+      deductDays = Math.floor(Number(value));
+      if (!Number.isFinite(deductDays) || deductDays <= 0) return { error: "차감할 일수가 올바르지 않습니다." };
+      if (deductDays > 3650) return { error: "1회 차감 한도(3,650일)를 초과했습니다." };
+      if (!curUntil || curUntil.getTime() <= Date.now()) return { error: `${tierLabel} 구독 중이 아니라서 차감할 기간이 없습니다.` };
+      until = new Date(curUntil.getTime() - deductDays * 24 * 60 * 60 * 1000);
     } else {
-      const d = expiryIso ? new Date(expiryIso) : null;
+      const d = typeof value === "string" && value ? new Date(value) : null;
       if (!d || Number.isNaN(d.getTime())) return { error: "만료일이 올바르지 않습니다." };
       until = d;
     }
 
-    const nowSubscribed = until != null && until.getTime() > Date.now();
-    const demote = !nowSubscribed && !!t.role_granted_by_sub && (t.role || "").toLowerCase() === "creator";
+    // 조정 후의 두 클럭 → 구독 승격 역할 재판정. 원래 크리에이터(role_granted_by_sub=false)는 role 불변,
+    // 단 일반 user 에게 구독을 '부여'(활성 만료일 설정)한 경우는 해당 역할로 승격(+표식).
+    const newFull = tier === "lite" ? t.subscription_until : until;
+    const newLite = tier === "lite" ? until : t.lite_subscription_until;
+    const desired = resolveSubGrantedRole(newFull, newLite);
+    const curRole = (t.role || "").toLowerCase();
+    let roleData: { role?: string; role_granted_by_sub?: boolean } = {};
+    if (t.role_granted_by_sub) {
+      if (curRole === "creator" || curRole === "lite") {
+        const target = desired ?? "user";
+        if (curRole !== target) roleData = { role: target, ...(desired == null ? { role_granted_by_sub: false } : {}) };
+      } else {
+        roleData = { role_granted_by_sub: false }; // 유기적 승급(official 등)에 표식만 남은 케이스 — 표식 해제
+      }
+    } else if (curRole === "user" && desired != null) {
+      roleData = { role: desired, role_granted_by_sub: true }; // 어드민 부여 = 결제와 동일 혜택(승격+표식)
+    }
+    const demote = roleData.role === "user";
 
     await prisma.profile.update({
       where: { id: t.id },
-      data: { subscription_until: until, ...(demote ? { role: "user", role_granted_by_sub: false } : {}) },
+      data: {
+        ...(tier === "lite" ? { lite_subscription_until: until } : { subscription_until: until }),
+        ...roleData,
+      },
     });
     try { await evaluateQuota(t.id); } catch { /* 쿼터 평가 실패 무시 */ }
     if (t.minecraft_uuid) {
-      try { await syncSubscription(t.minecraft_uuid, nowSubscribed ? until : null); } catch { /* 인게임 동기화 실패 무시 */ }
+      // 구독자 표식 — 두 클럭 중 더 먼 만료일까지(둘 다 만료면 해제).
+      const marker = latestSubscriptionUntil(newFull, newLite);
+      const markerActive = marker != null && marker.getTime() > Date.now();
+      try { await syncSubscription(t.minecraft_uuid, markerActive ? marker : null); } catch { /* 인게임 동기화 실패 무시 */ }
+      // 인게임 역할도 조정 결과를 따라간다. user 로 강등된 경우엔 3종 인증 상태로 builder/default 를 재판정.
+      if (roleData.role && roleData.role !== "user") await pushWebRoleToLp(t.minecraft_uuid, roleData.role);
     }
+    if (demote) await evaluateBuildAccess(t.id).catch(() => {});
 
+    const actionName =
+      mode === "revoke" ? "ADMIN_REVOKE_SUBSCRIPTION" : mode === "deduct" ? "ADMIN_DEDUCT_SUBSCRIPTION" : "ADMIN_SET_SUBSCRIPTION";
+    const roleNote = roleData.role ? ` · 역할 ${t.role} → ${roleData.role}` : "";
+    const actionLabel =
+      mode === "revoke" ? `${tierLabel} 즉시 해지` : mode === "deduct" ? `${tierLabel} 기간 차감 -${deductDays}일 → ${until?.toISOString()}` : `${tierLabel} 만료일 설정 ${until?.toISOString()}`;
     await prisma.creatorLog
       .create({
         data: {
           creator_name: t.creator_name,
-          action: mode === "revoke" ? "ADMIN_REVOKE_SUBSCRIPTION" : "ADMIN_SET_SUBSCRIPTION",
+          action: actionName,
           target_id: until ? until.toISOString() : "",
-          details:
-            (mode === "revoke" ? "구독 즉시 해지" : `만료일 설정 ${until?.toISOString()}`) +
-            (demote ? " · creator→user 강등" : "") +
-            (reason ? ` · ${reason}` : ""),
+          details: actionLabel + roleNote + (reason ? ` · ${reason}` : ""),
         },
       })
       .catch(() => {});
+    const nowSubscribed = until != null && until.getTime() > Date.now();
     await prisma.notification
       .create({
         data: {
           recipient_id: t.id,
           sender_name: admin,
           category: "coin",
-          title: mode === "revoke" ? "구독이 해지되었습니다" : "구독 기간이 조정되었습니다",
+          title: mode === "revoke" ? `${tierLabel} 구독이 해지되었습니다` : mode === "deduct" ? `${tierLabel} 구독 기간이 회수되었습니다` : `${tierLabel} 구독 기간이 조정되었습니다`,
           body:
             mode === "revoke"
-              ? `구독이 해지되었습니다.${reason ? `\n사유: ${reason}` : ""}`
-              : `구독 만료일이 ${until?.toLocaleString("ko-KR")}(으)로 조정되었습니다.${reason ? `\n사유: ${reason}` : ""}`,
+              ? `${tierLabel} 구독이 해지되었습니다.${reason ? `\n사유: ${reason}` : ""}`
+              : mode === "deduct"
+                ? `${tierLabel} 구독 기간 ${deductDays}일이 회수되었습니다.${nowSubscribed ? `\n남은 만료일: ${until?.toLocaleString("ko-KR")}` : `\n${tierLabel} 구독이 만료 처리되었습니다.`}${reason ? `\n사유: ${reason}` : ""}`
+                : `${tierLabel} 구독 만료일이 ${until?.toLocaleString("ko-KR")}(으)로 조정되었습니다.${reason ? `\n사유: ${reason}` : ""}`,
         },
       })
       .catch(() => {});
-    await audit(admin, "SET_SUBSCRIPTION", t.id, `${t.creator_name} ${mode === "revoke" ? "해지" : until?.toISOString()}${demote ? " (강등)" : ""}`);
+    await audit(admin, "SET_SUBSCRIPTION", t.id, `${t.creator_name} [${tierLabel}] ${mode === "revoke" ? "해지" : mode === "deduct" ? `-${deductDays}일` : until?.toISOString()}${demote ? " (강등)" : ""}${reason ? ` · ${reason}` : ""}`);
     revalidatePath(`/adminpage/users/${userId}`);
-    return { success: true, message: mode === "revoke" ? "구독을 해지했습니다." : "구독 만료일을 설정했습니다." };
+    return {
+      success: true,
+      message:
+        mode === "revoke" ? `${tierLabel} 구독을 해지했습니다.` : mode === "deduct" ? `${tierLabel} 구독 기간 ${deductDays}일을 회수했습니다.` : `${tierLabel} 구독 만료일을 설정했습니다.`,
+    };
   } catch (e: unknown) {
     return { error: e instanceof Error ? e.message : "서버 처리 중 문제가 발생했습니다." };
   }

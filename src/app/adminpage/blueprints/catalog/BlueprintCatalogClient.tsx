@@ -18,7 +18,7 @@ function statusBadge(s: string) {
   return <Badge tone="success" dot>공개</Badge>
 }
 
-export default function BlueprintCatalogClient() {
+export default function BlueprintCatalogClient({ canSuper }: { canSuper: boolean }) {
   const { open: openUser } = useAdminUserModal()
   const [posts, setPosts] = useState<Post[]>([])
   const [loading, setLoading] = useState(true)
@@ -32,17 +32,16 @@ export default function BlueprintCatalogClient() {
   const [pageCount, setPageCount] = useState(1)
   const [total, setTotal] = useState(0)
 
-  const load = useCallback(async (p: number) => {
-    setLoading(true)
-    try {
-      const res = await adminListBlueprints({ q, status, paid, page: p })
+  const fetchRows = useCallback((p: number) => {
+    return adminListBlueprints({ q, status, paid, page: p }).then((res) => {
       if (res.success) {
         setPosts(res.posts as Post[]); setPageCount(res.pageCount); setTotal(res.total); setPage(res.page)
       } else setMsg({ ok: false, text: res.error || '목록을 불러오지 못했습니다.' })
-    } finally { setLoading(false) }
+    }).finally(() => { setLoading(false) })
   }, [q, status, paid])
+  const load = (p: number) => { setLoading(true); return fetchRows(p) }
 
-  useEffect(() => { load(1) }, [status, paid, load])
+  useEffect(() => { fetchRows(1) }, [status, paid, fetchRows])
 
   async function toggleFeatured(p: Post) {
     setBusy(p.id); setMsg(null)
@@ -71,7 +70,7 @@ export default function BlueprintCatalogClient() {
 
   const segBtn = (val: string, cur: string, set: (v: string) => void, label: string) => (
     <button
-      onClick={() => set(val)}
+      onClick={() => { if (val !== cur) { setLoading(true); set(val) } }}
       className={`rounded-md px-3 py-1 text-xs font-bold transition-colors ${cur === val ? 'bg-neutral-900 text-white' : 'text-neutral-500 hover:bg-neutral-100'}`}
     >
       {label}
@@ -101,7 +100,7 @@ export default function BlueprintCatalogClient() {
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
               <input
                 value={q}
-                onChange={(e) => setQ(e.target.value)}
+                onChange={(e) => { setLoading(true); setQ(e.target.value) }}
                 placeholder="제목·작성자 검색"
                 className="w-52 rounded-lg border border-neutral-300 py-2 pl-8 pr-3 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
@@ -169,9 +168,12 @@ export default function BlueprintCatalogClient() {
                       <EyeOff className="h-3.5 w-3.5" /> 숨김
                     </Button>
                   ) : null}
-                  <Button size="sm" variant="danger" onClick={() => moderate(p, 'remove')} disabled={busy === p.id || p.status === 'removed'}>
-                    {busy === p.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
-                  </Button>
+                  {/* 영구제거(행+파일+디스코드 스레드)는 최종 관리자 전용 — 스태프는 숨김까지. */}
+                  {canSuper && (
+                    <Button size="sm" variant="danger" onClick={() => moderate(p, 'remove')} disabled={busy === p.id || p.status === 'removed'}>
+                      {busy === p.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                    </Button>
+                  )}
                 </div>
               </li>
             ))}

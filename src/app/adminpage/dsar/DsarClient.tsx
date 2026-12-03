@@ -24,15 +24,14 @@ export default function DsarClient() {
   const [showNew, setShowNew] = useState(false)
   const [form, setForm] = useState({ email: '', type: 'access', detail: '' })
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    try {
-      const res = await adminListDsar()
+  const fetchRows = useCallback(() => {
+    return adminListDsar().then((res) => {
       if (res.success) setRequests(res.requests as Req[])
       else setMsg({ ok: false, text: res.error || '조회 실패' })
-    } finally { setLoading(false) }
+    }).finally(() => { setLoading(false) })
   }, [])
-  useEffect(() => { load() }, [load])
+  const load = () => { setLoading(true); return fetchRows() }
+  useEffect(() => { fetchRows() }, [fetchRows])
 
   async function create() {
     if (!form.email.trim()) { setMsg({ ok: false, text: '요청자 이메일을 입력하세요.' }); return }

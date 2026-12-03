@@ -46,17 +46,19 @@ export default function TransferMonitorClient() {
   const [auto, setAuto] = useState(true)
   const timer = useRef<ReturnType<typeof setInterval> | null>(null)
 
-  const load = useCallback(async () => {
-    const res = await adminGetTransferStats()
-    if (res.success) setData(res)
-    setLoading(false)
+  const fetchRows = useCallback(() => {
+    return adminGetTransferStats().then((res) => {
+      if (res.success) setData(res)
+      setLoading(false)
+    })
   }, [])
+  const load = () => {  return fetchRows() }
 
   useEffect(() => {
-    load()
-    if (auto) { timer.current = setInterval(load, 3000) }
+    fetchRows()
+    if (auto) { timer.current = setInterval(fetchRows, 3000) }
     return () => { if (timer.current) clearInterval(timer.current) }
-  }, [auto, load])
+  }, [auto, fetchRows])
 
   return (
     <div>

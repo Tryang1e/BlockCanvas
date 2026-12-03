@@ -13,16 +13,15 @@ export default function BroadcastRecall() {
   const [busy, setBusy] = useState<string | null>(null)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    try {
-      const res = await adminListRecentBroadcasts()
+  const fetchRows = useCallback(() => {
+    return adminListRecentBroadcasts().then((res) => {
       if (res.success) setRows(res.broadcasts as Broadcast[])
       else setMsg({ ok: false, text: res.error || '조회 실패' })
-    } finally { setLoading(false) }
+    }).finally(() => { setLoading(false) })
   }, [])
+  const load = () => { setLoading(true); return fetchRows() }
 
-  useEffect(() => { load() }, [load])
+  useEffect(() => { fetchRows() }, [fetchRows])
 
   async function recall(b: Broadcast) {
     if (!confirm(`'${b.title}' 공지를 전 수신자(${b.count}명)에게서 회수(삭제)할까요? 되돌릴 수 없습니다.`)) return

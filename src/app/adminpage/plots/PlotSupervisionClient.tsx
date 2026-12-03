@@ -7,7 +7,7 @@ import { AdminPageHeader, Panel, PanelHeader, Button, Badge, EmptyState, TableSh
 import { useAdminUserModal } from '@/components/admin/AdminUserModal'
 
 type Auction = { cacheId: string; plotId: string; world: string; alias: string | null; price: number; ownerId: string; ownerName: string }
-type Transfer = { id: string; plotId: string; world: string; target: string; fromId: string; fromName: string; at: number }
+type Transfer = { id: string; plotId: string; world: string; target: string; targetUuid: string | null; fromId: string; fromName: string; at: number }
 
 export default function PlotSupervisionClient() {
   const { open: openUser } = useAdminUserModal()
@@ -17,15 +17,14 @@ export default function PlotSupervisionClient() {
   const [busy, setBusy] = useState<string | null>(null)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    try {
-      const res = await adminListPlotSupervision()
+  const fetchRows = useCallback(() => {
+    return adminListPlotSupervision().then((res) => {
       if (res.success) { setAuctions(res.auctions as Auction[]); setTransfers(res.transfers as Transfer[]) }
       else setMsg({ ok: false, text: res.error || '조회 실패' })
-    } finally { setLoading(false) }
+    }).finally(() => { setLoading(false) })
   }, [])
-  useEffect(() => { load() }, [load])
+  const load = () => { setLoading(true); return fetchRows() }
+  useEffect(() => { fetchRows() }, [fetchRows])
 
   async function cancel(a: Auction) {
     if (!confirm(`플롯 ${a.plotId}(${a.ownerName})의 경매(${a.price.toLocaleString()}코인)를 강제 취소할까요?`)) return
@@ -92,7 +91,10 @@ export default function PlotSupervisionClient() {
                       <Td className="text-sm font-semibold text-neutral-700">{t.plotId}</Td>
                       <Td className="text-xs text-neutral-500">{t.world}</Td>
                       <Td><button onClick={() => openUser({ id: t.fromId })} className="inline-flex items-center gap-1 text-xs font-semibold text-neutral-700 hover:text-blue-600 hover:underline"><UserRound className="h-3 w-3" />{t.fromName}</button></Td>
-                      <Td><Badge tone="neutral">{t.target}</Badge></Td>
+                      <Td>
+                        <Badge tone="neutral">{t.target}</Badge>
+                        <span className="mt-1 block font-mono text-[10px] text-neutral-400">{t.targetUuid || '레거시 이름-only'}</span>
+                      </Td>
                       <Td className="whitespace-nowrap text-xs text-neutral-400">{new Date(t.at).toLocaleString('ko-KR')}</Td>
                     </Tr>
                   ))}

@@ -6,11 +6,11 @@ import type { BadgeTone } from './Badge'
 
 const ICON_TONE: Record<BadgeTone, string> = {
   neutral: 'bg-neutral-100 text-neutral-500',
-  primary: 'bg-blue-50 text-blue-600',
+  primary: 'bg-neutral-100 text-neutral-700',
   success: 'bg-emerald-50 text-emerald-600',
   warning: 'bg-amber-50 text-amber-600',
   danger: 'bg-rose-50 text-rose-600',
-  info: 'bg-indigo-50 text-indigo-600',
+  info: 'bg-slate-100 text-slate-600',
   purple: 'bg-purple-50 text-purple-600',
   teal: 'bg-teal-50 text-teal-600',
   orange: 'bg-orange-50 text-orange-600',
@@ -34,14 +34,14 @@ export function StatCard({
   return (
     <div
       className={cn(
-        'flex items-start gap-4 rounded-xl border border-neutral-200 bg-white p-5 shadow-sm',
+        'flex min-w-0 items-start gap-3 rounded-lg border border-neutral-200 bg-white p-5',
         className,
       )}
     >
       {icon && (
         <span
           className={cn(
-            'flex h-10 w-10 shrink-0 items-center justify-center rounded-lg',
+            'hidden h-9 w-9 shrink-0 items-center justify-center rounded-md sm:flex',
             ICON_TONE[tone],
           )}
         >
@@ -50,10 +50,10 @@ export function StatCard({
       )}
       <div className="min-w-0">
         <div className="text-xs font-semibold text-neutral-500">{label}</div>
-        <div className="mt-1 bc-stat-num text-2xl font-bold tracking-tight tabular-nums text-neutral-900">
+        <div className="mt-1.5 bc-stat-num break-words text-2xl font-bold tracking-tight tabular-nums text-neutral-900">
           {value}
         </div>
-        {hint && <div className="mt-0.5 text-xs text-neutral-400">{hint}</div>}
+        {hint && <div className="mt-1.5 text-xs leading-relaxed text-neutral-500">{hint}</div>}
       </div>
     </div>
   )
@@ -70,9 +70,9 @@ export function StatGrid({
 }) {
   const colClass =
     cols === 2
-      ? 'sm:grid-cols-2'
+      ? 'grid-cols-1 sm:grid-cols-2'
       : cols === 4
-        ? 'sm:grid-cols-2 lg:grid-cols-4'
-        : 'sm:grid-cols-3'
-  return <div className={cn('grid grid-cols-1 gap-4', colClass, className)}>{children}</div>
+        ? 'grid-cols-2 lg:grid-cols-4'
+        : 'grid-cols-1 sm:grid-cols-3'
+  return <div className={cn('grid gap-4', colClass, className)}>{children}</div>
 }

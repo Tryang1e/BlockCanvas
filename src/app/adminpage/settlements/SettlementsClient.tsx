@@ -44,25 +44,23 @@ export default function SettlementsClient() {
   const [pageCount, setPageCount] = useState(1)
   const [total, setTotal] = useState(0)
 
-  const loadIntents = useCallback(async () => {
-    setIntentsLoading(true)
-    try {
-      const res = await adminListChargeIntents()
+  const fetchIntents = useCallback(() => {
+    return adminListChargeIntents().then((res) => {
       if (res.success) setIntents(res.intents as Intent[])
       else setMsg({ ok: false, text: res.error || '림보 목록 조회 실패' })
-    } finally { setIntentsLoading(false) }
+    }).finally(() => { setIntentsLoading(false) })
   }, [])
+  const loadIntents = () => { setIntentsLoading(true); return fetchIntents() }
 
-  const loadPurchases = useCallback(async (p: number) => {
-    setPurchasesLoading(true)
-    try {
-      const res = await adminListBlueprintPurchases({ q, page: p })
+  const fetchPurchases = useCallback((p: number) => {
+    return adminListBlueprintPurchases({ q, page: p }).then((res) => {
       if (res.success) { setPurchases(res.purchases as Purchase[]); setPage(res.page); setPageCount(res.pageCount); setTotal(res.total) }
       else setMsg({ ok: false, text: res.error || '판매 원장 조회 실패' })
-    } finally { setPurchasesLoading(false) }
+    }).finally(() => { setPurchasesLoading(false) })
   }, [q])
+  const loadPurchases = (p: number) => { setPurchasesLoading(true); return fetchPurchases(p) }
 
-  useEffect(() => { loadIntents(); loadPurchases(1) }, [loadIntents, loadPurchases])
+  useEffect(() => { fetchIntents(); fetchPurchases(1) }, [fetchIntents, fetchPurchases])
 
   async function resolveIntent(it: Intent, action: 'refund' | 'dismiss') {
     if (action === 'refund') {
@@ -168,7 +166,7 @@ export default function SettlementsClient() {
             <form onSubmit={(e) => { e.preventDefault(); loadPurchases(1) }} className="flex items-center gap-2">
               <div className="relative">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
-                <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="제목·구매자·판매자" className="w-44 rounded-lg border border-neutral-300 py-1.5 pl-8 pr-3 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                <input value={q} onChange={(e) => { setIntentsLoading(true); setPurchasesLoading(true); setQ(e.target.value) }} placeholder="제목·구매자·판매자" className="w-44 rounded-lg border border-neutral-300 py-1.5 pl-8 pr-3 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500" />
               </div>
               <Button size="sm" variant="secondary" type="submit">검색</Button>
             </form>

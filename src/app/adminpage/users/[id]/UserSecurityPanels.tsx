@@ -128,9 +128,12 @@ export default function UserSecurityPanels({
               <Button size="sm" variant="secondary" onClick={() => revokeTitle(false)} disabled={busy === 'title' || !activeTitle}>
                 칭호 해제
               </Button>
-              <Button size="sm" variant="danger" onClick={() => revokeTitle(true)} disabled={busy === 'title' || (!activeTitle && purchases.length === 0)}>
-                해제 + 해금 무효화
-              </Button>
+              {/* 해금(구매) 무효화는 유상 가치 소멸 — 최종 관리자 전용(서버 requireSuperAdmin 과 짝). */}
+              {canSuper && (
+                <Button size="sm" variant="danger" onClick={() => revokeTitle(true)} disabled={busy === 'title' || (!activeTitle && purchases.length === 0)}>
+                  해제 + 해금 무효화
+                </Button>
+              )}
             </div>
             {purchases.length > 0 && (
               <div className="mt-3 space-y-1">

@@ -5,8 +5,9 @@ import { revalidatePath } from "next/cache";
 import { requireSuperAdmin } from "@/lib/admin-auth";
 import { awardCoins, syncSubscription } from "@/lib/minecraft";
 import { logCoinAward, getEconomyConfig } from "@/lib/economyConfig";
-import { extendSubscriptionUntil } from "@/lib/subscription";
+import { extendSubscriptionUntil, deferLiteAfterPremium, latestSubscriptionUntil } from "@/lib/subscription";
 import { evaluateQuota } from "@/lib/worldQuotaEnforcement";
+import { pushWebRoleToLp } from "@/lib/roleSync";
 
 // 어드민 지급/선물(코인·구독권·플롯 확장권). 모든 액션은 userIds[] 를 받아 1:1(1명)·1:n(다중) 을 통합 처리한다.
 // 🔒 requireSuperAdmin(최종관리자 admin 전용) 게이트 — 무상 가치(코인/구독/플롯) 발행은 매니저에게 열지 않는다
@@ -64,8 +65,8 @@ export async function grantCoinsToUsers(userIds: string[], amount: number, reaso
 }
 
 /**
- * 구독권 선물(다중) — 무료. 구독권 1장 = 경제설정 subscriptionDays(기본 30)일. periods 장 만큼 subscription_until 을 누적 연장한다.
- * role=user 는 creator 로 승격(구독 혜택, role_granted_by_sub 표식). 쿼터 재평가 + 마크 연동 시 인게임 구독권 동기화(best-effort).
+ * 구독권(프리미엄) 선물(다중) — 무료. 구독권 1장 = 경제설정 subscriptionDays(기본 30)일. periods 장 만큼 subscription_until 을 누적 연장한다.
+ * role=user/lite 는 creator 로 승격(구독 혜택, role_granted_by_sub 표식). 쿼터 재평가 + 마크 연동 시 인게임 구독권 동기화(best-effort).
  */
 export async function grantSubscriptionToUsers(userIds: string[], periods: number, reason?: string): Promise<GrantResult> {
   try {
@@ -81,21 +82,31 @@ export async function grantSubscriptionToUsers(userIds: string[], periods: numbe
 
     const targets = await prisma.profile.findMany({
       where: { id: { in: ids } },
-      select: { id: true, creator_name: true, role: true, minecraft_uuid: true, subscription_until: true },
+      select: { id: true, creator_name: true, role: true, minecraft_uuid: true, subscription_until: true, lite_subscription_until: true },
     });
     const errors: { name: string; error: string }[] = [];
     let ok = 0;
     for (const t of targets) {
       const until = extendSubscriptionUntil(t.subscription_until, days);
-      const promote = (t.role || "").toLowerCase() === "user";
+      // 프리미엄 뒤에 줄 서 있던 라이트 잔여는 같은 일수만큼 뒤로 민다 — 선물 기간 동안 라이트가 소멸하지 않게(두 클럭 직렬화).
+      const liteShift = deferLiteAfterPremium(t.lite_subscription_until, t.subscription_until, days);
+      const promote = ["user", "lite"].includes((t.role || "").toLowerCase()); // 라이트 이용자도 프리미엄 선물 시 creator 승격(라이트 클럭은 잔여 폴백 보존)
       try {
         await prisma.profile.update({
           where: { id: t.id },
-          data: { subscription_until: until, ...(promote ? { role: "creator", role_granted_by_sub: true } : {}) },
+          data: {
+            subscription_until: until,
+            ...(liteShift ? { lite_subscription_until: liteShift } : {}),
+            ...(promote ? { role: "creator", role_granted_by_sub: true } : {}),
+          },
         });
       } catch { errors.push({ name: t.creator_name, error: "구독 처리 실패" }); continue; }
       try { await evaluateQuota(t.id); } catch { /* 쿼터 평가 실패는 무시 */ }
-      if (t.minecraft_uuid) { try { await syncSubscription(t.minecraft_uuid, until); } catch { /* 인게임 동기화 실패는 무시(웹 구독 유효) */ } }
+      if (t.minecraft_uuid) {
+        // 구독자 표식은 두 클럭 중 더 먼 만료일까지. 승격했으면 인게임 역할(LP creator)도 함께 부여.
+        try { await syncSubscription(t.minecraft_uuid, latestSubscriptionUntil(until, liteShift ?? t.lite_subscription_until)); } catch { /* 인게임 동기화 실패는 무시(웹 구독 유효) */ }
+        if (promote) await pushWebRoleToLp(t.minecraft_uuid, "creator");
+      }
       await prisma.creatorLog.create({
         data: { creator_name: t.creator_name, action: "ADMIN_GIFT_SUBSCRIPTION", target_id: until.toISOString(), details: `+${days}일 (구독권 ${n}장) · ${reason || "관리자 선물"}` },
       }).catch(() => {});

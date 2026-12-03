@@ -16,7 +16,7 @@ export default async function AdminSettingsPage() {
   const settings = await prisma.siteSetting.findMany()
 
   // Convert settings array to object for easier consumption
-  const settingsObj = settings.reduce((acc: Record<string, string>, curr: any) => {
+  const settingsObj = settings.reduce((acc: Record<string, string>, curr) => {
     acc[curr.key] = curr.value
     return acc
   }, {} as Record<string, string>)

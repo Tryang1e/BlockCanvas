@@ -6,7 +6,7 @@ import { cn } from '@/lib/utils'
 
 export function TableShell({ className, children }: { className?: string; children: ReactNode }) {
   return (
-    <div className={cn('overflow-x-auto', className)}>
+    <div className={cn('max-w-full overflow-x-auto overscroll-x-contain', className)} role="region" aria-label="관리 목록 — 좌우로 스크롤할 수 있습니다" tabIndex={0}>
       <table className="w-full border-collapse text-left text-sm">{children}</table>
     </div>
   )
@@ -46,7 +46,7 @@ export function Tbody({ children }: { children: ReactNode }) {
 }
 
 export function Tr({ className, children }: { className?: string; children: ReactNode }) {
-  return <tr className={cn('transition-colors hover:bg-neutral-50/70', className)}>{children}</tr>
+  return <tr className={cn('transition-colors duration-150 hover:bg-neutral-50/70 focus-within:bg-neutral-50/70 motion-reduce:transition-none', className)}>{children}</tr>
 }
 
 export function Td({

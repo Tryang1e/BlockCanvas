@@ -1,5 +1,6 @@
 import { prisma } from '@/lib/prisma'
 import { Activity } from 'lucide-react'
+import AdminUserButton from '@/components/admin/AdminUserButton'
 import { AdminPageHeader, Panel, PanelHeader, EmptyState, TableShell, Thead, Th, Tbody, Tr, Td } from '@/components/admin/ui'
 
 export const dynamic = 'force-dynamic'
@@ -40,14 +41,10 @@ export default async function AdminCreatorLogsPage() {
                     {new Date(log.created_at).toLocaleString('ko-KR', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}
                   </Td>
                   <Td>
-                    <a
-                      href={`https://${log.creator_name}.craftopia.work`}
-                      target="_blank"
-                      rel="noopener noreferrer"
+                    <AdminUserButton
+                      name={log.creator_name}
                       className="inline-flex items-center gap-1.5 rounded-md bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 ring-1 ring-inset ring-blue-200 transition-colors hover:bg-blue-100 hover:underline"
-                    >
-                      {log.creator_name}
-                    </a>
+                    />
                   </Td>
                   <Td>
                     <span className="text-xs font-semibold tracking-wide text-neutral-700">

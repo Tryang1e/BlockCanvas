@@ -103,17 +103,18 @@ export default function BlocklistClient() {
   const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    const r = await listBlocksAction();
-    if ("success" in r && r.success) setBlocks(r.blocks as Block[]);
+  const fetchRows = useCallback(() => {
+    return listBlocksAction().then((r) => {
+      if ("success" in r && r.success) setBlocks(r.blocks as Block[]);
     else setToast({ type: "error", text: ("error" in r && r.error) || "목록을 불러오지 못했습니다." });
-    setLoading(false);
+      setLoading(false);
+    })
   }, []);
+  const load = () => { setLoading(true); return fetchRows() }
 
   useEffect(() => {
-    load();
-  }, [load]);
+    fetchRows();
+  }, [fetchRows]);
 
   const doLookup = async () => {
     if (!value.trim()) return;

@@ -4,8 +4,7 @@ import Link from 'next/link'
 import { ArrowLeft } from 'lucide-react'
 import { getEconomyBalance, getPlaytimeMinutes } from '@/lib/minecraft'
 import { playerSchematicsBytes, countSchematics } from '@/lib/schematics'
-import { effectiveQuotaBytes, formatBytes } from '@/lib/worldQuota'
-import { subscriptionQuotaBonus } from '@/lib/subscription'
+import { getWorldQuotaBytes, formatBytes } from '@/lib/worldQuota'
 import { getModerationState } from '@/lib/moderation'
 import { currentAdminRole } from '@/lib/admin-auth'
 import { isSuperAdmin } from '@/lib/roles'
@@ -29,7 +28,7 @@ export default async function AdminUserDetailPage({ params }: { params: Promise<
   const viewerRole = await currentAdminRole()
   const canSuper = isSuperAdmin(viewerRole)
 
-  const [projectCount, plots, worlds, modLogs, coinLedger, purchases, notifications, sentInquiries] = await Promise.all([
+  const [projectCount, plots, worlds, modLogs, coinLedger, purchases, notifications, subLogs, sentInquiries] = await Promise.all([
     prisma.project.count({ where: { creator_id: id } }),
     prisma.minecraftPlot.findMany({ where: { owner_id: id }, orderBy: { updated_at: 'desc' } }),
     prisma.minecraftWorld.findMany({ where: { owner_id: id }, orderBy: { created_at: 'desc' } }),
@@ -37,6 +36,15 @@ export default async function AdminUserDetailPage({ params }: { params: Promise<
     prisma.coinAward.findMany({ where: { profile_id: id }, orderBy: { created_at: 'desc' }, take: 40 }),
     prisma.purchase.findMany({ where: { profile_id: id }, orderBy: { created_at: 'desc' } }),
     prisma.notification.findMany({ where: { recipient_id: id }, orderBy: { created_at: 'desc' }, take: 20 }),
+    // 구독 부여/조정 전체 이력 — 소스(Patreon·코인구매·관리자)별로 언제 얼마나 쌓였는지 감사용.
+    prisma.creatorLog.findMany({
+      where: {
+        creator_name: profile.creator_name,
+        action: { in: ['PATREON_SUBSCRIPTION', 'SHOP_SUBSCRIPTION', 'SHOP_LITE_SUBSCRIPTION', 'ADMIN_GIFT_SUBSCRIPTION', 'ADMIN_REVOKE_SUBSCRIPTION', 'ADMIN_SET_SUBSCRIPTION', 'ADMIN_DEDUCT_SUBSCRIPTION', 'SUB_SWEEP'] },
+      },
+      orderBy: { created_at: 'desc' },
+      take: 30,
+    }),
     profile.email
       ? prisma.contactMessage.findMany({
           where: { email: profile.email },
@@ -74,7 +82,7 @@ export default async function AdminUserDetailPage({ params }: { params: Promise<
 
   const worldBytes = worlds.reduce((s, w) => s + Number(w.size_bytes), 0)
   const usedBytes = worldBytes + schemBytes
-  const quotaTotal = effectiveQuotaBytes(profile.role, subscriptionQuotaBonus(profile.subscription_until))
+  const quotaTotal = getWorldQuotaBytes(profile.role)
   const unlimited = !Number.isFinite(quotaTotal)
 
   const st = getModerationState(profile)
@@ -91,8 +99,12 @@ export default async function AdminUserDetailPage({ params }: { params: Promise<
     discord_username: profile.discord_username,
     minecraft_uuid: profile.minecraft_uuid,
     minecraft_username: profile.minecraft_username,
+    minecraft_nick: profile.minecraft_nick,
+    patreon_user_id: profile.patreon_user_id,
+    patreon_full_name: profile.patreon_full_name,
     two_factor_enabled: profile.two_factor_enabled,
     privacy_consent_version: profile.privacy_consent_version,
+    age_confirmed_at: profile.age_confirmed_at ? profile.age_confirmed_at.toISOString() : null,
     created_at: profile.created_at.toISOString(),
     last_seen_at: profile.last_seen_at ? profile.last_seen_at.toISOString() : null,
     portfolio_published: profile.portfolios?.is_published ?? false,
@@ -101,6 +113,7 @@ export default async function AdminUserDetailPage({ params }: { params: Promise<
     muted_until: profile.muted_until ? profile.muted_until.toISOString() : null,
     moderation_reason: profile.moderation_reason,
     subscription_until: profile.subscription_until ? profile.subscription_until.toISOString() : null,
+    lite_subscription_until: profile.lite_subscription_until ? profile.lite_subscription_until.toISOString() : null,
     plot_slot_bonus: profile.plot_slot_bonus ?? 0,
     isBanned: st.isBanned,
     isSuspended: st.isSuspended,
@@ -163,7 +176,17 @@ export default async function AdminUserDetailPage({ params }: { params: Promise<
         canSuper={canSuper}
         mcLinked={!!profile.minecraft_uuid}
         subscriptionUntil={data.subscription_until}
+        liteSubscriptionUntil={data.lite_subscription_until}
+        role={profile.role}
         roleGrantedBySub={profile.role_granted_by_sub}
+        patreonName={profile.patreon_user_id ? (profile.patreon_full_name || 'Patreon 연동됨') : null}
+        subHistory={subLogs.map((l) => ({
+          id: l.id,
+          action: l.action,
+          until: l.target_id || null,
+          details: l.details,
+          created_at: l.created_at.toISOString(),
+        }))}
         ledger={ledger}
       />
 
@@ -177,7 +200,7 @@ export default async function AdminUserDetailPage({ params }: { params: Promise<
         inquiries={sentInquiries.map((m) => ({ id: m.id, toCreator: m.creator.creator_name, message: m.message, replied: !!m.reply, createdAt: m.created_at.toISOString() }))}
       />
 
-      <UserSchematics userId={data.id} mcLinked={!!profile.minecraft_uuid} />
+      <UserSchematics userId={data.id} mcLinked={!!profile.minecraft_uuid} canSuper={canSuper} />
     </div>
   )
 }

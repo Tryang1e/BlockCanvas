@@ -2,7 +2,7 @@
 
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
-import { requireStaff } from "@/lib/admin-auth";
+import { requireStaff, requireSuperAdmin } from "@/lib/admin-auth";
 
 // 어드민 콘텐츠 모더레이션(신고 무관 선제 대응) — 포트폴리오 랜딩 · WIP 로그 · 신고/피신고 유저 집계.
 
@@ -110,9 +110,10 @@ export async function adminListWipLogs(opts?: { q?: string; page?: number }) {
   }
 }
 
+/** WIP 로그 삭제 — 🔒 최종 관리자 전용(영구삭제·복구 불가). */
 export async function adminDeleteWipLog(id: string, reason?: string) {
   try {
-    const admin = await requireStaff();
+    const admin = await requireSuperAdmin();
     const w = await prisma.wipLog.findUnique({ where: { id }, select: { title: true, creator_id: true } });
     if (!w) return { error: "WIP 로그를 찾을 수 없습니다." };
     await prisma.wipLog.delete({ where: { id } });

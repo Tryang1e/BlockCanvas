@@ -22,7 +22,7 @@ export default async function AdminMembersPage({
     select: {
       id: true, creator_name: true, display_name: true, role: true,
       email: true, password: true, discord_id: true, discord_in_guild: true,
-      minecraft_uuid: true, minecraft_username: true, two_factor_enabled: true,
+      minecraft_uuid: true, minecraft_username: true, minecraft_nick: true, two_factor_enabled: true,
       created_at: true, last_seen_at: true,
     },
     orderBy: { created_at: 'desc' },
@@ -61,7 +61,7 @@ export default async function AdminMembersPage({
     discord: hasDiscord(p),
     inGuild: inGuild(p),
     mc: hasMc(p),
-    mcName: p.minecraft_username,
+    mcName: p.minecraft_nick || p.minecraft_username,
     twoFa: p.two_factor_enabled,
     full: fullVerified(p),
     lastSeen: p.last_seen_at ? p.last_seen_at.toISOString() : null,
@@ -74,20 +74,20 @@ export default async function AdminMembersPage({
       <AdminPageHeader
         icon={<UserCheck className="h-5 w-5" />}
         title="회원 현황"
-        description="3종 인증(웹가입 + 디스코드 길드 + 마크 연동) 퍼널과 2FA 도입 현황. 건축 권한이 막힌 원인을 전수 파악합니다."
+        description="웹 가입·디스코드 참여·마인크래프트 연동 상태와 2차 인증 설정을 확인합니다."
       />
 
       <StatGrid cols={4} className="mb-6">
         <StatCard tone="primary" icon={<UserCheck className="h-5 w-5" />} label="3종 인증 완료" value={`${fullCount.toLocaleString()}명`} hint={`전체 ${total}명 중 ${pct(fullCount)}%`} />
-        <StatCard tone="neutral" icon={<Fingerprint className="h-5 w-5" />} label="인증 단계별" value={`${pct(webCount)}·${pct(guildCount)}·${pct(mcCount)}%`} hint={`웹 ${webCount} · 길드 ${guildCount}(연동 ${discordCount}) · 마크 ${mcCount}`} />
-        <StatCard tone="danger" icon={<UserX className="h-5 w-5" />} label="길드 이탈(연동자 중)" value={`${leftGuild.length.toLocaleString()}명`} hint="건축권한·대시보드 회수 상태" />
+        <StatCard tone="neutral" icon={<Fingerprint className="h-5 w-5" />} label="인증 단계별" value={`${pct(webCount)}·${pct(guildCount)}·${pct(mcCount)}%`} hint={`웹 ${webCount} · 디스코드 ${guildCount}(연동 ${discordCount}) · 마크 ${mcCount}`} />
+        <StatCard tone="danger" icon={<UserX className="h-5 w-5" />} label="디스코드 이탈(연동자 중)" value={`${leftGuild.length.toLocaleString()}명`} hint="건축권한·대시보드 회수 상태" />
         <StatCard tone="warning" icon={<ShieldCheck className="h-5 w-5" />} label="2FA 활성" value={`${pct(twoFaCount)}%`} hint={privNo2fa.length > 0 ? `⚠ 관리자·스태프 미설정 ${privNo2fa.length}명` : '관리자·스태프 전원 설정됨'} />
       </StatGrid>
 
       <Panel className="overflow-hidden">
         <PanelHeader
           title="회원 목록"
-          description={`${listed.length.toLocaleString()}명 (최대 200명 표시) — 각 단계 뱃지를 확인하고 길드 상태를 수동 재확인할 수 있습니다.`}
+          description={`${listed.length.toLocaleString()}명 (최대 200명 표시) — 각 단계의 인증 여부를 확인하고 디스코드 참여 상태를 다시 조회할 수 있습니다.`}
         />
         <MembersOverviewClient rows={rows} currentFilter={filter} canSuper={canSuper} />
       </Panel>

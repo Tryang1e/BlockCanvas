@@ -3,6 +3,8 @@
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { createUserAdminAction } from '@/app/actions/admin'
+import { Button } from './ui/Button'
+import { Plus } from 'lucide-react'
 
 export default function AddUserModal() {
   const router = useRouter()
@@ -24,8 +26,8 @@ export default function AddUserModal() {
         setIsOpen(false)
         router.refresh()
       }
-    } catch (err: any) {
-      setError(err.message || '사용자 추가에 실패했습니다.')
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : '사용자 추가에 실패했습니다.')
     } finally {
       setLoading(false)
     }
@@ -33,12 +35,13 @@ export default function AddUserModal() {
 
   return (
     <>
-      <button 
+      <Button
+        type="button"
+        size="sm"
         onClick={() => setIsOpen(true)}
-        className="bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs px-4 py-2 rounded shadow-sm transition-colors"
       >
-        + 사용자 추가
-      </button>
+        <Plus size={14} aria-hidden="true" />사용자 추가
+      </Button>
 
       {isOpen && (
         <div className="fixed inset-0 bg-black/50 z-[100] flex items-center justify-center p-4 backdrop-blur-sm">
@@ -108,6 +111,7 @@ export default function AddUserModal() {
                 >
                   <option value="creator">일반 크리에이터 (Creator)</option>
                   <option value="official">공식 크리에이터 (Official)</option>
+                  <option value="lite">라이트 (Lite · 포트폴리오 없음)</option>
                   <option value="user">일반 사용자 (User)</option>
                   <option value="admin">최고 관리자 (Admin)</option>
                 </select>

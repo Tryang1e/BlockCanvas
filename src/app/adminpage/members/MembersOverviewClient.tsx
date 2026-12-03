@@ -24,7 +24,7 @@ function StepBadge({ ok, label, warn }: { ok: boolean; label: string; warn?: boo
 
 const FILTERS = [
   { key: 'issues', label: '문제 있음' },
-  { key: 'left-guild', label: '길드 이탈' },
+  { key: 'left-guild', label: '디스코드 이탈' },
   { key: 'incomplete', label: '인증 미완' },
   { key: 'priv-no-2fa', label: '스태프 2FA 미설정' },
   { key: 'all', label: '전체' },
@@ -40,7 +40,7 @@ export default function MembersOverviewClient({ rows, currentFilter, canSuper }:
 
   const toggle = (id: string) => setSelected((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n })
   const allSelected = rows.length > 0 && rows.every((r) => selected.has(r.id))
-  const toggleAll = () => setSelected((p) => { if (allSelected) return new Set(); return new Set(rows.map((r) => r.id)) })
+  const toggleAll = () => setSelected(() => { if (allSelected) return new Set(); return new Set(rows.map((r) => r.id)) })
 
   async function recheck(r: MemberRow) {
     setBusy(r.id); setMsg(null)
@@ -85,7 +85,7 @@ export default function MembersOverviewClient({ rows, currentFilter, canSuper }:
           <span className="inline-flex items-center gap-1.5 text-sm font-bold text-blue-700"><Users className="h-4 w-4" />{selected.size}명 선택</span>
           <span className="text-xs text-neutral-500">일괄 역할 변경:</span>
           <select value={bulkRole} onChange={(e) => setBulkRole(e.target.value)} className="rounded-lg border border-neutral-300 px-2 py-1.5 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-blue-500">
-            <option value="official">Official</option><option value="creator">Creator</option><option value="user">User</option><option value="manager">Manager</option><option value="admin">Admin</option>
+            <option value="official">Official</option><option value="creator">Creator</option><option value="lite">Lite</option><option value="user">User</option><option value="manager">Manager</option><option value="admin">Admin</option>
           </select>
           <Button size="sm" variant="primary" onClick={bulkRoleChange} disabled={busy === 'bulk'}>{busy === 'bulk' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : '적용'}</Button>
           <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>선택 해제</Button>
@@ -116,7 +116,7 @@ export default function MembersOverviewClient({ rows, currentFilter, canSuper }:
                 <Td><StepBadge ok={r.web} label="웹" /></Td>
                 <Td>
                   {r.discord ? (
-                    <StepBadge ok={r.inGuild} warn={!r.inGuild} label={r.inGuild ? '길드 재적' : '길드 이탈'} />
+                    <StepBadge ok={r.inGuild} warn={!r.inGuild} label={r.inGuild ? '디스코드 참여' : '디스코드 이탈'} />
                   ) : (
                     <StepBadge ok={false} label="미연동" />
                   )}
@@ -128,8 +128,8 @@ export default function MembersOverviewClient({ rows, currentFilter, canSuper }:
                 <Td className="whitespace-nowrap text-xs text-neutral-400">{r.lastSeen ? new Date(r.lastSeen).toLocaleDateString('ko-KR') : '-'}</Td>
                 <Td align="right">
                   {r.discord && (
-                    <Button size="sm" variant="secondary" title="길드 멤버십 실시간 재확인·보정" onClick={() => recheck(r)} disabled={busy === r.id}>
-                      {busy === r.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCcw className="h-3.5 w-3.5" />} 길드 재확인
+                    <Button size="sm" variant="secondary" title="디스코드 참여 상태 실시간 재확인·보정" onClick={() => recheck(r)} disabled={busy === r.id}>
+                      {busy === r.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCcw className="h-3.5 w-3.5" />} 디스코드 재확인
                     </Button>
                   )}
                 </Td>

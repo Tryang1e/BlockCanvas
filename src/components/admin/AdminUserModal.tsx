@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useState, type ReactNode } from 'react'
 import { useRouter } from 'next/navigation'
+import Link from 'next/link'
 import {
   X, ExternalLink, KeyRound, ShieldCheck, UserCog, LogIn, Loader2, Palette,
 } from 'lucide-react'
@@ -13,6 +14,9 @@ import {
 } from '@/app/actions/admin'
 import { RoleBadge, StatusBadge, Button } from '@/components/admin/ui'
 import { cn } from '@/lib/utils'
+import { canManagePortfolio } from '@/lib/roles'
+import { adminCreatorHref } from '@/lib/adminUserLinks'
+import { useAdminCreatorHref } from './useAdminCreatorHref'
 
 // 공용 회원 상세 모달 — 회원 목록뿐 아니라 게시물·문의·경제 등 유저가 등장하는 어디서든
 // openUser({ id | name | email }) 한 줄로 동일한 상세/관리 모달을 띄운다.
@@ -31,6 +35,7 @@ type Profile = {
   discord_username: string | null
   minecraft_uuid: string | null
   minecraft_username: string | null
+  minecraft_nick: string | null
   two_factor_enabled: boolean
   created_at: string
   last_seen_at: string | null
@@ -50,22 +55,10 @@ export function useAdminUserModal() {
   return ctx
 }
 
-// 서브도메인 URL(대시보드/포트폴리오) 생성 — 현재 호스트 기준.
-function fullUrl(subdomain: string, path = '') {
-  if (typeof window === 'undefined') return path
-  const { host, protocol } = window.location
-  let base = host
-  if (host.includes('craftopia.work')) base = 'craftopia.work'
-  else if (host.includes('localhost')) {
-    const parts = host.split('.')
-    if (parts.length > 1) base = parts[parts.length - 1]
-  }
-  return `${protocol}//${subdomain}.${base}${path}`
-}
-
 const ROLE_OPTIONS = [
   { value: 'official', label: 'Official (공식 크리에이터)' },
   { value: 'creator', label: 'Creator (일반 크리에이터)' },
+  { value: 'lite', label: 'Lite (라이트 · 포트폴리오 없음)' },
   { value: 'user', label: 'User (일반 사용자)' },
   { value: 'manager', label: 'Manager (중간 관리자/스태프)' },
   { value: 'admin', label: 'Admin (최종 관리자)' },
@@ -82,6 +75,7 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 
 export function AdminUserModalProvider({ children }: { children: ReactNode }) {
   const router = useRouter()
+  const creatorHref = useAdminCreatorHref()
   const [active, setActive] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -138,7 +132,7 @@ export function AdminUserModalProvider({ children }: { children: ReactNode }) {
         setMsg({ ok: false, text: `대리 로그인 실패: ${res.error}` })
         setBusy(null)
       } else {
-        window.location.href = fullUrl(profile.creator_name, '/dashboard')
+        window.location.href = adminCreatorHref(profile.creator_name, 'dashboard', window.location.origin)
       }
     } catch (e) {
       setMsg({ ok: false, text: errMsg(e) })
@@ -200,7 +194,7 @@ export function AdminUserModalProvider({ children }: { children: ReactNode }) {
       {children}
       {active && (
         <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md overflow-hidden rounded-2xl bg-white shadow-2xl">
+          <div role="dialog" aria-modal="true" aria-label="회원 상세 정보" className="w-full max-w-md overflow-hidden rounded-2xl bg-white shadow-2xl">
             {/* 헤더 */}
             <div className="flex items-start justify-between gap-3 border-b border-neutral-100 bg-neutral-50/70 px-5 py-4">
               {loading ? (
@@ -261,8 +255,10 @@ export function AdminUserModalProvider({ children }: { children: ReactNode }) {
                     ) : '연동 안 됨'}
                   </Row>
                   <Row label="마인크래프트">
-                    {profile.minecraft_username || profile.minecraft_uuid ? (
-                      <span className="font-mono text-xs text-emerald-600">{profile.minecraft_username || profile.minecraft_uuid}</span>
+                    {profile.minecraft_username || profile.minecraft_nick || profile.minecraft_uuid ? (
+                      <span className="font-mono text-xs text-emerald-600">
+                        {profile.minecraft_nick || profile.minecraft_username || '이름 미상'}{profile.minecraft_uuid ? ` · ${profile.minecraft_uuid}` : ''}
+                      </span>
                     ) : '연동 안 됨'}
                   </Row>
                   <Row label="2차 보안(2FA)">
@@ -279,17 +275,25 @@ export function AdminUserModalProvider({ children }: { children: ReactNode }) {
 
                   {/* 바로가기 */}
                   <div className="mt-2 grid grid-cols-2 gap-2 border-t border-neutral-100 pt-3">
+                    <Link
+                      href={`/adminpage/users/${encodeURIComponent(profile.id)}`}
+                      prefetch={false}
+                      onClick={reset}
+                      className="col-span-2 flex items-center justify-center gap-1.5 rounded-lg bg-neutral-900 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-neutral-700"
+                    >
+                      <UserCog className="h-3.5 w-3.5" /> 회원 상세 관리
+                    </Link>
                     <a
-                      href={fullUrl(profile.creator_name, '/dashboard')}
+                      href={creatorHref(profile.creator_name, 'dashboard')}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="flex items-center justify-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs font-semibold text-neutral-700 transition-colors hover:bg-neutral-50"
                     >
                       <ExternalLink className="h-3.5 w-3.5" /> 대시보드
                     </a>
-                    {profile.portfolio_published ? (
+                    {canManagePortfolio(profile.role) && profile.portfolio_published ? (
                       <a
-                        href={fullUrl(profile.creator_name)}
+                        href={creatorHref(profile.creator_name, 'portfolio')}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="flex items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-600 transition-colors hover:bg-indigo-100"
@@ -298,7 +302,7 @@ export function AdminUserModalProvider({ children }: { children: ReactNode }) {
                       </a>
                     ) : (
                       <span className="flex cursor-not-allowed items-center justify-center gap-1.5 rounded-lg border border-neutral-100 bg-neutral-50 px-3 py-2 text-xs font-semibold text-neutral-300">
-                        포트폴리오 (비공개)
+                        포트폴리오 ({canManagePortfolio(profile.role) ? '비공개' : '미사용'})
                       </span>
                     )}
                   </div>
@@ -366,14 +370,17 @@ export function AdminUserModalProvider({ children }: { children: ReactNode }) {
                         <ShieldCheck className="h-3.5 w-3.5" /> 2FA 초기화
                       </Button>
                     )}
-                    {profile.email && (
+                    {/* 계정 인수 경로(비밀번호 재설정·대리 로그인)는 최종 관리자 전용 — 서버 게이트와 짝. */}
+                    {canSuper && profile.email && (
                       <Button size="sm" variant="secondary" onClick={goPasswordReset}>
                         <KeyRound className="h-3.5 w-3.5" /> 비밀번호 재설정
                       </Button>
                     )}
-                    <Button size="sm" variant="primary" onClick={() => setConfirming('imp')}>
-                      <LogIn className="h-3.5 w-3.5" /> 대리 로그인
-                    </Button>
+                    {canSuper && (
+                      <Button size="sm" variant="primary" onClick={() => setConfirming('imp')}>
+                        <LogIn className="h-3.5 w-3.5" /> 대리 로그인
+                      </Button>
+                    )}
                   </div>
                 )}
               </>

@@ -49,24 +49,25 @@ function fmt(ms: number) {
   }
 }
 
-export default function BlueprintReportsClient() {
+export default function BlueprintReportsClient({ canSuper }: { canSuper: boolean }) {
   const [tab, setTab] = useState<"pending" | "resolved">("pending");
   const [reports, setReports] = useState<Report[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    const r = await adminListBlueprintReports({ status: tab });
-    if (r.success) setReports(r.reports as Report[]);
+  const fetchRows = useCallback(() => {
+    return adminListBlueprintReports({ status: tab }).then((r) => {
+      if (r.success) setReports(r.reports as Report[]);
     else setToast({ type: "error", text: r.error || "신고 목록을 불러오지 못했습니다." });
-    setLoading(false);
+      setLoading(false);
+    })
   }, [tab]);
+  const load = () => { setLoading(true); return fetchRows() }
 
   useEffect(() => {
-    load();
-  }, [load]);
+    fetchRows();
+  }, [fetchRows]);
 
   const act = async (reportId: string, action: "remove" | "dismiss") => {
     let note = "";
@@ -98,10 +99,10 @@ export default function BlueprintReportsClient() {
       />
 
       <div className="flex items-center rounded-xl border border-neutral-200 bg-white overflow-hidden text-sm font-bold w-fit">
-        <button onClick={() => setTab("pending")} className={`px-4 py-2 ${tab === "pending" ? "bg-neutral-900 text-white" : "text-neutral-500 hover:bg-neutral-50"}`}>
+        <button onClick={() => { if (tab !== "pending") { setLoading(true); setTab("pending"); } }} className={`px-4 py-2 ${tab === "pending" ? "bg-neutral-900 text-white" : "text-neutral-500 hover:bg-neutral-50"}`}>
           대기중 {tab === "pending" && pendingCount > 0 ? `(${pendingCount})` : ""}
         </button>
-        <button onClick={() => setTab("resolved")} className={`px-4 py-2 ${tab === "resolved" ? "bg-neutral-900 text-white" : "text-neutral-500 hover:bg-neutral-50"}`}>처리됨</button>
+        <button onClick={() => { if (tab !== "resolved") { setLoading(true); setTab("resolved"); } }} className={`px-4 py-2 ${tab === "resolved" ? "bg-neutral-900 text-white" : "text-neutral-500 hover:bg-neutral-50"}`}>처리됨</button>
       </div>
 
       {toast && (
@@ -156,9 +157,12 @@ export default function BlueprintReportsClient() {
                   )}
                   {r.status === "pending" && (
                     <>
-                      <button onClick={() => act(r.id, "remove")} disabled={busy === r.id} className="flex items-center gap-1.5 px-2.5 py-1.5 border border-rose-200 text-rose-600 hover:bg-rose-50 text-[11px] font-bold rounded-lg disabled:opacity-50">
-                        {busy === r.id ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />} 게시물 제거
-                      </button>
+                      {/* 영구제거는 최종 관리자 전용 — 스태프는 기각하거나 카탈로그에서 '숨김' 처리한다. */}
+                      {canSuper && (
+                        <button onClick={() => act(r.id, "remove")} disabled={busy === r.id} className="flex items-center gap-1.5 px-2.5 py-1.5 border border-rose-200 text-rose-600 hover:bg-rose-50 text-[11px] font-bold rounded-lg disabled:opacity-50">
+                          {busy === r.id ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />} 게시물 제거
+                        </button>
+                      )}
                       <button onClick={() => act(r.id, "dismiss")} disabled={busy === r.id} className="flex items-center gap-1.5 px-2.5 py-1.5 border border-neutral-200 text-neutral-600 hover:bg-neutral-50 text-[11px] font-bold rounded-lg disabled:opacity-50">
                         {busy === r.id ? <Loader2 size={12} className="animate-spin" /> : <Check size={12} />} 기각
                       </button>

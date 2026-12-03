@@ -6,9 +6,10 @@ import { revalidatePath } from 'next/cache'
 import { hashPassword } from '@/lib/hash'
 import { deleteUserPhysicalFiles } from '@/lib/file-delete'
 import { signSession } from '@/lib/session'
-import { roleToLpGroup, isAdminPanelAccess, isSuperAdmin } from '@/lib/roles'
+import { roleToLpGroup, isSuperAdmin } from '@/lib/roles'
 import { setMinecraftLuckPermsGroup } from '@/lib/minecraft'
 import { requireStaff, requireSuperAdmin, currentAdminIdentity, assertCanActOn } from '@/lib/admin-auth'
+import { invalidateEconomyConfig } from '@/lib/economyConfig'
 
 async function getDynamicConfig() {
   const host = (await headers()).get('host') || 'craftopia.work'
@@ -62,6 +63,7 @@ export async function getAdminUserProfile(ref: { id?: string | null; name?: stri
         discord_username: p.discord_username,
         minecraft_uuid: p.minecraft_uuid,
         minecraft_username: p.minecraft_username,
+        minecraft_nick: p.minecraft_nick,
         two_factor_enabled: p.two_factor_enabled,
         created_at: p.created_at.toISOString(),
         last_seen_at: p.last_seen_at ? p.last_seen_at.toISOString() : null,
@@ -147,13 +149,13 @@ export async function deleteUserAction(id: string) {
 
     revalidatePath('/adminpage')
     return { success: true }
-  } catch (err: any) {
+  } catch (err) {
     console.error('Admin Action Error:', err)
-    return { error: err?.message || '서버 처리 중 문제가 발생했습니다.' }
+    return { error: (err instanceof Error ? err.message : undefined) || '서버 처리 중 문제가 발생했습니다.' }
   }
 }
 
-const ASSIGNABLE_ROLES = ['user', 'creator', 'official', 'manager', 'admin']
+const ASSIGNABLE_ROLES = ['user', 'lite', 'creator', 'official', 'manager', 'admin']
 
 export async function updateUserRoleAction(id: string, role: string) {
   try {
@@ -166,9 +168,12 @@ export async function updateUserRoleAction(id: string, role: string) {
     const existing = await prisma.profile.findUnique({ where: { id }, select: { creator_name: true } })
     if (!existing) return { error: '대상 회원을 찾을 수 없습니다.' }
     if (existing.creator_name === 'admin') return { error: '슈퍼 관리자 계정의 역할은 변경할 수 없습니다.' }
+    // 관리자가 직접 지정한 역할은 '구독이 준 역할'이 아니다 → role_granted_by_sub 표식을 해제한다.
+    //   · 표식이 남아 있으면 만료 스윕(subscriptionLifecycle)이 관리자 지정 역할을 구독 상태에 맞춰 되돌려버린다.
+    //   · 해제 후에는 구독이 만료돼도 이 역할이 유지된다(=관리자 수동 부여는 영구). 되돌리려면 다시 지정.
     const user = await prisma.profile.update({
       where: { id },
-      data: { role }
+      data: { role, role_granted_by_sub: false }
     })
     
     if (admin) {
@@ -189,15 +194,16 @@ export async function updateUserRoleAction(id: string, role: string) {
 
     revalidatePath('/adminpage')
     return { success: true }
-  } catch (err: any) {
+  } catch (err) {
     console.error('Admin Action Error:', err)
     return { error: '서버 처리 중 문제가 발생했습니다.' }
   }
 }
 
+// 🔒 최종 관리자 전용 — 포트폴리오 게시물 영구삭제(복구 불가). 스태프는 발행 토글(숨김)까지만 할 수 있다.
 export async function deleteProjectAdminAction(id: string) {
   try {
-    const admin = await requireStaff()
+    const admin = await requireSuperAdmin()
     const project = await prisma.project.findUnique({ where: { id } })
     await prisma.project.delete({
       where: { id }
@@ -211,7 +217,7 @@ export async function deleteProjectAdminAction(id: string) {
     
     revalidatePath('/adminpage/projects')
     return { success: true }
-  } catch (err: any) {
+  } catch (err) {
     console.error('Admin Action Error:', err)
     return { error: '서버 처리 중 문제가 발생했습니다.' }
   }
@@ -233,7 +239,7 @@ export async function toggleProjectPublishAdminAction(id: string, is_published: 
     
     revalidatePath('/adminpage/projects')
     return { success: true }
-  } catch (err: any) {
+  } catch (err) {
     console.error('Admin Action Error:', err)
     return { error: '서버 처리 중 문제가 발생했습니다.' }
   }
@@ -251,11 +257,15 @@ export async function updateSiteSettingsAction(settings: { key: string, value: s
         create: { key: setting.key, value: setting.value }
       })
     }
-    
+
+    // 이 액션은 임의 키를 쓸 수 있고 경제 키(blueprint_* 등 갤러리와 공유하는 것 포함)도 여기로 들어올 수 있다
+    // → 경제 설정 캐시를 버린다. 관련 없는 키를 저장했어도 손해는 조회 1회뿐이라 조건 없이 부른다.
+    invalidateEconomyConfig()
+
     revalidatePath('/adminpage/settings')
     revalidatePath('/') // Revalidate homepage to apply banner/maintenance mode changes
     return { success: true }
-  } catch (err: any) {
+  } catch (err) {
     console.error('Admin Action Error:', err)
     return { error: '서버 처리 중 문제가 발생했습니다.' }
   }
@@ -276,8 +286,8 @@ export async function createCategoryAction(name: string, slug: string) {
     
     revalidatePath('/adminpage/categories')
     return { success: true }
-  } catch (err: any) {
-    if (err.code === 'P2002') return { error: '이미 존재하는 카테고리 이름이거나 슬러그입니다.' }
+  } catch (err) {
+    if (err && typeof err === 'object' && 'code' in err && err.code === 'P2002') return { error: '이미 존재하는 카테고리 이름이거나 슬러그입니다.' }
     console.error('Admin Action Error:', err)
     return { error: '서버 처리 중 문제가 발생했습니다.' }
   }
@@ -299,7 +309,7 @@ export async function deleteCategoryAction(id: string) {
     
     revalidatePath('/adminpage/categories')
     return { success: true }
-  } catch (err: any) {
+  } catch (err) {
     console.error('Admin Action Error:', err)
     return { error: '서버 처리 중 문제가 발생했습니다.' }
   }
@@ -317,6 +327,10 @@ export async function createUserAdminAction(formData: FormData) {
 
     if (!email || !password || !creatorName) {
       return { error: '이메일, 비밀번호, 닉네임(ID)은 필수입니다.' }
+    }
+    // 역할 화이트리스트 — updateUserRoleAction 과 동일 기준(임의 문자열이 role 에 저장되는 것 차단).
+    if (!ASSIGNABLE_ROLES.includes(role)) {
+      return { error: '알 수 없는 역할입니다.' }
     }
 
     // Check if user already exists
@@ -377,15 +391,20 @@ export async function createUserAdminAction(formData: FormData) {
     
     revalidatePath('/adminpage')
     return { success: true }
-  } catch (err: any) {
+  } catch (err) {
     console.error('Admin Action Error:', err)
     return { error: '서버 처리 중 문제가 발생했습니다.' }
   }
 }
 
+/**
+ * 대행 로그인 — 🔒 최종 관리자 전용.
+ * 대상 계정의 세션을 그대로 발급받는 것이라, 스태프에게 열면 "매니저는 타인 데이터를 쓸 수 없다"는
+ * server-auth.tryAuth 의 계약이 통째로 우회된다(대행 이후 행위는 감사로그에 대상 유저 이름으로 남는다).
+ */
 export async function impersonateUserAction(creatorName: string) {
   try {
-    const admin = await requireStaff()
+    const admin = await requireSuperAdmin()
 
     // 대상 사용자가 존재하는지 확인
     const targetUser = await prisma.profile.findUnique({
@@ -396,11 +415,8 @@ export async function impersonateUserAction(creatorName: string) {
       return { error: '대상 크리에이터를 찾을 수 없습니다.' }
     }
 
-    // 권한 상승 방지: 스태프(manager)는 관리자/스태프 계정으로 대행 로그인할 수 없다(최종관리자만 가능).
-    const actor = await currentAdminIdentity()
-    if (isAdminPanelAccess(targetUser.role) && actor?.role?.toLowerCase() !== 'admin') {
-      return { error: '권한이 없습니다: 관리자/스태프 계정으로는 대행 로그인할 수 없습니다.' }
-    }
+    // 슈퍼 계정('admin')은 어떤 관리자도 대행 로그인 대상으로 삼을 수 없다.
+    await assertCanActOn(targetUser)
 
     // 쿠키를 해당 크리에이터로 변경하여 강제 세션 가로채기 대리 로그인 가동!
     const { protocol, cookieDomain, isDev } = await getDynamicConfig()
@@ -427,9 +443,9 @@ export async function impersonateUserAction(creatorName: string) {
     }
 
     return { success: true }
-  } catch (err: any) {
+  } catch (err) {
     console.error('Impersonation Error:', err)
-    return { error: err.message || '서버 처리 중 문제가 발생했습니다.' }
+    return { error: (err instanceof Error ? err.message : undefined) || '서버 처리 중 문제가 발생했습니다.' }
   }
 }
 
@@ -464,9 +480,8 @@ export async function resetUser2FAAction(id: string) {
     
     revalidatePath('/adminpage')
     return { success: true }
-  } catch (err: any) {
+  } catch (err) {
     console.error('Admin Action Error:', err)
-    return { error: err.message || '서버 처리 중 문제가 발생했습니다.' }
+    return { error: (err instanceof Error ? err.message : undefined) || '서버 처리 중 문제가 발생했습니다.' }
   }
 }
-

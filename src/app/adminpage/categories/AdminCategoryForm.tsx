@@ -35,8 +35,8 @@ export default function AdminCategoryForm({
         setSlug('')
         router.refresh()
       }
-    } catch (err: any) {
-      alert('생성 실패: ' + err.message)
+    } catch (err) {
+      alert('생성 실패: ' + (err instanceof Error ? err.message : undefined))
     } finally {
       setLoading(false)
     }
@@ -51,8 +51,8 @@ export default function AdminCategoryForm({
       const res = await deleteCategoryAction(categoryId)
       if (res?.error) alert(res.error)
       else router.refresh()
-    } catch (err: any) {
-      alert('삭제 실패: ' + err.message)
+    } catch (err) {
+      alert('삭제 실패: ' + (err instanceof Error ? err.message : undefined))
     } finally {
       setLoading(false)
     }

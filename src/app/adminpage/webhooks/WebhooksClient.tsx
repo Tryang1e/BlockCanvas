@@ -21,17 +21,16 @@ export default function WebhooksClient() {
   const [busy, setBusy] = useState<string | null>(null)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    try {
-      const res = await adminGetWebhookConfig()
+  const fetchRows = useCallback(() => {
+    return adminGetWebhookConfig().then((res) => {
       if (res.success && res.status) {
         setStatus(res.status as Status)
         setValues({ gallery: res.status.gallery.dbValue, ops: res.status.ops.dbValue, general: res.status.general.dbValue })
       } else setMsg({ ok: false, text: res.error || '조회 실패' })
-    } finally { setLoading(false) }
+    }).finally(() => { setLoading(false) })
   }, [])
-  useEffect(() => { load() }, [load])
+  const load = () => { setLoading(true); return fetchRows() }
+  useEffect(() => { fetchRows() }, [fetchRows])
 
   async function save(kind: Kind) {
     setBusy(kind + '-save'); setMsg(null)

@@ -1,11 +1,12 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { UserRound } from 'lucide-react'
 import { deleteProjectAdminAction, toggleProjectPublishAdminAction } from '@/app/actions/admin'
 import { useAdminUserModal } from '@/components/admin/AdminUserModal'
 import Image from 'next/image'
+import type { Project, Profile } from '@prisma/client'
 
 const cleanProjectTitle = (title: string) => {
   if (!title) return ''
@@ -18,25 +19,26 @@ export default function AdminProjectTable({
   totalPages,
   totalCount,
   currentSearch,
-  currentStatus
-}: { 
-  projects: any[],
+  currentStatus,
+  canSuper
+}: {
+  projects: (Project & { creator: Pick<Profile, 'creator_name'> })[],
   currentPage: number,
   totalPages: number,
   totalCount: number,
   currentSearch: string,
-  currentStatus: string
+  currentStatus: string,
+  /** 영구삭제 버튼 노출 — 최종 관리자만(서버 deleteProjectAdminAction 은 requireSuperAdmin). */
+  canSuper: boolean
 }) {
   const router = useRouter()
   const { open: openUser } = useAdminUserModal()
   const [loading, setLoading] = useState<string | null>(null)
 
   // Local state for search to avoid excessive routing on every keystroke
-  const [searchValue, setSearchValue] = useState(currentSearch)
-
-  useEffect(() => {
-    setSearchValue(currentSearch)
-  }, [currentSearch])
+  const [searchDraft, setSearchDraft] = useState({ source: currentSearch, value: currentSearch })
+  const searchValue = searchDraft.source === currentSearch ? searchDraft.value : currentSearch
+  const setSearchValue = (value: string) => setSearchDraft({ source: currentSearch, value })
 
   const [modalConfig, setModalConfig] = useState<{
     isOpen: boolean;
@@ -107,8 +109,8 @@ export default function AdminProjectTable({
         const res = await toggleProjectPublishAdminAction(id, !modalConfig.targetPublished)
         if (res?.error) alert(`오류: ${res.error}`)
       }
-    } catch (err: any) {
-      alert(`오류: ${err.message || '서버 통신 실패'}`)
+    } catch (err) {
+      alert(`오류: ${(err instanceof Error ? err.message : undefined) || '서버 통신 실패'}`)
     } finally {
       setLoading(null)
       closeModal()
@@ -164,7 +166,7 @@ export default function AdminProjectTable({
             </tr>
           </thead>
           <tbody className="divide-y divide-neutral-100 bg-white">
-            {projects && projects.map((project: any) => (
+            {projects && projects.map((project) => (
               <tr key={project.id} className="hover:bg-blue-50/40 transition-colors group">
                   <td className="px-6 py-5">
                     <div className="flex items-center gap-4">
@@ -238,13 +240,15 @@ export default function AdminProjectTable({
                     >
                       상태변경
                     </button>
-                    <button 
-                      onClick={() => openDeleteModal(project.id, cleanProjectTitle(project.title))}
-                      disabled={loading === project.id}
-                      className="px-3 py-1.5 rounded bg-red-50 hover:bg-red-100 text-red-600 font-bold text-[11px] transition-colors disabled:opacity-50"
-                    >
-                      삭제
-                    </button>
+                    {canSuper && (
+                      <button
+                        onClick={() => openDeleteModal(project.id, cleanProjectTitle(project.title))}
+                        disabled={loading === project.id}
+                        className="px-3 py-1.5 rounded bg-red-50 hover:bg-red-100 text-red-600 font-bold text-[11px] transition-colors disabled:opacity-50"
+                      >
+                        삭제
+                      </button>
+                    )}
                   </td>
               </tr>
             ))}

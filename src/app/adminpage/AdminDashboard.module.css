@@ -1,0 +1,23 @@
+.dashboard { min-width: 0; }
+.stats { margin-bottom: 24px; }
+.shortcuts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 28px; border-block: 1px solid #dededb; }
+.shortcuts > a { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 76px; padding: 15px 16px; color: #686965; transition: color 150ms, background-color 150ms; }
+.shortcuts > a + a { border-left: 1px solid #e3e3df; }
+.shortcuts > a:hover { color: #a8392e; background: #f2f1ed; }
+.shortcuts > a:focus-visible { outline: 2px solid #b94234; outline-offset: -3px; }
+.shortcuts svg { flex-shrink: 0; }
+.shortcuts > a > svg:last-child { margin-left: auto; }
+.shortcuts span { min-width: 0; }
+.shortcuts strong { display: block; color: #292b27; font-size: 13px; font-weight: 650; }
+.shortcuts small { display: block; margin-top: 3px; font-size: 11px; line-height: 1.6; word-break: keep-all; overflow-wrap: anywhere; }
+.members { min-width: 0; overflow: hidden; }
+@media (max-width: 1100px) {
+  .shortcuts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .shortcuts > a:nth-child(3) { border-left: 0; }
+  .shortcuts > a:nth-child(n + 3) { border-top: 1px solid #e3e3df; }
+}
+@media (max-width: 480px) {
+  .shortcuts > a { gap: 8px; padding: 13px 10px; }
+  .shortcuts > a > svg:first-child { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { .shortcuts > a { transition: none; } }

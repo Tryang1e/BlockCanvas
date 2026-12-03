@@ -1,6 +1,9 @@
 import { prisma } from '@/lib/prisma'
+import type { Prisma } from '@prisma/client'
 import { FileText } from 'lucide-react'
 import AdminProjectTable from './AdminProjectTable'
+import { currentAdminRole } from '@/lib/admin-auth'
+import { isSuperAdmin } from '@/lib/roles'
 import { AdminPageHeader, Panel } from '@/components/admin/ui'
 
 export const dynamic = 'force-dynamic'
@@ -19,7 +22,7 @@ export default async function AdminProjectsPage({
   const skip = (page - 1) * limit
 
   // Build where clause
-  const where: any = {}
+  const where: Prisma.ProjectWhereInput = {}
 
   if (search) {
     where.OR = [
@@ -48,6 +51,8 @@ export default async function AdminProjectsPage({
   ])
 
   const totalPages = Math.ceil(totalCount / limit)
+  // 게시물 영구삭제는 최종 관리자 전용 — 스태프에겐 '상태변경(숨김)'만 노출한다.
+  const canSuper = isSuperAdmin(await currentAdminRole())
 
   return (
     <div>
@@ -65,6 +70,7 @@ export default async function AdminProjectsPage({
           totalCount={totalCount}
           currentSearch={search}
           currentStatus={status}
+          canSuper={canSuper}
         />
       </Panel>
     </div>

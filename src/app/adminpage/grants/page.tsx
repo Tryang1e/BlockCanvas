@@ -18,7 +18,7 @@ export default async function AdminGrantsPage() {
       orderBy: { created_at: "desc" },
       select: {
         id: true, creator_name: true, display_name: true, role: true,
-        minecraft_uuid: true, minecraft_username: true, discord_username: true,
+        minecraft_uuid: true, minecraft_username: true, minecraft_nick: true, discord_username: true,
         subscription_until: true, plot_slot_bonus: true, avatar_url: true,
       },
     }),
@@ -31,7 +31,7 @@ export default async function AdminGrantsPage() {
     display: p.display_name,
     role: p.role,
     mc: !!p.minecraft_uuid,
-    mcName: p.minecraft_username,
+    mcName: p.minecraft_nick || p.minecraft_username,
     discord: p.discord_username,
     subUntil: p.subscription_until ? p.subscription_until.toISOString() : null,
     plotBonus: p.plot_slot_bonus ?? 0,

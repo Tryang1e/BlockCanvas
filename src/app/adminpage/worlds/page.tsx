@@ -1,7 +1,6 @@
 import { prisma } from '@/lib/prisma'
 import { Globe2, HardDrive, Archive, Share2 } from 'lucide-react'
-import { formatBytes, effectiveQuotaBytes } from '@/lib/worldQuota'
-import { subscriptionQuotaBonus } from '@/lib/subscription'
+import { formatBytes, getWorldQuotaBytes } from '@/lib/worldQuota'
 import { currentAdminRole } from '@/lib/admin-auth'
 import { isSuperAdmin } from '@/lib/roles'
 import { AdminPageHeader, StatCard, StatGrid, Panel, PanelHeader } from '@/components/admin/ui'
@@ -23,14 +22,20 @@ export default async function AdminWorldsPage({
 
   const where: Record<string, unknown> = {}
   if (status !== 'all' && ['active', 'archived', 'provisioning'].includes(status)) where.status = status
-  if (q) where.OR = [{ name: { contains: q } }, { owner: { creator_name: { contains: q } } }]
+  if (q) where.OR = [
+    { name: { contains: q } },
+    { owner: { creator_name: { contains: q } } },
+    { owner: { minecraft_username: { contains: q } } },
+    { owner: { minecraft_nick: { contains: q } } },
+    { owner: { minecraft_uuid: { contains: q } } },
+  ]
 
   const [worlds, agg, statusCounts, exploreCount, quotaOwners] = await Promise.all([
     prisma.minecraftWorld.findMany({
       where,
       orderBy: [{ size_bytes: 'desc' }],
       take: 100,
-      include: { owner: { select: { id: true, creator_name: true, world_quota_state: true } } },
+      include: { owner: { select: { id: true, creator_name: true, minecraft_username: true, minecraft_nick: true, minecraft_uuid: true, world_quota_state: true } } },
     }),
     prisma.minecraftWorld.aggregate({ _sum: { size_bytes: true }, _count: true }),
     prisma.minecraftWorld.groupBy({ by: ['status'], _count: true }),
@@ -39,7 +44,7 @@ export default async function AdminWorldsPage({
     prisma.profile.findMany({
       where: { minecraft_worlds: { some: {} } },
       select: {
-        id: true, creator_name: true, role: true, world_quota_state: true, subscription_until: true,
+        id: true, creator_name: true, minecraft_username: true, minecraft_nick: true, minecraft_uuid: true, role: true, world_quota_state: true,
         minecraft_worlds: { select: { size_bytes: true } },
       },
     }),
@@ -52,10 +57,10 @@ export default async function AdminWorldsPage({
   const usageRows: QuotaRow[] = quotaOwners
     .map((p) => {
       const used = p.minecraft_worlds.reduce((s, w) => s + Number(w.size_bytes), 0)
-      const total = effectiveQuotaBytes(p.role, subscriptionQuotaBonus(p.subscription_until))
+      const total = getWorldQuotaBytes(p.role)
       return {
         id: p.id,
-        name: p.creator_name,
+        name: p.minecraft_nick || p.minecraft_username || p.creator_name,
         role: p.role,
         state: p.world_quota_state,
         usedLabel: formatBytes(used),
@@ -78,7 +83,9 @@ export default async function AdminWorldsPage({
       status: w.status,
       sizeLabel: formatBytes(Number(w.size_bytes)),
       ownerId: w.owner.id,
-      ownerName: w.owner.creator_name,
+      ownerName: w.owner.minecraft_nick || w.owner.minecraft_username || w.owner.creator_name,
+      ownerAccount: w.owner.creator_name,
+      ownerUuid: w.owner.minecraft_uuid,
       ownerQuotaState: w.owner.world_quota_state,
       lastActive: w.last_active_at ? w.last_active_at.toISOString() : null,
       backupCount,

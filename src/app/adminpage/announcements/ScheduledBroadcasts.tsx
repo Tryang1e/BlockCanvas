@@ -17,15 +17,14 @@ export default function ScheduledBroadcasts() {
   const [show, setShow] = useState(false)
   const [form, setForm] = useState({ title: '', body: '', audience: 'all', sendAt: '' })
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    try {
-      const res = await adminListScheduledBroadcasts()
+  const fetchRows = useCallback(() => {
+    return adminListScheduledBroadcasts().then((res) => {
       if (res.success) setItems(res.items as Item[])
       else setMsg({ ok: false, text: res.error || '조회 실패' })
-    } finally { setLoading(false) }
+    }).finally(() => { setLoading(false) })
   }, [])
-  useEffect(() => { load() }, [load])
+  const load = () => { setLoading(true); return fetchRows() }
+  useEffect(() => { fetchRows() }, [fetchRows])
 
   async function schedule() {
     if (!form.title.trim() || !form.body.trim() || !form.sendAt) { setMsg({ ok: false, text: '제목·내용·시각을 입력하세요.' }); return }

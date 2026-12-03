@@ -8,7 +8,7 @@ import { Panel, PanelHeader, Button, EmptyState } from '@/components/admin/ui'
 
 type SchemFile = { name: string; path: string; sizeLabel: string; bytes: number; mtime: number }
 
-export default function UserSchematics({ userId, mcLinked }: { userId: string; mcLinked: boolean }) {
+export default function UserSchematics({ userId, mcLinked, canSuper }: { userId: string; mcLinked: boolean; canSuper: boolean }) {
   const router = useRouter()
   const [files, setFiles] = useState<SchemFile[] | null>(null)
   const [total, setTotal] = useState(0)
@@ -61,9 +61,12 @@ export default function UserSchematics({ userId, mcLinked }: { userId: string; m
                   <div className="truncate text-sm font-medium text-neutral-700" title={f.path}>{f.path}</div>
                   <div className="text-[11px] text-neutral-400">{f.sizeLabel} · {new Date(f.mtime).toLocaleDateString('ko-KR')}</div>
                 </div>
-                <Button size="sm" variant="danger" onClick={() => del(f)} disabled={busy === f.path}>
-                  {busy === f.path ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
-                </Button>
+                {/* 파일 영구삭제는 최종 관리자 전용 — 스태프는 조회(감사)까지만. */}
+                {canSuper && (
+                  <Button size="sm" variant="danger" onClick={() => del(f)} disabled={busy === f.path}>
+                    {busy === f.path ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                  </Button>
+                )}
               </div>
             ))}
           </div>

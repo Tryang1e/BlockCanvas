@@ -4,8 +4,9 @@ import { verifySessionFull } from "@/lib/session";
 import { isAdminPanelAccess, isSuperAdmin } from "@/lib/roles";
 
 // 어드민 영역 권한 게이트의 단일 출처(서버 액션 공용).
-//   - requireStaff()      = admin | manager (조정성 액션: 처벌·메시지/공지·코인·유저정보 열람)
-//   - requireSuperAdmin() = admin 전용 (회원 삭제·역할변경·사이트설정·관리자 임명)
+//   - requireStaff()      = admin | manager (되돌릴 수 있는 조정: 처벌·숨김·아카이브·개인 메시지·문의·열람)
+//   - requireSuperAdmin() = admin 전용 (되돌릴 수 없거나 구조를 바꾸는 것: 영구삭제·대행 로그인·비밀번호
+//                           재설정·가치 이동·역할/설정 변경·전체 공지) — 경계의 정본은 roles.ts 상단 주석.
 // creator_name='admin' 슈퍼계정은 role 과 무관하게 최종관리자로 취급(server-auth 와 동일 바이패스).
 
 export interface AdminIdentity {

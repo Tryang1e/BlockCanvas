@@ -1,5 +1,8 @@
 import { prisma } from '@/lib/prisma'
+import { redirect } from 'next/navigation'
 import { Megaphone } from 'lucide-react'
+import { currentAdminIdentity } from '@/lib/admin-auth'
+import { isSuperAdmin } from '@/lib/roles'
 import BroadcastComposer from './BroadcastComposer'
 import BroadcastRecall from './BroadcastRecall'
 import ScheduledBroadcasts from './ScheduledBroadcasts'
@@ -8,7 +11,12 @@ import { AdminPageHeader, Panel, PanelHeader, EmptyState, Badge } from '@/compon
 export const dynamic = 'force-dynamic'
 
 // 전체 공지 작성 + 발송 이력(감사 로그 기반). 개인 DM 은 유저 관리 허브(/adminpage/users/[id])에서 발송.
+// 🔒 최종 관리자 전용 — 이 페이지의 기능(즉시/예약 공지·회수)이 전부 super 게이트라 페이지 자체를 막는다.
+//    스태프는 개인 DM(회원 상세)과 발송 이력 열람(/adminpage/audit-logs)으로 갈음한다.
 export default async function AnnouncementsPage() {
+  const me = await currentAdminIdentity()
+  if (!isSuperAdmin(me?.role)) redirect('/adminpage')
+
   const history = await prisma.auditLog.findMany({
     where: { action: { in: ['BROADCAST', 'SEND_DM'] } },
     orderBy: { created_at: 'desc' },

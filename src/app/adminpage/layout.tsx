@@ -1,32 +1,26 @@
-import { cookies } from 'next/headers'
 import { redirect } from 'next/navigation'
-import { prisma } from '@/lib/prisma'
-import { verifySession } from '@/lib/session'
+import { sessionProfile } from '@/lib/server-auth'
 import { isAdminPanelAccess, isSuperAdmin } from '@/lib/roles'
 import { getModerationState } from '@/lib/moderation'
 import AdminSidebar from '@/components/admin/AdminSidebar'
 import { AdminUserModalProvider } from '@/components/admin/AdminUserModal'
+import AdminWorkspace from '@/components/admin/AdminWorkspace'
+import styles from '@/components/admin/AdminWorkspace.module.css'
 
 export default async function AdminLayout({
   children,
 }: {
   children: React.ReactNode
 }) {
-  const cookieStore = await cookies()
-  const sessionToken = cookieStore.get('session')?.value
-  const session = verifySession(sessionToken)
-
-  if (!session) redirect('/login')
+  const profile = await sessionProfile()
+  if (!profile) redirect('/login')
+  const session = profile.creator_name
 
   // 슈퍼계정('admin')은 role 무관 최종관리자. 그 외는 Profile.role 로 패널 접근 판정.
   let viewerRole = 'admin'
   let viewerName = 'admin'
   if (session !== 'admin') {
-    const profile = await prisma.profile.findUnique({
-      where: { creator_name: session },
-    })
-
-    if (!profile || !isAdminPanelAccess(profile.role)) {
+    if (!isAdminPanelAccess(profile.role)) {
       redirect(`http://${session}.craftopia.work/dashboard`)
     }
     if (getModerationState(profile).isBlocked) redirect('/suspended')
@@ -37,13 +31,10 @@ export default async function AdminLayout({
   const canSuper = isSuperAdmin(viewerRole)
 
   return (
-    <div className="min-h-screen bg-neutral-50 text-neutral-900">
+    <div className={styles.shell}>
+      <a href="#admin-content" className={styles.skipLink}>관리 본문으로 바로가기</a>
       <AdminSidebar canSuper={canSuper} viewerName={viewerName} viewerRole={viewerRole} />
-      <div className="lg:pl-64">
-        <main className="mx-auto max-w-7xl px-4 pb-16 pt-20 sm:px-6 lg:px-8 lg:pt-8">
-          <AdminUserModalProvider>{children}</AdminUserModalProvider>
-        </main>
-      </div>
+      <AdminWorkspace><AdminUserModalProvider>{children}</AdminUserModalProvider></AdminWorkspace>
     </div>
   )
 }

@@ -58,8 +58,8 @@ export default function AdminInquiriesClient({ initialInquiries }: { initialInqu
       } else {
         alert('읽음 처리 중 실패했습니다.')
       }
-    } catch (err: any) {
-      alert('오류: ' + (err?.message || '처리 중 에러가 발생했습니다.'))
+    } catch (err) {
+      alert('오류: ' + ((err instanceof Error ? err.message : undefined) || '처리 중 에러가 발생했습니다.'))
     } finally {
       setActionLoading(null)
     }
@@ -78,8 +78,8 @@ export default function AdminInquiriesClient({ initialInquiries }: { initialInqu
       } else {
         alert(res.error || '삭제 중 실패했습니다.')
       }
-    } catch (err: any) {
-      alert('오류: ' + (err?.message || '처리 중 에러가 발생했습니다.'))
+    } catch (err) {
+      alert('오류: ' + ((err instanceof Error ? err.message : undefined) || '처리 중 에러가 발생했습니다.'))
     } finally {
       setActionLoading(null)
     }
@@ -107,8 +107,8 @@ export default function AdminInquiriesClient({ initialInquiries }: { initialInqu
       } else {
         alert(res.error || '답변 등록 중 실패했습니다.')
       }
-    } catch (err: any) {
-      alert('오류: ' + (err?.message || '처리 중 에러가 발생했습니다.'))
+    } catch (err) {
+      alert('오류: ' + ((err instanceof Error ? err.message : undefined) || '처리 중 에러가 발생했습니다.'))
     } finally {
       setSubmittingReply(false)
     }
@@ -157,8 +157,8 @@ export default function AdminInquiriesClient({ initialInquiries }: { initialInqu
       } else {
         alert(res.error || '답변 삭제 중 에러가 발생했습니다.')
       }
-    } catch (err: any) {
-      alert('오류: ' + (err?.message || '처리 중 에러가 발생했습니다.'))
+    } catch (err) {
+      alert('오류: ' + ((err instanceof Error ? err.message : undefined) || '처리 중 에러가 발생했습니다.'))
     } finally {
       setActionLoading(null)
     }

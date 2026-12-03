@@ -12,7 +12,7 @@ import { useAdminUserModal } from '@/components/admin/AdminUserModal'
 
 export type WorldRow = {
   id: string; name: string; status: string; sizeLabel: string
-  ownerId: string; ownerName: string; ownerQuotaState: string
+  ownerId: string; ownerName: string; ownerAccount: string; ownerUuid: string | null; ownerQuotaState: string
   lastActive: string | null; backupCount: number; hasBackup: boolean
   exploreShared: boolean; exploreSuspended: boolean; mvWorld: string | null
 }
@@ -154,6 +154,7 @@ export default function WorldConsoleClient({
                   <button onClick={() => openUser({ id: w.ownerId })} className="inline-flex items-center gap-1 text-xs font-semibold text-neutral-700 hover:text-blue-600 hover:underline">
                     <UserRound className="h-3 w-3" />{w.ownerName}
                   </button>
+                  <span className="block font-mono text-[10px] text-neutral-400">@{w.ownerAccount}{w.ownerUuid ? ` · ${w.ownerUuid}` : ' · 미연동'}</span>
                   {w.ownerQuotaState !== 'ok' && <span className="ml-1 align-middle">{quotaBadge(w.ownerQuotaState)}</span>}
                 </Td>
                 <Td>{worldStatusBadge(w.status)}</Td>

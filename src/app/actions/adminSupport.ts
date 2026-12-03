@@ -4,7 +4,7 @@ import crypto from "crypto";
 import { prisma } from "@/lib/prisma";
 import { headers } from "next/headers";
 import { revalidatePath } from "next/cache";
-import { requireStaff } from "@/lib/admin-auth";
+import { requireStaff, requireSuperAdmin } from "@/lib/admin-auth";
 import { sendEmail, verificationEmailHtml } from "@/lib/email";
 
 // 어드민 지원·소통 액션 — 문의 티켓 워크플로우 · 답변 서버측 발송 · 공지 회수 · 이메일 발송 운영.
@@ -121,10 +121,10 @@ export async function adminReplyToInquiry(messageId: string, replyText: string) 
 
 // ── 예약 공지 ────────────────────────────────────────────────────────
 
-/** 예약 공지 등록 — 미래 시각에 스윕이 발송. audience 는 all 또는 역할명. */
+/** 예약 공지 등록 — 미래 시각에 스윕이 발송. audience 는 all 또는 역할명. 🔒 즉시 공지와 동일하게 최종 관리자 전용. */
 export async function adminScheduleBroadcast(title: string, body: string, audience: string, sendAtIso: string) {
   try {
-    const admin = await requireStaff();
+    const admin = await requireSuperAdmin();
     const t = (title || "").trim();
     const b = (body || "").trim();
     if (!t || !b) return { error: "제목과 내용을 입력해 주세요." };
@@ -161,10 +161,10 @@ export async function adminListScheduledBroadcasts() {
   }
 }
 
-/** 예약 공지 취소 — 미발송 건만 삭제 가능. */
+/** 예약 공지 취소 — 미발송 건만 삭제 가능. 🔒 등록과 같은 등급(최종 관리자)이어야 스태프가 남의 예약을 지우지 못한다. */
 export async function adminCancelScheduledBroadcast(id: string) {
   try {
-    const admin = await requireStaff();
+    const admin = await requireSuperAdmin();
     const row = await prisma.scheduledBroadcast.findUnique({ where: { id }, select: { sent_at: true, title: true } });
     if (!row) return { error: "예약을 찾을 수 없습니다." };
     if (row.sent_at) return { error: "이미 발송된 공지는 취소할 수 없습니다." };
@@ -211,10 +211,13 @@ export async function adminListRecentBroadcasts() {
   }
 }
 
-/** 공지 회수 — 같은 제목·발신자의 notice 알림을 전 수신자에게서 삭제(오발송·개인정보 노출 대응). */
+/**
+ * 공지 회수 — 같은 제목·발신자의 notice 알림을 전 수신자에게서 삭제(오발송·개인정보 노출 대응).
+ * 🔒 최종 관리자 전용 — 발송이 super 이므로 회수도 같은 등급이어야 한다(스태프가 남이 보낸 공지를 지우지 못하게).
+ */
 export async function adminRecallBroadcast(title: string, senderName: string) {
   try {
-    const admin = await requireStaff();
+    const admin = await requireSuperAdmin();
     const since = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000);
     const del = await prisma.notification.deleteMany({
       where: { category: "notice", title, sender_name: senderName, created_at: { gte: since } },

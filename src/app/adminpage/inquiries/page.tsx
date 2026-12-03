@@ -1,6 +1,5 @@
 import { prisma } from '@/lib/prisma'
-import { verifySession } from '@/lib/session'
-import { cookies } from 'next/headers'
+import { sessionProfile } from '@/lib/server-auth'
 import { redirect } from 'next/navigation'
 import { Inbox } from 'lucide-react'
 import { isAdminPanelAccess } from '@/lib/roles'
@@ -10,24 +9,13 @@ import { AdminPageHeader } from '@/components/admin/ui'
 export const dynamic = 'force-dynamic'
 
 export default async function AdminInquiriesPage() {
-  const cookieStore = await cookies()
-  const sessionToken = cookieStore.get('session')?.value
-  const session = verifySession(sessionToken)
-
-  if (!session) {
+  const profile = await sessionProfile()
+  if (!profile) {
     redirect('/login')
   }
 
   // 스태프(admin·manager) 접근 허용 — 문의 응대를 매니저에게 위임(SLA·부하 분산). 슈퍼계정은 무조건 통과.
-  let canView = session === 'admin'
-  if (!canView) {
-    const profile = await prisma.profile.findUnique({
-      where: { creator_name: session }
-    })
-    if (profile && isAdminPanelAccess(profile.role)) {
-      canView = true
-    }
-  }
+  const canView = profile.creator_name === 'admin' || isAdminPanelAccess(profile.role)
 
   if (!canView) {
     redirect('/login')

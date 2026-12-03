@@ -1,4 +1,6 @@
-import type { ReactNode } from 'react'
+'use client'
+
+import { useCallback, useSyncExternalStore, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 
 // 어드민 전 페이지 공용 뱃지 — 색·라벨의 단일 출처(single source of truth).
@@ -45,12 +47,12 @@ export function Badge({
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-semibold ring-1 ring-inset',
+        'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-semibold ring-1 ring-inset',
         TONE[tone],
         className,
       )}
     >
-      {dot && <span className={cn('h-1.5 w-1.5 rounded-full', DOT[tone])} />}
+      {dot && <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', DOT[tone])} aria-hidden="true" />}
       {children}
     </span>
   )
@@ -62,6 +64,7 @@ const ROLE_MAP: Record<string, { tone: BadgeTone; label: string }> = {
   manager: { tone: 'teal', label: 'STAFF' },
   official: { tone: 'success', label: 'OFFICIAL' },
   creator: { tone: 'primary', label: 'CREATOR' },
+  lite: { tone: 'info', label: 'LITE' }, // 라이트 구독(구독 파생 역할 — 수동 지정 X)
   user: { tone: 'neutral', label: 'USER' },
 }
 
@@ -77,6 +80,27 @@ export function RoleBadge({ role, className }: { role?: string | null; className
 
 // ── 제재(moderation) 상태 뱃지 ──────────────────────────────────
 // lib/moderation 은 서버 전용이라 여기서 시간 비교로 직접 판정(AdminTable modBadge 와 동일 로직).
+const unknownExpiry = () => null
+
+function useDeadlineActive(deadline: number | null) {
+  const getSnapshot = useCallback(() => deadline !== null && deadline > Date.now(), [deadline])
+  const subscribe = useCallback((notify: () => void) => {
+    if (deadline === null || !Number.isFinite(deadline)) return () => {}
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const schedule = () => {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) return
+      timer = setTimeout(() => {
+        notify()
+        schedule()
+      }, Math.min(remaining + 1, 2_147_483_647))
+    }
+    schedule()
+    return () => clearTimeout(timer)
+  }, [deadline])
+  return useSyncExternalStore<boolean | null>(subscribe, getSnapshot, unknownExpiry)
+}
+
 export function StatusBadge({
   status,
   suspendedUntil,
@@ -88,19 +112,23 @@ export function StatusBadge({
   mutedUntil?: string | Date | null
   className?: string
 }) {
-  const now = Date.now()
+  const suspensionDeadline = suspendedUntil ? new Date(suspendedUntil).getTime() : null
+  const muteDeadline = mutedUntil ? new Date(mutedUntil).getTime() : null
+  const suspensionActive = useDeadlineActive(suspensionDeadline)
+  const muteActive = useDeadlineActive(muteDeadline)
   const s = (status || 'active').toLowerCase()
   if (s === 'banned') {
     return <Badge tone="danger" className={className}>영구차단</Badge>
   }
   if (s === 'suspended') {
-    const until = suspendedUntil ? new Date(suspendedUntil).getTime() : null
-    if (!until || until > now) {
+    if (!suspensionDeadline || suspensionActive) {
       return <Badge tone="warning" className={className}>이용정지</Badge>
     }
   }
-  const mUntil = mutedUntil ? new Date(mutedUntil).getTime() : null
-  if (mUntil && mUntil > now) {
+  if ((s === 'suspended' && suspensionDeadline && suspensionActive === null) || (muteDeadline && muteActive === null)) {
+    return <Badge tone="neutral" className={className}>상태 확인 중</Badge>
+  }
+  if (muteActive) {
     return <Badge tone="orange" className={className}>뮤트</Badge>
   }
   return <Badge tone="success" dot className={className}>정상</Badge>

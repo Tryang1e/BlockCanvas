@@ -21,16 +21,15 @@ export default function EmailOpsClient() {
   const [busy, setBusy] = useState<string | null>(null)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    try {
-      const res = await adminListEmailOps()
+  const fetchRows = useCallback(() => {
+    return adminListEmailOps().then((res) => {
       if (res.success) { setLogs(res.logs as Log[]); setVerifications(res.verifications as Verif[]); setResets(res.resets as Reset[]) }
       else setMsg({ ok: false, text: res.error || '조회 실패' })
-    } finally { setLoading(false) }
+    }).finally(() => { setLoading(false) })
   }, [])
+  const load = () => { setLoading(true); return fetchRows() }
 
-  useEffect(() => { load() }, [load])
+  useEffect(() => { fetchRows() }, [fetchRows])
 
   async function resend(email: string) {
     setBusy(email); setMsg(null)

@@ -1,5 +1,6 @@
 "use client";
 
+import Image from 'next/image'
 import { useState, useMemo } from "react";
 import { roleLabel } from "@/lib/roles";
 import { grantCoinsToUsers, grantSubscriptionToUsers, grantPlotSlotsToUsers, type GrantSummary } from "@/app/actions/adminGrants";
@@ -114,7 +115,7 @@ export default function GrantsClient({ users, subscriptionDays, plotSlotMax }: {
                 <label key={u.id} className={`flex items-center gap-3 px-4 py-2.5 cursor-pointer transition-colors ${on ? "bg-indigo-50/60" : "hover:bg-neutral-50"}`}>
                   <input type="checkbox" checked={on} onChange={() => toggle(u.id)} className="rounded border-neutral-300 shrink-0" />
                   <div className="w-8 h-8 rounded-lg bg-neutral-100 border border-neutral-200 overflow-hidden flex items-center justify-center text-xs font-black text-indigo-600 shrink-0">
-                    {u.avatar ? <img src={u.avatar} alt="" className="w-full h-full object-cover" /> : (u.display || u.name).charAt(0).toUpperCase()}
+                    {u.avatar ? <Image unoptimized width={32} height={32} src={u.avatar} alt="" className="w-full h-full object-cover" /> : (u.display || u.name).charAt(0).toUpperCase()}
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
