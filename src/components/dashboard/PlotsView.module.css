@@ -244,6 +244,11 @@
   .listButton, .quietButton { padding-left: 8px; padding-right: 8px; }
   .listButton { gap: 5px; }
   .mapHeading { flex-wrap: wrap; gap: 5px; }
+  /* The map toolbar stays one row that scrolls sideways. Wrapped, its 44px controls took two or three rows
+     (111-161px) of the 309px map box and left the map 116-166px. */
+  .mapSurface :is([data-dynmap-toolbar], [data-map-toolbar]) { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; scrollbar-color: #c8c4b9 transparent; }
+  .mapSurface :is([data-dynmap-toolbar], [data-map-toolbar]) > * { flex-shrink: 0; }
+  .mapSurface :is([data-dynmap-toolbar], [data-map-toolbar]), .mapSurface :is([data-dynmap-status], [data-map-status]) { padding-top: 4px; padding-bottom: 4px; }
   .dialog { width: calc(100vw - 20px); max-height: calc(100dvh - 24px); }
   .dialogHeader { padding: 14px 10px 14px 16px; gap: 8px; }
   .dialogBody { padding: 16px; }
