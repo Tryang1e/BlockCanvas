@@ -88,11 +88,14 @@ export default function DynmapFrame({ world, x, y = 64, z, zoom, map, title = "�
       <button type="button" className={buttonClass} aria-label="지도 새로고침" title="지도 새로고침" disabled={!active} onClick={reload}><RefreshCw size={14} /></button>
       <button type="button" className={buttonClass} aria-label="지도 전체 화면" title="지도 전체 화면" disabled={!active} onClick={() => void fullscreen()}><Maximize size={14} /></button>
     </div>
+    {/* The frame is pinned to the area, not sized by height: 100%: some places give the map only a
+        min-height (the world detail), where a percentage height does not resolve and the iframe falls back
+        to its default 150px. The area itself always gets the flexed height. */}
     <div className="relative min-h-0 flex-1">
-      {active ? <iframe ref={iframe} key={attempt} src={src} title={title} className="h-full w-full border-0" referrerPolicy="same-origin" onLoad={() => {
+      {active ? <iframe ref={iframe} key={attempt} src={src} title={title} className="absolute inset-0 h-full w-full border-0" referrerPolicy="same-origin" onLoad={() => {
         send({ action: "request-state" });
         if (pendingFocus.current) { send(pendingFocus.current); pendingFocus.current = null; }
-      }} /> : <div className="flex h-full items-center justify-center text-sm text-neutral-500">지도 탭을 열면 지도를 표시합니다.</div>}
+      }} /> : <div className="absolute inset-0 flex items-center justify-center text-sm text-neutral-500">지도 탭을 열면 지도를 표시합니다.</div>}
     </div>
     <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-t border-neutral-200 bg-white px-3 py-2 text-[10px] text-neutral-500" role="status" data-dynmap-status>
       <span>{notice || (ready ? `X ${Math.round(view.center.x).toLocaleString("ko-KR")} · Z ${Math.round(view.center.z).toLocaleString("ko-KR")} · 드래그로 이동` : active ? "지도 연결 중…" : "지도 대기 중")}</span>
