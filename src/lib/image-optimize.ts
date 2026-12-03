@@ -42,7 +42,7 @@ export async function optimizeImage(input: Buffer, mimeType?: string): Promise<O
     }
     return { buffer: out, optimized: true }
   } catch (e) {
-    console.warn('[image-optimize] 최적화 실패, 원본 사용:', (e as any)?.message || e)
+    console.warn('[image-optimize] 최적화 실패, 원본 사용:', e instanceof Error ? e.message : e)
     return { buffer: input, optimized: false }
   }
 }

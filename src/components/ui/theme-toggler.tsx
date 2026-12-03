@@ -2,10 +2,8 @@
 
 import * as React from 'react';
 import { useTheme } from '@/components/theme-provider';
-import { Monitor, Moon, Sun } from 'lucide-react';
+import { Moon, Sun } from 'lucide-react';
 import { cn } from '@/lib/utils';
-
-type ThemeSelection = 'light' | 'dark' | 'system';
 
 export function ThemeTogglerButton({
   className,

@@ -5,6 +5,7 @@ import {
   purchaseItemForProfile,
   buildShopSnapshot,
   subscribeForProfile,
+  subscribeLiteForProfile,
   changeNicknameForProfile,
   purchasePlotSlotForProfile,
 } from "@/lib/shopPurchase";
@@ -41,10 +42,10 @@ export async function purchaseItem(itemKey: string) {
 }
 
 /**
- * 닉네임 변경권 — 공용 코어(changeNicknameForProfile)에 위임. 인게임 상점 GUI와 동일 로직.
+ * 닉네임 변경·초기화권 — 인게임 상점과 같은 로직으로 적용한다. null은 초기화 요청.
  * (검증 → 코인 차감 → CMI 닉 적용 → 실패 시 환불은 코어가 처리)
  */
-export async function changeNicknameAction(newNick: string) {
+export async function changeNicknameAction(newNick: string | null) {
   try {
     const profile = await authedProfile();
     if (!profile) return { success: false as const, error: "로그인이 필요합니다." };
@@ -75,7 +76,7 @@ export async function purchasePlotSlot() {
 }
 
 /**
- * BLOCKCANVAS 구독권 — 공용 코어(subscribeForProfile)에 위임. 인게임 상점 GUI와 동일 로직.
+ * BLOCKCANVAS 구독권(프리미엄) — 공용 코어(subscribeForProfile)에 위임. 인게임 상점 GUI와 동일 로직.
  * (코인 차감 → subscription_until 연장 + 승격 → 쿼터 재평가 → 인게임 동기화는 코어가 처리)
  */
 export async function purchaseSubscription() {
@@ -83,6 +84,24 @@ export async function purchaseSubscription() {
     const profile = await authedProfile();
     if (!profile) return { success: false as const, error: "로그인이 필요합니다." };
     const r = await subscribeForProfile(profile);
+    return r.success
+      ? { success: true as const, message: r.message, balance: r.balance ?? null, until: r.until, daysLeft: r.daysLeft }
+      : { success: false as const, error: r.error };
+  } catch (e) {
+    return { success: false as const, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/**
+ * 라이트 구독권 — 공용 코어(subscribeLiteForProfile)에 위임. 인게임 상점 GUI(tier=lite)와 동일 로직.
+ * 혜택 = 프리미엄과 동일(월드 14개·전송 2배·코인 부스트·인게임 Creator), 단 클라우드 5GB(프리미엄 10GB) + 포트폴리오 없음.
+ * user/lite 만 구매 가능.
+ */
+export async function purchaseLiteSubscription() {
+  try {
+    const profile = await authedProfile();
+    if (!profile) return { success: false as const, error: "로그인이 필요합니다." };
+    const r = await subscribeLiteForProfile(profile);
     return r.success
       ? { success: true as const, message: r.message, balance: r.balance ?? null, until: r.until, daysLeft: r.daysLeft }
       : { success: false as const, error: r.error };

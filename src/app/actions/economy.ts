@@ -3,7 +3,8 @@
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 import { requireStaff, requireSuperAdmin } from "@/lib/admin-auth";
-import { getEconomyConfig, ECONOMY_KEYS, type EconomyConfig } from "@/lib/economyConfig";
+import { getEconomyConfig, invalidateEconomyConfig, ECONOMY_KEYS, type EconomyConfig } from "@/lib/economyConfig";
+import { recentUptimeDays, setDayExcused } from "@/lib/serverUptime";
 
 // 어드민 경제 관리 — 코인 보상/상점 가격 설정 편집 + 경제순환 분석.
 
@@ -35,6 +36,7 @@ export async function saveEconomyConfig(values: Partial<Record<keyof EconomyConf
     for (const r of rows) {
       await prisma.siteSetting.upsert({ where: { key: r.key }, update: { value: r.value }, create: { key: r.key, value: r.value } });
     }
+    invalidateEconomyConfig(); // 캐시를 버려 아래 재조회와 이후 인게임 보상이 즉시 새 값을 쓰게 한다
     await prisma.auditLog.create({ data: { admin_name: admin, action: "ECONOMY_CONFIG_UPDATE", details: `${rows.length}개 항목 변경` } }).catch(() => {});
     revalidatePath("/adminpage/economy");
     return { success: true as const, config: await getEconomyConfig() };
@@ -127,11 +129,11 @@ export async function getEconomyStats(): Promise<{ success: true; stats: Economy
     const profs = ids.length
       ? await prisma.profile.findMany({
           where: { id: { in: ids } },
-          select: { id: true, creator_name: true, display_name: true, minecraft_username: true, minecraft_uuid: true },
+          select: { id: true, creator_name: true, display_name: true, minecraft_username: true, minecraft_nick: true, minecraft_uuid: true },
         })
       : [];
     const infoOf = new Map(
-      profs.map((p) => [p.id, { name: p.minecraft_username || p.display_name || p.creator_name, uuid: p.minecraft_uuid }])
+      profs.map((p) => [p.id, { name: p.minecraft_nick || p.minecraft_username || p.display_name || p.creator_name, uuid: p.minecraft_uuid }])
     );
     const toUserRow = (r: { profile_id: string | null; _sum: { amount: number | null } }): EconomyUserRow => {
       const info = r.profile_id ? infoOf.get(r.profile_id) : null;
@@ -191,7 +193,7 @@ export async function exportCoinLedger(
         delivered: true,
         reason: true,
         minecraft_uuid: true,
-        profile: { select: { creator_name: true, minecraft_username: true } },
+        profile: { select: { creator_name: true, minecraft_username: true, minecraft_nick: true } },
       },
     });
     // CSV 이스케이프 + 수식 인젝션 방어(=,+,-,@,탭/CR/LF 로 시작하면 앞에 ' 를 붙여 Excel 수식 실행 차단).
@@ -206,7 +208,7 @@ export async function exportCoinLedger(
         esc(r.direction),
         esc(r.source),
         String(r.amount),
-        esc(r.profile?.minecraft_username || r.profile?.creator_name || r.minecraft_uuid || ""),
+        esc(r.profile?.minecraft_nick || r.profile?.minecraft_username || r.profile?.creator_name || r.minecraft_uuid || ""),
         esc(r.minecraft_uuid || ""),
         esc(r.delivered ? "delivered" : "pending"),
         esc(r.reason || ""),
@@ -217,5 +219,40 @@ export async function exportCoinLedger(
     return { success: true, csv, filename: `coin-ledger-${d}d-${stamp}.csv` };
   } catch (e: unknown) {
     return { success: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+// ── 서버 가동 기록 / 점검일 ──────────────────────────────────────────────
+// 일일 퀘스트의 연속(streak)은 '우리가 서버를 내린 날'을 빠진 날로 세면 안 된다. 근거는 60초 프레즌스
+// 하트비트 누적(ServerUptimeDay)이고, 자동 판정이 어긋나거나 점검을 미리 잡아둘 때 여기서 손으로 고친다.
+
+/** 최근 N일 가동 기록(어드민 표). */
+export async function loadServerUptimeDays(days = 14) {
+  try {
+    await requireStaff();
+    const cfg = await getEconomyConfig();
+    return { success: true as const, days: await recentUptimeDays(days, cfg.questExcuseUptimeMinutes), thresholdMinutes: cfg.questExcuseUptimeMinutes };
+  } catch (e: unknown) {
+    return { success: false as const, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/**
+ * 특정 날짜를 점검일로 지정/해제(최종 관리자 전용). excused=null 이면 자동 판정으로 되돌린다.
+ * 아직 오지 않은 날짜도 미리 찍을 수 있다 — 예정된 점검을 공지와 함께 등록해 두는 용도.
+ */
+export async function setServerDayExcused(dayKey: string, excused: boolean | null, note?: string) {
+  try {
+    const admin = await requireSuperAdmin();
+    await setDayExcused(dayKey, excused, note?.trim() || null);
+    invalidateEconomyConfig(); // 설정 키는 아니지만 판정에 얽혀 있어 함께 비운다(무해)
+    await prisma.auditLog
+      .create({ data: { admin_name: admin, action: "SERVER_DAY_EXCUSED", details: `${dayKey}: ${excused === null ? "자동" : excused ? "점검일" : "정상"}` } })
+      .catch(() => {});
+    revalidatePath("/adminpage/economy");
+    const cfg = await getEconomyConfig();
+    return { success: true as const, days: await recentUptimeDays(14, cfg.questExcuseUptimeMinutes) };
+  } catch (e: unknown) {
+    return { success: false as const, error: e instanceof Error ? e.message : String(e) };
   }
 }

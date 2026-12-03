@@ -3,6 +3,7 @@
 import * as React from 'react';
 
 import { cn } from '@/lib/utils';
+import { useViewportSize } from '@/lib/client-state';
 
 type HexagonBackgroundProps = React.ComponentProps<'div'> & {
   hexagonProps?: React.ComponentProps<'div'>;
@@ -26,28 +27,17 @@ function HexagonBackground({
   const oddRowMarginLeft = -(hexagonSize / 2);
   const evenRowMarginLeft = hexagonMargin / 2;
 
-  const [gridDimensions, setGridDimensions] = React.useState({
-    rows: 0,
-    columns: 0,
-  });
-
-  const updateGridDimensions = React.useCallback(() => {
-    const rows = Math.ceil(window.innerHeight / rowSpacing);
-    const columns = Math.ceil(window.innerWidth / hexagonWidth) + 1;
-    setGridDimensions({ rows, columns });
-  }, [rowSpacing, hexagonWidth]);
-
-  React.useEffect(() => {
-    updateGridDimensions();
-    window.addEventListener('resize', updateGridDimensions);
-    return () => window.removeEventListener('resize', updateGridDimensions);
-  }, [updateGridDimensions]);
+  const viewport = useViewportSize();
+  const gridDimensions = {
+    rows: Math.ceil(viewport.height / rowSpacing),
+    columns: viewport.width ? Math.ceil(viewport.width / hexagonWidth) + 1 : 0,
+  };
 
   return (
     <div
       data-slot="hexagon-background"
       className={cn(
-        'fixed inset-0 -z-10 size-full overflow-hidden dark:bg-neutral-900 bg-neutral-100',
+        'pointer-events-none fixed inset-0 -z-10 size-full overflow-hidden dark:bg-neutral-900 bg-neutral-100',
         className,
       )}
       {...props}

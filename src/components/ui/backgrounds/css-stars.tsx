@@ -1,11 +1,8 @@
 import React from 'react'
+import { useHydrated } from '@/lib/client-state'
 
 export default function CssStars() {
-  const [mounted, setMounted] = React.useState(false)
-
-  React.useEffect(() => {
-    setMounted(true)
-  }, [])
+  const mounted = useHydrated()
 
   if (!mounted) return null
 

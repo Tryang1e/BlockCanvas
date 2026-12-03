@@ -40,8 +40,9 @@ export default function TermsOfServicePage() {
             이용약관
           </h1>
           <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-neutral-400 dark:text-neutral-500 font-mono font-medium">
-            <span>시행일자: 2026년 6월 23일</span>
-            <span>최종 개정: 2026년 6월 23일 (v1)</span>
+            <span>시행일자: 2026년 8월 1일</span>
+            <span>최종 개정: 2026년 8월 1일 (v2)</span>
+            <span>직전 버전: 2026년 6월 23일 (v1)</span>
           </div>
         </div>
 
@@ -62,9 +63,9 @@ export default function TermsOfServicePage() {
             <p>본 약관에서 사용하는 용어의 정의는 다음과 같습니다.</p>
             <ul className="list-disc list-inside space-y-1.5 pl-2 text-xs text-neutral-500 dark:text-neutral-500">
               <li><strong>회원</strong>: 본 약관에 동의하고 회원가입(이메일·Discord) 또는 마인크래프트 계정 연동을 통해 서비스를 이용하는 자.</li>
-              <li><strong>웹 플랫폼</strong>: 크리에이터 포트폴리오 하위 도메인, 대시보드, 월드 클라우드, 영토(플롯) 관리·경매 등 회사가 웹으로 제공하는 일체의 기능.</li>
+              <li><strong>웹 플랫폼</strong>: 크리에이터 포트폴리오 하위 도메인, 대시보드, 월드 클라우드, 플롯 관리·경매 등 회사가 웹으로 제공하는 일체의 기능.</li>
               <li><strong>마인크래프트 서버</strong>: 회사가 운영하는 건축 중심 마인크래프트 게임 서버.</li>
-              <li><strong>영토(플롯)·월드</strong>: 회원에게 배정·생성되는 건축 공간 및 개인 월드 클라우드 데이터.</li>
+              <li><strong>플롯·월드</strong>: 회원에게 배정·생성되는 건축 공간 및 개인 월드 클라우드 데이터.</li>
               <li><strong>코인</strong>: 서비스 내 활동 보상·구매 등에 사용되는 가상의 재화로, 현금으로 환급되지 않는 서비스 내 전용 포인트.</li>
               <li><strong>게시물</strong>: 회원이 서비스에 게시·업로드한 텍스트·이미지·영상·건축물·스키매틱(.schem 등)·월드 데이터 등 일체의 콘텐츠.</li>
             </ul>
@@ -83,7 +84,8 @@ export default function TermsOfServicePage() {
             <h2 className="text-lg font-bold text-black dark:text-white">제3조 (이용계약의 체결 및 계정)</h2>
             <ul className="list-disc list-inside space-y-1.5 pl-2 text-xs">
               <li>이용계약은 회원이 되고자 하는 자가 약관에 동의하고 가입 신청을 한 후 회사가 이를 승낙함으로써 체결됩니다.</li>
-              <li>회사는 실명·실제 정보가 아닌 신청, 타인의 명의·계정 도용, 부정한 목적의 신청, 만 14세 미만 아동의 법정대리인 동의 없는 신청, 과거 이용제한·강제탈퇴 이력이 있는 경우 등에 대하여 승낙을 거부하거나 사후에 이용계약을 해지할 수 있습니다.</li>
+              <li>본 서비스는 <strong>만 14세 이상인 자</strong>만 회원가입 및 이용할 수 있습니다. 만 14세 미만 아동은 회원가입이 제한되며, 회원은 가입 시 본인이 만 14세 이상임을 확인하고 이에 동의합니다. 만 14세 미만임이 확인된 경우 회사는 가입을 거부하거나 사후에 이용계약을 해지할 수 있으며, 관련 개인정보는 지체 없이 파기합니다.</li>
+              <li>회사는 실명·실제 정보가 아닌 신청, 타인의 명의·계정 도용, 부정한 목적의 신청, 만 14세 미만 아동의 신청, 과거 이용제한·강제탈퇴 이력이 있는 경우 등에 대하여 승낙을 거부하거나 사후에 이용계약을 해지할 수 있습니다.</li>
               <li>회원은 계정(이메일·비밀번호 및 연동된 Discord·마인크래프트 계정)의 관리 책임을 지며, 이를 타인에게 양도·대여·공유할 수 없습니다. 계정의 부정 사용을 인지한 경우 즉시 회사에 통지하여야 하며, 통지를 게을리하여 발생한 불이익에 대해 회사는 책임지지 않습니다.</li>
             </ul>
           </section>
@@ -111,10 +113,10 @@ export default function TermsOfServicePage() {
           </section>
 
           <section className="space-y-3">
-            <h2 className="text-lg font-bold text-black dark:text-white">제6조 (마인크래프트 서버 및 영토·월드 이용 규칙 — 테러 및 서버 보호)</h2>
+            <h2 className="text-lg font-bold text-black dark:text-white">제6조 (마인크래프트 서버 및 플롯·월드 이용 규칙 — 테러 및 서버 보호)</h2>
             <p>마인크래프트 서버는 건축과 창작을 위한 공간입니다. 회원은 다음의 규칙을 준수하여야 하며, 아래 행위는 다른 이용자의 창작물과 서버 운영에 중대한 피해를 주는 행위로서 <strong>엄격히 금지</strong>됩니다.</p>
             <ul className="list-disc list-inside space-y-1.5 pl-2 text-xs">
-              <li><strong>테러·그리핑 금지</strong>: 권한이 없는 타인의 영토·건축물·월드를 무단으로 파괴·변경·도용·낙서하거나, 신뢰(trust)·초대를 악용하여 손괴하는 일체의 행위.</li>
+              <li><strong>테러·그리핑 금지</strong>: 권한이 없는 타인의 플롯·건축물·월드를 무단으로 파괴·변경·도용·낙서하거나, 신뢰(trust)·초대를 악용하여 손괴하는 일체의 행위.</li>
               <li><strong>핵·치트·비인가 클라이언트 금지</strong>: 핵 클라이언트, 비인가 모드, 익스플로잇, 버그·복사(duplication) 악용 등 공정한 이용을 해치는 행위. 서버에서 허용하지 않는 맵·미니맵 등의 적용을 포함합니다.</li>
               <li><strong>서버 부하 유발 금지</strong>: 과도한 엔티티·레드스톤·청크 로딩 등 의도적으로 서버에 렉(lag)·과부하를 유발하는 장치나 행위.</li>
               <li><strong>악용·우회 금지</strong>: 아이템·몹·텍스트의 비정상적 변조, 사칭, 권한·제재 우회, 이용제한 회피를 위한 우회 접속 또는 부계정 생성.</li>
@@ -138,7 +140,7 @@ export default function TermsOfServicePage() {
           <section className="space-y-3">
             <h2 className="text-lg font-bold text-black dark:text-white">제8조 (이용제한 및 제재)</h2>
             <ul className="list-disc list-inside space-y-1.5 pl-2 text-xs">
-              <li>회사는 회원이 본 약관·운영정책·서버 규칙을 위반하는 경우, 위반의 정도에 따라 경고, 기능 제한, 게시물 삭제, 영토·코인 회수, 일시 정지, 영구 이용제한(강제 탈퇴) 등의 조치를 단계적 또는 즉시 취할 수 있습니다.</li>
+              <li>회사는 회원이 본 약관·운영정책·서버 규칙을 위반하는 경우, 위반의 정도에 따라 경고, 기능 제한, 게시물 삭제, 플롯·코인 회수, 일시 정지, 영구 이용제한(강제 탈퇴) 등의 조치를 단계적 또는 즉시 취할 수 있습니다.</li>
               <li>테러·그리핑, 핵·치트, 타인의 권리에 대한 중대한 침해 등 사안이 중대한 경우 사전 경고 없이 즉시 영구 이용제한을 적용할 수 있습니다. 다만 경미한 최초 위반에 대해서는 기간제(유기) 제한 등 위반의 경중에 상응하는 조치를 우선 적용합니다.</li>
               <li><strong>제재 회피 방지(접근 차단)</strong>: 회사는 이용이 정지·제한된 회원이 부계정 생성·재가입 등으로 제재를 회피하는 것을 방지하기 위하여, 위반과 관련된 식별자(마인크래프트 UUID·Discord ID·이메일 등)를 접근 차단 목록에 등록하여 신규 가입 및 계정 연동을 거부할 수 있습니다. 해당 식별자는 원문이 아닌 단방향 해시로 보관되며, 오직 BlockCanvas 서비스의 가입·연동 거부 목적으로만 사용됩니다(제3자 공유·타 목적 이용 금지). 등록·해제는 사유 기록을 전제로 하며 이의제기 대상입니다.</li>
               <li>회원은 제재에 대해 회사가 정한 절차(개인정보 보호책임자 또는 운영진 문의처)를 통해 이의를 제기할 수 있으며, 회사는 이를 검토하여 회신합니다.</li>
@@ -184,7 +186,7 @@ export default function TermsOfServicePage() {
             <h2 className="text-lg font-bold text-black dark:text-white">제13조 (면책조항)</h2>
             <ul className="list-disc list-inside space-y-1.5 pl-2 text-xs">
               <li>회사는 천재지변, 통신 장애, 정전, 회원의 귀책 등 회사의 합리적 통제를 벗어난 사유로 인한 서비스 제공의 장애 및 데이터 손실에 대하여 책임을 지지 않습니다.</li>
-              <li>회사는 회원 상호 간 또는 회원과 제3자 간에 서비스를 매개로 발생한 분쟁(영토 거래·경매·코인 거래 등 포함)에 대하여 개입할 의무가 없으며, 이로 인한 손해를 배상할 책임이 없습니다.</li>
+              <li>회사는 회원 상호 간 또는 회원과 제3자 간에 서비스를 매개로 발생한 분쟁(플롯 거래·경매·코인 거래 등 포함)에 대하여 개입할 의무가 없으며, 이로 인한 손해를 배상할 책임이 없습니다.</li>
               <li>회사는 회원이 게시한 게시물의 신뢰성·정확성 등 내용에 대하여 책임을 지지 않습니다.</li>
             </ul>
           </section>

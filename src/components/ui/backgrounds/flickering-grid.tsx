@@ -50,7 +50,9 @@ export default function FlickeringGrid() {
 
       draw() {
         if (!ctx) return
-        ctx.fillStyle = `rgba(255, 255, 255, ${this.opacity})`
+        // opacity가 목표를 지나쳐 음수가 되면 rgba가 무효 색상이 되어 이전 블록의 fillStyle이 남는다 → 0~1로 클램프
+        const alpha = Math.min(1, Math.max(0, this.opacity))
+        ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`
         ctx.fillRect(this.x * gridSize, this.y * gridSize, gridSize - 1, gridSize - 1)
       }
     }

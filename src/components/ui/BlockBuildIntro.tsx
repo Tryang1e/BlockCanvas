@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import { useHydrated } from '@/lib/client-state'
 import { gsap } from 'gsap'
 import { CustomEase } from 'gsap/CustomEase'
 import { CustomBounce } from 'gsap/CustomBounce'
@@ -32,37 +33,7 @@ const WHITE = ['#ffffff', '#f1eee8', '#e7e3d9', '#dad5c9']  // 화이트톤 변�
 type Brick = { w: number; color: string; red: boolean }
 type Layout = { bh: number; mortar: number; rowCount: number; rows: { offset: number; bricks: Brick[] }[] }
 
-export default function BlockBuildIntro() {
-  const [active, setActive] = useState(true) // 첫 페인트부터 덮어 콘텐츠 깜빡임 방지
-  const [layout, setLayout] = useState<Layout | null>(null)
-  const rootRef = useRef<HTMLDivElement>(null)
-
-  // 1) 마운트 후 벽돌 레이아웃 계산 (또는 스킵 처리)
-  useEffect(() => {
-    if (typeof window === 'undefined') return
-
-    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-    // 스토리지 전면 차단 브라우저에서 getItem이 SecurityError를 던지면 이 이펙트가 통째로 죽어
-    // z-[100000] 오버레이가 영원히 화면을 덮는다 — throw 시 null(인트로 재생)로 폴백
-    let seen: string | null = null
-    try { seen = sessionStorage.getItem('bc_intro_seen') } catch {}
-
-    if (seen || reduced) {
-      const root = rootRef.current
-      if (root) {
-        const tw = gsap.to(root, {
-          autoAlpha: 0,
-          duration: reduced ? 0 : 0.25,
-          onComplete: () => setActive(false),
-        })
-        return () => { tw.kill() }
-      }
-      setActive(false)
-      return
-    }
-
-    const w = window.innerWidth
-    const h = window.innerHeight
+function createIntroLayout(w: number, h: number): Layout {
     // 큼직한 벽돌 (가로로 긴 비율)
     const bw = w < 480 ? 120 : w < 768 ? 170 : 240 // 더 큰 블록
     const bh = Math.round(bw * 0.42)
@@ -110,8 +81,31 @@ export default function BlockBuildIntro() {
       rows.push({ offset, bricks })
     }
 
-    setLayout({ bh, mortar, rowCount, rows })
-  }, [])
+    return { bh, mortar, rowCount, rows }
+}
+
+export default function BlockBuildIntro() {
+  const hydrated = useHydrated()
+  return hydrated ? <IntroAnimation /> : <div aria-hidden="true" className="fixed inset-0 z-[100000] bg-[#FAF9F5]" />
+}
+
+function IntroAnimation() {
+  const [active, setActive] = useState(true)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const [{ layout, reduced }] = useState(() => {
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
+    let seen: string | null = null
+    try { seen = sessionStorage.getItem('bc_intro_seen') } catch {}
+    return { reduced, layout: seen || reduced ? null : createIntroLayout(window.innerWidth, window.innerHeight) }
+  })
+
+  useEffect(() => {
+    if (layout) return
+    const root = rootRef.current
+    if (!root) return
+    const tween = gsap.to(root, { autoAlpha: 0, duration: reduced ? 0 : 0.25, onComplete: () => setActive(false) })
+    return () => { tween.kill() }
+  }, [layout, reduced])
 
   // 2) 레이아웃이 준비되면 빌드 시퀀스 실행
   useEffect(() => {

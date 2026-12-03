@@ -1,5 +1,6 @@
 import type { MetadataRoute } from 'next'
 import { prisma } from '@/lib/prisma'
+import { WIKI_PAGES, wikiHref } from '@/lib/wiki/catalog'
 
 const SITE_URL = 'https://craftopia.work'
 const ROOT_DOMAIN = 'craftopia.work'
@@ -13,6 +14,8 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: `${SITE_URL}/`, changeFrequency: 'weekly', priority: 1 },
     { url: `${SITE_URL}/explore`, changeFrequency: 'daily', priority: 0.9 },
     { url: `${SITE_URL}/privacy`, changeFrequency: 'yearly', priority: 0.3 },
+    { url: `${SITE_URL}/wiki`, changeFrequency: 'weekly', priority: 0.8 },
+    ...WIKI_PAGES.map((page) => ({ url: `${SITE_URL}${wikiHref(page.slug)}`, changeFrequency: 'monthly' as const, priority: 0.6 })),
   ]
 
   // 2. 공개 포트폴리오를 가진 크리에이터(각자 서브도메인)

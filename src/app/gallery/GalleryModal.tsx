@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
+import { useHydrated } from "@/lib/client-state";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 
@@ -9,11 +10,10 @@ import { X } from "lucide-react";
  * 닫기(배경 클릭·ESC·X)는 onClose 콜백(= history.back 으로 목록 복귀).
  */
 export default function GalleryModal({ children, onClose }: { children: React.ReactNode; onClose: () => void }) {
-  const [mounted, setMounted] = useState(false);
+  const mounted = useHydrated();
 
   // 포털 마운트 + 배경 스크롤 잠금.
   useEffect(() => {
-    setMounted(true);
     const prev = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {

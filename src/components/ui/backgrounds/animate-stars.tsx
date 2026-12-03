@@ -22,8 +22,11 @@ type StarLayerProps = HTMLMotionProps<'div'> & {
 function generateStars(count: number, starColor: string) {
   const shadows: string[] = [];
   for (let i = 0; i < count; i++) {
-    const x = Math.floor(Math.random() * 4000) - 2000;
-    const y = Math.floor(Math.random() * 4000) - 2000;
+    // A deterministic distribution keeps the same stars through rerenders/SSR.
+    const randomX = Math.sin((i + count) * 12.9898) * 43758.5453;
+    const randomY = Math.sin((i + count) * 78.233) * 43758.5453;
+    const x = Math.floor((randomX - Math.floor(randomX)) * 4000) - 2000;
+    const y = Math.floor((randomY - Math.floor(randomY)) * 4000) - 2000;
     shadows.push(`${x}px ${y}px ${starColor}`);
   }
   return shadows.join(', ');
@@ -37,11 +40,7 @@ function StarLayer({
   className,
   ...props
 }: StarLayerProps) {
-  const [boxShadow, setBoxShadow] = React.useState<string>('');
-
-  React.useEffect(() => {
-    setBoxShadow(generateStars(count, starColor));
-  }, [count, starColor]);
+  const boxShadow = React.useMemo(() => generateStars(count, starColor), [count, starColor]);
 
   return (
     <motion.div

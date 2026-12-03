@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { prisma } from "@/lib/prisma";
 import { exchangeCodeForDiscordIdentity, isDiscordGuildMember, isGuildGateEnabled } from "@/lib/discordOAuth";
-import { verifySession } from "@/lib/session";
+import { sessionProfile } from "@/lib/server-auth";
 import { evaluateBuildAccess } from "@/lib/roleSync";
 import { oauthRedirectUri, publicUrl, mainSiteUrl } from "@/lib/publicUrl";
 import { isIdentityBlockedStrict } from "@/lib/blocklist";
@@ -44,12 +44,10 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const currentName = verifySession(cookieStore.get("session")?.value);
+    const me = await sessionProfile();
 
     // ── 로그인 상태: 현재 Profile 에 Discord 연결 ──
-    if (currentName) {
-      const me = await prisma.profile.findUnique({ where: { creator_name: currentName.toLowerCase() } });
-      if (me) {
+    if (me) {
         const owner = await prisma.profile.findFirst({ where: { discord_id: identity.id } });
         if (owner && owner.id !== me.id) {
           return clear(
@@ -83,8 +81,6 @@ export async function GET(req: NextRequest) {
         // Discord 연결로 3종 인증이 충족됐는지 재평가 → 인게임 건축 권한 자동 반영
         await evaluateBuildAccess(me.id).catch(() => {});
         return clear(NextResponse.redirect(hub("?connected=discord")));
-      }
-      // me 가 없으면(세션 stale) 아래 비로그인 안내로 폴백
     }
 
     // ── 비로그인: Discord 는 연동 전용 — 계정 생성/로그인 모두 하지 않는다. ──

@@ -4,6 +4,7 @@ import React, { useEffect, useState, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import { X, ChevronLeft, ChevronRight } from 'lucide-react'
+import { useHydrated } from '@/lib/client-state'
 
 interface LightboxProps {
   open: boolean
@@ -14,10 +15,14 @@ interface LightboxProps {
 }
 
 export default function Lightbox({ open, images, index, onClose, onIndexChange }: LightboxProps) {
-  const [mounted, setMounted] = useState(false)
+  const mounted = useHydrated()
   const [zoomed, setZoomed] = useState(false)
-
-  useEffect(() => setMounted(true), [])
+  const source = images[index]
+  const [previousView, setPreviousView] = useState({ open, index, source })
+  if (previousView.open !== open || previousView.index !== index || previousView.source !== source) {
+    setPreviousView({ open, index, source })
+    setZoomed(false)
+  }
 
   const hasMultiple = images.length > 1
 
@@ -34,8 +39,6 @@ export default function Lightbox({ open, images, index, onClose, onIndexChange }
   // 키보드 내비게이션 + 바디 스크롤 잠금 (열렸을 때만)
   useEffect(() => {
     if (!open) return
-    setZoomed(false)
-
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
       else if (e.key === 'ArrowLeft' && images.length > 1) prev()

@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useEffect, useState, useRef } from 'react'
+import React, { useEffect, useState, useRef, useCallback } from 'react'
 import gsap from 'gsap'
 import { ScrollToPlugin } from 'gsap/ScrollToPlugin'
 import Tooltip from '@/components/ui/Tooltip'
@@ -63,8 +63,8 @@ export default function JumpingScrollButton() {
     return boundaries.sort((a, b) => a.buttonTop - b.buttonTop)
   }
 
-  const startIdleBounce = () => {
-    if (!buttonRef.current || isAtBottom) return;
+  const startIdleBounce = useCallback(() => {
+    if (!buttonRef.current) return;
     idleTween.current?.kill()
     // Using y for idle bounce is hardware accelerated and smoother than animating top
     idleTween.current = gsap.to(buttonRef.current, {
@@ -74,7 +74,7 @@ export default function JumpingScrollButton() {
       repeat: -1,
       ease: "sine.inOut"
     })
-  }
+  }, [])
 
   const stopIdleBounce = () => {
     idleTween.current?.kill()
@@ -121,7 +121,7 @@ export default function JumpingScrollButton() {
       window.removeEventListener('scroll', handleScroll)
       clearTimeout(scrollTimeout)
     }
-  }, [])
+  }, [startIdleBounce])
 
   const handleClick = (e: React.MouseEvent) => {
     e.preventDefault()

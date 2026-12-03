@@ -156,7 +156,8 @@ export default async function Image({
             }}
           >
             {cover ? (
-              <img
+              // eslint-disable-next-line @next/next/no-img-element -- Satori raster renderer requires native image elements.
+              <img alt=""
                 src={cover}
                 width={432}
                 height={432}

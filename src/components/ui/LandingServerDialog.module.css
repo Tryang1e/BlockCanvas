@@ -1,0 +1,322 @@
+.dialog {
+  width: min(460px, calc(100vw - 32px));
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid #d8d8cf;
+  border-radius: 12px;
+  background: #faf9f5;
+  color: #1e2022;
+  box-shadow: 0 28px 100px #00000040;
+  text-align: left;
+  overscroll-behavior: contain;
+}
+
+.dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.dialog::backdrop {
+  background: #151815a8;
+  backdrop-filter: blur(5px);
+}
+
+.header {
+  position: relative;
+  flex-shrink: 0;
+  padding: 30px 28px 23px;
+  border-bottom: 1px solid #e4e4da;
+}
+
+.eyebrow {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.11em;
+  color: #74796e;
+}
+
+.header h2 {
+  margin: 17px 0 8px;
+  font-size: clamp(25px, 6.6vw, 30px);
+  font-weight: 800;
+  letter-spacing: -0.06em;
+  line-height: 1.2;
+}
+
+.header h2 span {
+  color: #718663;
+}
+
+.header p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #696e64;
+  word-break: keep-all;
+}
+
+.closeButton {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #656b60;
+  cursor: pointer;
+}
+
+.closeButton:hover {
+  background: #eeeee5;
+  color: #1e2022;
+}
+
+.body {
+  min-height: 0;
+  padding: 24px 28px 26px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.addressCard {
+  padding: 19px 20px 15px;
+  border: 1px solid #dce1d5;
+  border-radius: 8px;
+  background: #eff2e9;
+}
+
+.addressTopline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.edition {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: #637059;
+}
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #68725e;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.statusDot {
+  width: 5px;
+  height: 5px;
+  flex-shrink: 0;
+  background: #929787;
+}
+
+.status[data-online] .statusDot {
+  background: #4c7942;
+}
+
+.addressLabel {
+  margin: 22px 0 4px;
+  color: #637059;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.address {
+  margin: 0;
+  font-size: clamp(18px, 5.5vw, 25px);
+  font-weight: 750;
+  line-height: 1.4;
+  letter-spacing: -0.025em;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.copyButton {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 43px;
+  margin-top: 19px;
+  padding: 10px 12px;
+  border: 1px solid #1e2022;
+  border-radius: 5px;
+  background: #1e2022;
+  color: #faf9f5;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background 160ms ease;
+}
+
+.copyButton:hover {
+  background: #384031;
+}
+
+.copyFeedback {
+  min-height: 16px;
+  margin: 10px 0 0;
+  color: #5d6656;
+  font-size: 10px;
+  line-height: 1.65;
+  word-break: keep-all;
+}
+
+.versionRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 15px;
+  margin-top: 18px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: #697061;
+}
+
+.versionRow > span:first-child {
+  flex-shrink: 0;
+}
+
+.versionRow > span:last-child {
+  color: #353a30;
+  font-weight: 600;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.versionNote {
+  margin: 6px 0 0;
+  color: #73786d;
+  font-size: 10px;
+  line-height: 1.7;
+  word-break: keep-all;
+}
+
+.guide {
+  margin-top: 24px;
+  padding-top: 21px;
+  border-top: 1px solid #e4e4da;
+}
+
+.guide h3 {
+  margin: 0 0 14px;
+  font-size: 13px;
+  font-weight: 750;
+}
+
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.steps li {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.steps li > span {
+  color: #7b896e;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.steps p {
+  margin: 0;
+  color: #697061;
+  font-size: 12px;
+  line-height: 1.7;
+  word-break: keep-all;
+}
+
+.steps strong,
+.steps code {
+  color: #343a2f;
+  font-weight: 650;
+}
+
+.steps code {
+  padding: 2px 4px;
+  border-radius: 3px;
+  background: #eeeee5;
+  font-family: inherit;
+}
+
+.helpLink {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 25px;
+  padding-top: 17px;
+  border-top: 1px solid #e4e4da;
+  color: #636d59;
+  font-size: 11px;
+  font-weight: 550;
+  text-decoration: none;
+}
+
+.helpLink span {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: #293a24;
+  font-weight: 650;
+}
+
+.helpLink:hover span {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.closeButton:focus-visible,
+.copyButton:focus-visible,
+.helpLink:focus-visible {
+  outline: 2px solid #607a51;
+  outline-offset: 4px;
+}
+
+@media (max-width: 380px) {
+  .header {
+    padding-right: 20px;
+    padding-left: 20px;
+  }
+
+  .body {
+    padding: 20px;
+  }
+
+  .addressCard {
+    padding-right: 16px;
+    padding-left: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .copyButton {
+    transition: none;
+  }
+}

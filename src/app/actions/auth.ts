@@ -7,12 +7,13 @@ import { prisma } from '@/lib/prisma'
 import { hashPassword, verifyPassword } from '@/lib/hash'
 import { deleteUserPhysicalFiles } from '@/lib/file-delete'
 import { signSession, verifySession } from '@/lib/session'
+import { sessionProfile } from '@/lib/server-auth'
 import { generateTotpSecret, getOtpauthUrl, verifyTotpToken } from '@/lib/totp'
 import { rateLimit } from '@/lib/rate-limit'
 import { sendEmail, verificationEmailHtml, passwordResetEmailHtml, findHandleEmailHtml } from '@/lib/email'
 import { validatePassword } from '@/lib/password-policy'
 import { getModerationState, blockedMessage } from '@/lib/moderation'
-import { isAdminPanelAccess } from '@/lib/roles'
+import { isSuperAdmin } from '@/lib/roles'
 import { currentAdminIdentity, assertCanActOn } from '@/lib/admin-auth'
 import { recordLoginAttempt } from '@/lib/opsAudit'
 
@@ -22,7 +23,6 @@ import { recordLoginAttempt } from '@/lib/opsAudit'
 async function getDynamicConfig() {
   const host = (await headers()).get('host') || 'craftopia.work'
   const isLocal = host.includes('localhost') || host.includes('127.0.0.1')
-  const isDev = process.env.NODE_ENV !== 'production'
   
   const protoHeader = (await headers()).get('x-forwarded-proto')
   const protocol = protoHeader === 'https' ? 'https' : 'http'
@@ -34,6 +34,14 @@ async function getDynamicConfig() {
     // 터널 개발 환경(craftopia.work)에서는 서브도메인 간 세션 공유를 위해 쿠키 도메인을 '.craftopia.work'로 설정하고, 순수 localhost인 경우에만 도메인을 생략합니다.
     cookieDomain: isLocal ? undefined : '.craftopia.work'
   }
+}
+
+/**
+ * 연동 허브(auth.<base>) 절대 URL — ?auth=true 마킹으로 허브에서 온 로그인/가입을 완료 후 되돌려보낼 때 사용.
+ * localhost 는 서브도메인 분리 없이 /auth 경로 그대로다 (publicUrl.authHubOrigin 과 동일 규칙).
+ */
+function authHubUrl(protocol: string, baseDomain: string, isLocal: boolean): string {
+  return isLocal ? `${protocol}://${baseDomain}/auth` : `${protocol}://auth.${baseDomain}/`
 }
 
 export async function login(formData: FormData) {
@@ -83,7 +91,7 @@ export async function login(formData: FormData) {
     return { requires2FA: true, tempToken }
   }
 
-  const { protocol, baseDomain, cookieDomain } = await getDynamicConfig()
+  const { protocol, baseDomain, cookieDomain, isLocal } = await getDynamicConfig()
   const isDev = process.env.NODE_ENV !== 'production'
 
   const cookieStore = await cookies()
@@ -110,7 +118,11 @@ export async function login(formData: FormData) {
   if (profile.role === 'admin') {
     redirectUrl = '/adminpage'
   }
-  
+  // 연동 허브(?auth=true)에서 온 로그인은 대시보드 대신 허브로 복귀 — 연동 흐름을 끊지 않는다.
+  if (formData.get('from_auth') === '1') {
+    redirectUrl = authHubUrl(protocol, baseDomain, isLocal)
+  }
+
   return { success: true, redirectUrl }
 }
 
@@ -130,6 +142,7 @@ export async function signup(formData: FormData) {
   const passwordConfirm = (formData.get('password_confirm') as string) || ''
   const nickname = ((formData.get('nickname') as string) || '').trim()
   const consent = formData.get('privacy_consent')
+  const ageConsent = formData.get('age_consent')
 
   // 무차별 가입 방어: IP당 15분 내 5회 제한
   const _h = await headers()
@@ -152,6 +165,9 @@ export async function signup(formData: FormData) {
   if (password !== passwordConfirm) {
     return { error: '비밀번호와 비밀번호 확인이 일치하지 않습니다.' }
   }
+  if (!ageConsent) {
+    return { error: '만 14세 이상만 가입할 수 있습니다. 연령 확인에 동의해 주세요.' }
+  }
   if (!consent) {
     return { error: '개인정보 처리방침에 동의해 주세요.' }
   }
@@ -167,13 +183,16 @@ export async function signup(formData: FormData) {
   const password_hash = await hashPassword(password)
   await prisma.emailVerification.upsert({
     where: { email },
-    update: { token, password_hash, display_name: nickname, created_at: new Date() },
-    create: { email, token, password_hash, display_name: nickname },
+    // age_consent 는 위 검증에서 필수로 확인됨 → 인증 완료 시 Profile.age_confirmed 로 승계(연령 게이트 증빙).
+    update: { token, password_hash, display_name: nickname, age_consent: true, created_at: new Date() },
+    create: { email, token, password_hash, display_name: nickname, age_consent: true },
   })
 
   // 인증 메일 발송(링크는 메인 도메인 기준)
+  // 연동 허브(?auth=true)에서 온 가입이면 링크에 마커를 실어, 인증 완료 후 허브로 복귀시킨다.
   const { protocol, baseDomain } = await getDynamicConfig()
-  const verifyUrl = `${protocol}://${baseDomain}/api/auth/verify-email?token=${token}`
+  const fromAuth = formData.get('from_auth') === '1'
+  const verifyUrl = `${protocol}://${baseDomain}/api/auth/verify-email?token=${token}${fromAuth ? '&auth=true' : ''}`
   const sent = await sendEmail(email, 'craftopia 이메일 인증', verificationEmailHtml(verifyUrl), 'verification')
   if (!sent.ok) {
     // 메일을 못 보내면 대기열을 정리(미인증 잔여 방지)하고 오류 반환
@@ -197,12 +216,8 @@ export async function signup(formData: FormData) {
  * 인증 링크 클릭 시 /api/auth/verify-email 이 pending.profile_id 분기로 기존 계정에 이메일/비번을 설정한다.
  */
 export async function addEmailToAccount(formData: FormData) {
-  const cookieStore = await cookies()
-  const creatorName = verifySession(cookieStore.get('session')?.value)
-  if (!creatorName) return { error: '로그인이 필요합니다.' }
-
-  const me = await prisma.profile.findUnique({ where: { creator_name: creatorName.toLowerCase() } })
-  if (!me) return { error: '계정을 찾을 수 없습니다.' }
+  const me = await sessionProfile()
+  if (!me) return { error: '로그인이 필요합니다.' }
   if (me.email && me.password) {
     return { error: '이미 이메일/비밀번호가 설정된 계정입니다.' }
   }
@@ -371,7 +386,7 @@ export async function changePasswordAction(creatorName: string, currentPass: str
   let authCreatorId: string
   try {
     authCreatorId = await requireAuth(creatorName)
-  } catch (error) {
+  } catch {
     return { error: 'Unauthorized Access' }
   }
 
@@ -422,7 +437,7 @@ export async function deleteAccountAction(creatorName: string, password?: string
   let authCreatorId: string
   try {
     authCreatorId = await requireAuth(creatorName)
-  } catch (error) {
+  } catch {
     return { error: '권한이 없습니다. 다시 로그인해 주세요.' }
   }
 
@@ -486,12 +501,17 @@ export async function logout() {
   return redirect('/')
 }
 
+/**
+ * 관리자 강제 비밀번호 재설정 — 🔒 최종 관리자 전용.
+ * 대상의 비밀번호를 관리자가 정하는 것이라 사실상 계정 인수다(대상 세션도 전부 끊긴다).
+ * 스태프에게 열면 대행 로그인과 마찬가지로 "매니저는 타인 데이터를 쓸 수 없다"는 계약이 무의미해진다.
+ */
 export async function resetUserPasswordByAdminAction(formData: FormData) {
   // 1. 어드민 세션 권한 검증 — token_version 대조까지 하는 currentAdminIdentity 사용
-  //    (verifySession 만 쓰면 정지/비번변경으로 무효화된 스태프 세션이 통과하던 문제도 함께 차단).
+  //    (verifySession 만 쓰면 정지/비번변경으로 무효화된 세션이 통과하던 문제도 함께 차단).
   const actor = await currentAdminIdentity()
-  if (!actor || !isAdminPanelAccess(actor.role)) {
-    return { error: '관리자 권한이 없습니다.' }
+  if (!actor || !isSuperAdmin(actor.role)) {
+    return { error: '권한이 없습니다: 최종 관리자만 가능한 작업입니다.' }
   }
 
   // 2. 입력 데이터 파싱
@@ -551,7 +571,7 @@ export async function generate2faSetupAction(creatorName: string) {
   const { requireAuth } = await import('@/lib/server-auth')
   try {
     await requireAuth(creatorName)
-  } catch (error) {
+  } catch {
     return { error: '인증 권한이 없습니다.' }
   }
 
@@ -568,7 +588,7 @@ export async function enable2faAction(creatorName: string, code: string, secret:
   let authCreatorId: string
   try {
     authCreatorId = await requireAuth(creatorName)
-  } catch (error) {
+  } catch {
     return { error: '인증 권한이 없습니다.' }
   }
 
@@ -596,7 +616,7 @@ export async function disable2faAction(creatorName: string, password?: string, c
   let authCreatorId: string
   try {
     authCreatorId = await requireAuth(creatorName)
-  } catch (error) {
+  } catch {
     return { error: '인증 권한이 없습니다.' }
   }
 
@@ -641,7 +661,7 @@ export async function disable2faAction(creatorName: string, password?: string, c
 /**
  * 2FA가 활성화된 유저가 로그인 2차 관문에서 OTP를 최종 검증하고 쿠키 세션을 굽는 액션입니다.
  */
-export async function verify2faLoginAction(tempToken: string, code: string) {
+export async function verify2faLoginAction(tempToken: string, code: string, fromAuth?: boolean) {
   if (!tempToken) {
     return { error: '임시 토큰이 누락되었습니다.' }
   }
@@ -683,7 +703,7 @@ export async function verify2faLoginAction(tempToken: string, code: string) {
   }
 
   // 대조 통과 성공! 정식 보안 세션 쿠키를 구워줍니다.
-  const { protocol, baseDomain, cookieDomain } = await getDynamicConfig()
+  const { protocol, baseDomain, cookieDomain, isLocal } = await getDynamicConfig()
 
   const cookieStore = await cookies()
   const signedToken = signSession(profile.creator_name, profile.token_version)
@@ -706,6 +726,10 @@ export async function verify2faLoginAction(tempToken: string, code: string) {
   let redirectUrl = `${protocol}://${profile.creator_name}.${baseDomain}/dashboard`
   if (profile.role === 'admin') {
     redirectUrl = '/adminpage'
+  }
+  // 연동 허브(?auth=true)에서 시작한 로그인은 2FA 통과 후에도 허브로 복귀한다.
+  if (fromAuth) {
+    redirectUrl = authHubUrl(protocol, baseDomain, isLocal)
   }
 
   return { success: true, redirectUrl }

@@ -2,10 +2,9 @@ import type { Metadata } from "next";
 // 한글 본문 폰트: Pretendard Variable (OFL) — dynamic-subset이라 쓰인 글리프의 슬라이스만 다운로드됨
 import "pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css";
 import "./globals.css";
-import SmoothScroll from "@/components/ui/SmoothScroll";
+import DeploySkewGuard from "@/components/DeploySkewGuard";
 import { ThemeProvider } from "@/components/theme-provider";
 import { PixelTransitionProvider } from "@/components/ui/PixelTransition";
-import Script from "next/script";
 
 export const metadata: Metadata = {
   // 상대 경로 메타데이터(OG 이미지/사이트맵 등)의 기준이 되는 절대 URL.
@@ -39,7 +38,7 @@ export default async function RootLayout({
     }
   })
   
-  const settingsObj = settings.reduce((acc: Record<string, string>, curr: any) => {
+  const settingsObj = settings.reduce((acc: Record<string, string>, curr) => {
     acc[curr.key] = curr.value
     return acc
   }, {} as Record<string, string>)
@@ -97,6 +96,7 @@ export default async function RootLayout({
             셀프호스트 확장(네오둥근모/갈무리/Uni Sans/BC Pixel)은 globals.css @font-face 참조. */}
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+        {/* eslint-disable-next-line @next/next/no-page-custom-font -- Root layout provides global font-family names persisted in editor content. */}
         <link
           rel="stylesheet"
           href="https://fonts.googleapis.com/css2?family=Jua&family=Nanum+Myeongjo:wght@400;700;800&family=Nanum+Pen+Script&family=Noto+Sans+KR:wght@300;400;500;700;900&family=Black+Han+Sans&family=Do+Hyeon&family=Gugi&family=Gowun+Batang:wght@400;700&display=swap"
@@ -145,6 +145,8 @@ export default async function RootLayout({
             {bannerText}
           </div>
         )}
+        {/* 배포 직후 열려 있던 탭이 옛 서버 액션 ID 로 계속 실패하는 것(deploy skew)을 새로고침으로 자가복구 */}
+        <DeploySkewGuard />
         <ThemeProvider>
           <PixelTransitionProvider>
             {children}

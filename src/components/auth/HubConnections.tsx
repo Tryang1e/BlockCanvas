@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { unlinkDiscord } from "@/app/actions/discord";
 import { roleLabel } from "@/lib/roles";
 
@@ -17,6 +18,7 @@ interface Props {
 }
 
 export default function HubConnections(props: Props) {
+  const router = useRouter();
   const [busy, setBusy] = useState<string | null>(null);
 
   const disconnectDiscord = async () => {
@@ -25,7 +27,8 @@ export default function HubConnections(props: Props) {
     try {
       const res = await unlinkDiscord();
       if (res?.success) {
-        window.location.href = "/auth";
+        router.replace("/auth");
+        router.refresh();
         return;
       }
       alert(res?.error || "연결 해제에 실패했습니다.");

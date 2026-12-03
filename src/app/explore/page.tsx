@@ -76,7 +76,7 @@ export default async function ExplorePage() {
     orderBy: {
       created_at: 'desc'
     }
-  }) as any[]
+  })
 
   // 2. Fetch all published projects across all creators (excluding video projects)
   const projects = await prisma.project.findMany({
@@ -108,7 +108,7 @@ export default async function ExplorePage() {
       created_at: 'desc'
     },
     take: 50
-  }) as any[]
+  })
 
   // 2-0. 픽셀 블러업: 피드 카드 썸네일(로컬 /uploads 만)에 16px 플레이스홀더 data URI 동봉.
   //      항목당 수백 바이트 수준이라 50개여도 페이로드 부담 없음. 원격/부재 썸네일은 null.
@@ -156,7 +156,7 @@ export default async function ExplorePage() {
       created_at: 'desc'
     },
     take: 50
-  }) as any[]
+  })
 
   return (
     <ExploreClient

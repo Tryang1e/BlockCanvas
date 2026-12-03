@@ -15,6 +15,8 @@ const TOKEN_TTL_MS = 24 * 60 * 60 * 1000 // 24시간
 
 export async function GET(req: NextRequest) {
   const token = new URL(req.url).searchParams.get('token') || ''
+  // 연동 허브(?auth=true)에서 시작한 가입 — 인증 완료 후 대시보드 대신 허브로 복귀시킨다.
+  const fromAuth = new URL(req.url).searchParams.get('auth') === 'true'
 
   // 인증 링크는 메인 도메인에서 열리므로 현재 공개 호스트가 곧 베이스 도메인이다.
   const origin = getPublicOrigin(req)
@@ -23,8 +25,12 @@ export async function GET(req: NextRequest) {
   const proto = origin.startsWith('https') ? 'https' : 'http'
   const baseDomain = host // 메인 도메인(craftopia.work 또는 localhost:3000)
 
+  // localhost 는 auth 서브도메인 없이 /auth 경로 그대로 (proxy.ts · publicUrl.authHubOrigin 과 동일 규칙)
+  const authHubUrl = isLocal ? `${proto}://${baseDomain}/auth` : `${proto}://auth.${baseDomain}/`
+
+  // 에러로 로그인 페이지에 되돌릴 때도 마커를 보존해, 재시도 후에도 허브 복귀 흐름이 살아있게 한다.
   const loginRedirect = (msg: string) =>
-    NextResponse.redirect(`${proto}://${baseDomain}/login?message=${encodeURIComponent(msg)}`)
+    NextResponse.redirect(`${proto}://${baseDomain}/login?message=${encodeURIComponent(msg)}${fromAuth ? '&auth=true' : ''}`)
 
   if (!token) return loginRedirect('인증 링크가 올바르지 않습니다.')
 
@@ -75,8 +81,8 @@ export async function GET(req: NextRequest) {
       /* 로그 실패 무시 */
     }
 
-    // 다른 기기에서 링크를 눌렀어도 로그인되도록 세션 발급 후 대시보드로
-    const res = NextResponse.redirect(`${proto}://${profile.creator_name}.${baseDomain}/dashboard`)
+    // 다른 기기에서 링크를 눌렀어도 로그인되도록 세션 발급 후 대시보드(허브 발이면 허브)로
+    const res = NextResponse.redirect(fromAuth ? authHubUrl : `${proto}://${profile.creator_name}.${baseDomain}/dashboard`)
     res.cookies.set('session', signSession(profile.creator_name, profile.token_version), {
       httpOnly: true,
       secure: proto === 'https',
@@ -112,6 +118,9 @@ export async function GET(req: NextRequest) {
         privacy_consented: true,
         privacy_consented_at: new Date(),
         privacy_consent_version: PRIVACY_POLICY_VERSION,
+        // 가입 시 '만 14세 이상' 확인 동의를 Profile 로 승계 — 연령 게이트 증빙(분쟁 대비).
+        age_confirmed: pending.age_consent,
+        age_confirmed_at: pending.age_consent ? new Date() : null,
       },
     })
   } catch {
@@ -130,8 +139,8 @@ export async function GET(req: NextRequest) {
     /* 로그 실패는 가입을 막지 않음 */
   }
 
-  // 세션 발급 후 본인 대시보드(서브도메인)로 이동
-  const res = NextResponse.redirect(`${proto}://${handle}.${baseDomain}/dashboard`)
+  // 세션 발급 후 본인 대시보드(서브도메인)로 이동 — 연동 허브에서 온 가입은 허브로 복귀
+  const res = NextResponse.redirect(fromAuth ? authHubUrl : `${proto}://${handle}.${baseDomain}/dashboard`)
   res.cookies.set('session', signSession(handle, 0), {
     httpOnly: true,
     secure: proto === 'https',

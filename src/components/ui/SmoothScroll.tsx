@@ -6,17 +6,18 @@ import 'lenis/dist/lenis.css'
 import { usePathname } from 'next/navigation'
 import gsap from 'gsap'
 import { ScrollTrigger } from 'gsap/ScrollTrigger'
+import { useHydrated, useMediaQuery } from '@/lib/client-state'
 
 if (typeof window !== 'undefined') {
   gsap.registerPlugin(ScrollTrigger)
 }
 
-export default function SmoothScroll({ children, isRoot = true, className }: { children: any, isRoot?: boolean, className?: string }) {
+export default function SmoothScroll({ children, isRoot = true, className }: { children: React.ReactNode, isRoot?: boolean, className?: string }) {
   const pathname = usePathname()
   const lenis = useLenis()
   const prevPathnameRef = useRef<string>('')
-  const [isMounted, setIsMounted] = React.useState(false)
-  const [reducedMotion, setReducedMotion] = React.useState(false)
+  const isMounted = useHydrated()
+  const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
 
   // 1. 관리자 대시보드(/adminpage) 라우트에서는 스무스 스크롤러를 완벽 배제하여
   // 내부 오버플로우 스크롤(overflow-auto)이 브라우저 순정 그대로 가장 자연스럽고 신속하게 동작 보장!
@@ -24,10 +25,6 @@ export default function SmoothScroll({ children, isRoot = true, className }: { c
   const isLandingPage = pathname === '/'
 
   useEffect(() => {
-    setIsMounted(true)
-    if (typeof window !== 'undefined' && window.matchMedia) {
-      setReducedMotion(window.matchMedia('(prefers-reduced-motion: reduce)').matches)
-    }
     if (!isRoot || isAdminPage || isLandingPage) return
     
     if (typeof window !== 'undefined') {
@@ -45,9 +42,6 @@ export default function SmoothScroll({ children, isRoot = true, className }: { c
     prevPathnameRef.current = pathname
 
     if (lenis) {
-      if (typeof window !== 'undefined') {
-        (window as any).lenis = lenis
-      }
       // 페이지 이동 즉시 정지 상태였을 수 있는 스크롤러를 강제 깨워 동작 보증
       lenis.start()
 
@@ -75,7 +69,7 @@ export default function SmoothScroll({ children, isRoot = true, className }: { c
 
       return () => clearTimeout(timer)
     }
-  }, [pathname, lenis])
+  }, [pathname, lenis, isRoot, isAdminPage, isLandingPage])
 
   useEffect(() => {
     // Lenis 공식 권장 패턴: 스크롤 이벤트 시에만 ScrollTrigger 갱신

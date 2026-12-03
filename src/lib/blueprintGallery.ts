@@ -11,7 +11,8 @@ import { MC_SERVER_DIR } from "@/lib/mcServerDir";
  * 파일 저장 정책:
  *  - 원본 .bp/.schem 은 갤러리 전용 스토리지(<GALLERY_ROOT>/<postId>/blueprint.<ext>)에 "불변 스냅샷"으로 저장.
  *    개인 스키매틱 클라우드(FAWE per-player 폴더)와 분리 → 작성자가 클라우드에서 지워도 게시물은 유지, 쿼터와도 무관.
- *    다운로드는 로그인 게이트 라우트(/api/gallery/download)로만 — 갤러리 dir 은 public 이 아님.
+ *    다운로드는 게이트 라우트(/api/gallery/download)로만 — 갤러리 dir 은 public 이 아님.
+ *    (무료·공개 게시물은 비로그인도 통과. 유료 구매분·비공개는 회원 판별 후에만.)
  *  - 표지(webp)는 public/uploads/blueprints/<postId>.webp 에 저장 → 기존 /uploads 라우트로 서빙 +
  *    Cloudflare 터널로 공개 URL 노출(Discord 임베드 썸네일에 필요).
  */
@@ -24,6 +25,14 @@ const COVER_PUBLIC_DIR = path.join(process.cwd(), "public", "uploads", "blueprin
 
 export const GALLERY_ALLOWED_EXT = [".bp", ".schem"] as const; // 갤러리는 .schematic 제외(.bp/.schem 만)
 export const GALLERY_MAX_FILE_BYTES = 25 * 1024 * 1024; // 파일당 25MB(스키매틱 클라우드와 동일)
+export const GALLERY_MAX_IMAGES = 6; // 게시물당 추가 사진 장수(표지 제외)
+export const GALLERY_MAX_IMAGE_BYTES = 8 * 1024 * 1024; // 표지/추가 사진 원본 1장당 8MB(굽기 전 입력 상한)
+/** 표지 회전각 허용값 — 0/90/180/270 만. .bp 내장 썸네일이 눕거나 뒤집혀 나올 때 작성자가 바로잡는다. */
+export function normalizeCoverRotate(v: unknown): 0 | 90 | 180 | 270 {
+  const n = Math.round(Number(v) || 0);
+  const r = ((n % 360) + 360) % 360;
+  return r === 90 || r === 180 || r === 270 ? r : 0;
+}
 
 export type GalleryExt = (typeof GALLERY_ALLOWED_EXT)[number];
 
@@ -60,6 +69,62 @@ export function coverPublicUrl(postId: string): string {
   return `/uploads/blueprints/${postId}.webp`;
 }
 
+// ---- 추가 사진(표지 외 스크린샷) — <id>-<n>.webp 로 표지와 같은 public 디렉터리에 둔다 ----
+//  파일명이 게시물 id 로 시작하므로(uuid=고정 길이) 다른 게시물의 파일과 접두사가 겹칠 수 없다.
+
+export function imageFileAbs(postId: string, idx: number): string | null {
+  const id = safePostId(postId);
+  const n = Math.floor(Number(idx));
+  return id && Number.isFinite(n) && n >= 1 ? path.join(COVER_PUBLIC_DIR, `${id}-${n}.webp`) : null;
+}
+
+/** 추가 사진 public URL. */
+export function imagePublicUrl(postId: string, idx: number): string {
+  return `/uploads/blueprints/${postId}-${idx}.webp`;
+}
+
+/** public URL 이 이 게시물의 추가 사진인지 + 인덱스 추출(수정 시 '유지할 사진' 검증용). 아니면 null. */
+export function parseImageUrl(postId: string, url: string): number | null {
+  const id = safePostId(postId);
+  if (!id) return null;
+  const m = /^\/uploads\/blueprints\/([0-9a-f-]{8,})-(\d+)\.webp$/i.exec(String(url || ""));
+  if (!m || m[1].toLowerCase() !== id.toLowerCase()) return null;
+  const n = parseInt(m[2], 10);
+  return Number.isFinite(n) && n >= 1 ? n : null;
+}
+
+/** 이 게시물의 추가 사진 파일 인덱스 목록(디스크 기준, 오름차순). 새 사진의 빈 인덱스 계산·고아 파일 정리에 쓴다. */
+export async function listImageIndexes(postId: string): Promise<number[]> {
+  const id = safePostId(postId);
+  if (!id) return [];
+  let names: string[];
+  try {
+    names = await fs.readdir(COVER_PUBLIC_DIR);
+  } catch {
+    return [];
+  }
+  const out: number[] = [];
+  for (const name of names) {
+    const n = parseImageUrl(id, `/uploads/blueprints/${name}`);
+    if (n !== null) out.push(n);
+  }
+  return out.sort((a, b) => a - b);
+}
+
+/** 추가 사진 webp 저장. */
+export async function saveGalleryImage(postId: string, idx: number, webp: Buffer): Promise<void> {
+  const abs = imageFileAbs(postId, idx);
+  if (!abs) throw new Error("Invalid image path");
+  await fs.mkdir(path.dirname(abs), { recursive: true });
+  await fs.writeFile(abs, webp);
+}
+
+/** 추가 사진 1장 삭제(수정에서 빠진 사진 정리). best-effort. */
+export async function deleteGalleryImage(postId: string, idx: number): Promise<void> {
+  const abs = imageFileAbs(postId, idx);
+  if (abs) await fs.rm(abs, { force: true }).catch(() => {});
+}
+
 // ---- 파일 I/O ----
 
 /** 원본 .bp/.schem 을 갤러리 스토리지에 저장. */
@@ -78,12 +143,13 @@ export async function saveGalleryCover(postId: string, webp: Buffer): Promise<vo
   await fs.writeFile(abs, webp);
 }
 
-/** 게시물 파일(원본 + 표지) 일괄 삭제(제거 처리/작성자 삭제 시). best-effort. */
+/** 게시물 파일(원본 + 표지 + 추가 사진) 일괄 삭제(제거 처리/작성자 삭제 시). best-effort. */
 export async function deleteGalleryFiles(postId: string): Promise<void> {
   const dir = galleryPostDir(postId);
   const cover = coverFileAbs(postId);
   if (dir) await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
   if (cover) await fs.rm(cover, { force: true }).catch(() => {});
+  for (const idx of await listImageIndexes(postId)) await deleteGalleryImage(postId, idx);
 }
 
 // ---- 공유 권한 게이트 ----

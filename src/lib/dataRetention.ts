@@ -10,6 +10,13 @@ import { prisma } from "@/lib/prisma";
 export const LOG_RETENTION_DAYS = 90; // 3개월(통신비밀보호법)
 export const EMAIL_VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000; // 24시간 (api/auth/verify-email 과 동일)
 export const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000; // 1시간 (actions/auth 의 PASSWORD_RESET_TTL_MS 와 동일)
+// 채팅 브릿지 릴레이 매핑(ChatRelayMessage) — 디스코드 답장 역추적용. 채팅 1건마다 1행이라 정리 안 하면 무한 증가한다.
+// 7일이면 현실적인 "릴레이된 메시지에 답장" 창을 훨씬 넘는다(경과분 답장은 일반 브로드캐스트로 폴백 = 무해).
+export const CHAT_RELAY_MAP_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7일
+// 포트폴리오 조회 원장(PortfolioView) — 개인 식별정보가 없는 통계 자료라 법정 보유기간의 대상은 아니고,
+// 순전히 테이블 위생 목적이다. 대시보드가 쓰는 최장 구간은 90일 + 직전 90일 비교 = 180일이므로
+// 400일이면 '작년 이맘때'까지 남는다. 여기서 지워져도 누적 조회수(Project.view_count)는 영향받지 않는다.
+export const VIEW_LEDGER_RETENTION_DAYS = 400;
 
 function msAgo(ms: number): Date {
   return new Date(Date.now() - ms);
@@ -20,14 +27,20 @@ export async function sweepDataRetention(): Promise<{
   creatorLogsPurged: number;
   emailTokensPurged: number;
   resetTokensPurged: number;
+  chatRelayMapsPurged: number;
+  portfolioViewsPurged: number;
 }> {
   const logCutoff = msAgo(LOG_RETENTION_DAYS * 24 * 60 * 60 * 1000);
 
-  const [audit, creator, email, reset] = await Promise.all([
+  const [audit, creator, email, reset, relay, views] = await Promise.all([
     prisma.auditLog.deleteMany({ where: { created_at: { lt: logCutoff } } }),
     prisma.creatorLog.deleteMany({ where: { created_at: { lt: logCutoff } } }),
     prisma.emailVerification.deleteMany({ where: { created_at: { lt: msAgo(EMAIL_VERIFICATION_TTL_MS) } } }),
     prisma.passwordReset.deleteMany({ where: { created_at: { lt: msAgo(PASSWORD_RESET_TTL_MS) } } }),
+    prisma.chatRelayMessage.deleteMany({ where: { created_at: { lt: msAgo(CHAT_RELAY_MAP_TTL_MS) } } }),
+    prisma.portfolioView.deleteMany({
+      where: { created_at: { lt: msAgo(VIEW_LEDGER_RETENTION_DAYS * 24 * 60 * 60 * 1000) } },
+    }),
   ]);
 
   return {
@@ -35,5 +48,7 @@ export async function sweepDataRetention(): Promise<{
     creatorLogsPurged: creator.count,
     emailTokensPurged: email.count,
     resetTokensPurged: reset.count,
+    chatRelayMapsPurged: relay.count,
+    portfolioViewsPurged: views.count,
   };
 }

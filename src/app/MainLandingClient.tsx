@@ -3,12 +3,14 @@
 import React, { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import Image from 'next/image'
-import { ArrowRight, Sparkles, Move, Users, Shield, Cpu, Compass, ArrowUp, Mail } from 'lucide-react'
+import { ArrowRight, Compass, Users, Mail } from 'lucide-react'
 import InfiniteMarquee from '@/components/ui/InfiniteMarquee'
 import BlockBuildIntro from '@/components/ui/BlockBuildIntro'
 import CustomCursor from '@/components/ui/CustomCursor'
 import UserSidebar from '@/components/layout/UserSidebar'
 import LandingScroll from '@/components/ui/LandingScroll'
+import LandingBlockAccent from '@/components/ui/LandingBlockAccent'
+import LandingHub from '@/components/ui/LandingHub'
 import { TransitionLink } from '@/components/ui/PixelTransition'
 
 // Import GSAP safely
@@ -19,6 +21,8 @@ import { ScrambleTextPlugin } from 'gsap/ScrambleTextPlugin'
 import { Observer } from 'gsap/Observer'
 import { ScrollToPlugin } from 'gsap/ScrollToPlugin'
 import { attachMagnetic } from '@/lib/magnetic'
+import { useHydrated } from '@/lib/client-state'
+import type { ViewerProfile } from '@/types/portfolio'
 
 if (typeof window !== 'undefined') {
   // ScrollToPlugin 은 JumpingScrollButton 에서도 등록하지만 registerPlugin 은 멱등 —
@@ -29,7 +33,7 @@ if (typeof window !== 'undefined') {
 interface CreatorProfile {
   id: string;
   creator_name: string;
-  display_name: string;
+  display_name: string | null;
   avatar_url: string | null;
   role: string;
   portfolios: {
@@ -43,8 +47,10 @@ interface CreatorProfile {
 
 interface Props {
   creators: CreatorProfile[];
-  userProfile: any;
+  userProfile: ViewerProfile | null;
 }
+
+type LandingWindow = Window & { scrollToLandingIdx?: (idx: number) => void }
 
 export default function MainLandingClient({ creators, userProfile }: Props) {
   const [scrollProgress, setScrollProgress] = useState(0)
@@ -52,8 +58,13 @@ export default function MainLandingClient({ creators, userProfile }: Props) {
   // 크리에이터 서브도메인 링크 베이스. SSR과 첫 클라 렌더가 일치하도록 운영 호스트를
   // 기본값으로 두고, 마운트 후 effect 에서 실제 호스트(localhost 등)로 교체한다.
   // (ExploreClient 와 동일한 패턴 → hydration mismatch 방지)
-  const [baseDomain, setBaseDomain] = useState('craftopia.work')
-  const [protocol, setProtocol] = useState('https:')
+  const hydrated = useHydrated()
+  const host = hydrated ? window.location.host : 'craftopia.work'
+  const protocol = hydrated ? window.location.protocol : 'https:'
+  const parts = host.split('.')
+  const baseDomain = host.includes('localhost') || host.includes('127.0.0.1')
+    ? `localhost${hydrated && window.location.port ? `:${window.location.port}` : ''}`
+    : parts.length >= 3 ? parts.slice(1).join('.') : host
 
   // Track active slide index for vertical side dot navigation
   const [currentIdx, setCurrentIdx] = useState(0)
@@ -78,20 +89,6 @@ export default function MainLandingClient({ creators, userProfile }: Props) {
   const heroZoomImgRef = useRef<HTMLDivElement>(null)
   const milestoneRefs = useRef<(HTMLSpanElement | null)[]>([])
 
-  // 클라이언트 마운트 후 실제 호스트/프로토콜을 해석한다. 첫 렌더에는 SSR과 동일한
-  // 기본값을 사용하므로 href 가 일치하고, 마운트 직후 재렌더로 로컬 호스트가 반영된다.
-  useEffect(() => {
-    if (typeof window === 'undefined') return
-    const host = window.location.host
-    setProtocol(window.location.protocol)
-    if (host.includes('localhost') || host.includes('127.0.0.1')) {
-      setBaseDomain('localhost:3000')
-    } else {
-      const parts = host.split('.')
-      setBaseDomain(parts.length >= 3 ? parts.slice(1).join('.') : host)
-    }
-  }, [])
-
   useEffect(() => {
     if (typeof window === 'undefined') return
 
@@ -102,10 +99,27 @@ export default function MainLandingClient({ creators, userProfile }: Props) {
         setScrollProgress((window.scrollY / totalScroll) * 100)
       }
     }
+    handleScroll()
     window.addEventListener('scroll', handleScroll, { passive: true })
 
     // 슬라이드 대상 섹션 — 컨트롤러/사이드 도트/reduce 점프가 공용으로 참조
-    const sections = ['#hero-section', '#about-section', '#staff-section']
+    const sections = ['#hero-section', '#about-section', '#discover-section', '#staff-section']
+
+    // Native scrolling on smaller viewports also keeps the section indicators in sync.
+    const syncSection = () => {
+      const midpoint = window.scrollY + window.innerHeight / 2
+      let nearest = 0
+      sections.forEach((selector, index) => {
+        const section = document.querySelector<HTMLElement>(selector)
+        if (section && section.getBoundingClientRect().top + window.scrollY <= midpoint) nearest = index
+      })
+      if (nearest !== currentIdxRef.current) {
+        currentIdxRef.current = nearest
+        setCurrentIdx(nearest)
+      }
+    }
+    syncSection()
+    window.addEventListener('scroll', syncSection, { passive: true })
 
     // LandingScroll 이 html/body 에 scroll-behavior:smooth!important 를 주입하는데,
     // 이는 scrollTop 대입(CSSOM API)까지 브라우저가 스무딩해 GSAP ScrollTo 트윈과
@@ -126,10 +140,8 @@ export default function MainLandingClient({ creators, userProfile }: Props) {
     const mm = gsap.matchMedia()
 
     mm.add('(prefers-reduced-motion: no-preference)', (ctx) => {
-      let ctxAlive = true
       const scrambleRestores: { el: HTMLElement; text: string }[] = []
       let heroTaglineSplit: SplitText | null = null
-      let aboutTextSplit: SplitText | null = null
 
       // 2. 마그네틱 끌림 — 수제 루프(magneticHandlers push 누락으로 리스너 누수)를
       //    공용 유틸로 통합. 리스너/트윈/clearProps 회수는 유틸 cleanup 에 내장.
@@ -312,6 +324,11 @@ export default function MainLandingClient({ creators, userProfile }: Props) {
                 ease: 'power1.in'
               }, 0)
             }
+
+            const buildCue = mainHeroRef.current.querySelector('.hero-build-cue')
+            if (buildCue) {
+              heroTl.to(buildCue, { opacity: 0, y: -16, duration: 0.5 }, 0)
+            }
           })
         }
       })
@@ -416,93 +433,45 @@ export default function MainLandingClient({ creators, userProfile }: Props) {
         })
       }
 
+      const aboutContent = document.querySelector('.about-content-box')
+      if (aboutContent) {
+        gsap.fromTo(aboutContent.children,
+          { opacity: 0, y: 24 },
+          {
+            opacity: 1, y: 0, duration: 0.7, stagger: 0.1, ease: 'power3.out',
+            scrollTrigger: { trigger: aboutContent, start: 'top 80%', once: true }
+          }
+        )
+      }
+
       // 6. Artists Panel Entrance Animation
       if (staffPanelRef.current) {
-        const header = staffPanelRef.current.querySelector('div')
-        const track = staffPanelRef.current.querySelector('.my-auto') || staffPanelRef.current.querySelector('.py-6') || staffPanelRef.current.querySelector('.py-8')
+        const header = staffPanelRef.current.querySelector('.creators-header')
+        const track = staffPanelRef.current.querySelector('.creators-track')
         if (header && track) {
           gsap.fromTo(header,
             { opacity: 0, y: 30 },
             { opacity: 1, y: 0, duration: 1, ease: 'power3.out', scrollTrigger: { trigger: header, start: 'top 85%' } }
           )
           gsap.fromTo(track,
-            { opacity: 0, scale: 0.96 },
-            { opacity: 1, scale: 1, duration: 1.2, ease: 'power3.out', scrollTrigger: { trigger: track, start: 'top 85%' } }
+            { opacity: 0 },
+            { opacity: 1, duration: 0.5, ease: 'power3.out', scrollTrigger: { trigger: track, start: 'top 85%' } }
           )
-        }
-      }
-
-      // 7. About Section Entrance Animation
-      const aboutSection = document.getElementById('about-section')
-      if (aboutSection) {
-        const watermark = aboutSection.querySelector('.about-watermark')
-        const content = aboutSection.querySelector('.about-content-box')
-
-        if (watermark && content) {
-          gsap.fromTo(watermark,
-            { opacity: 0, x: -50 },
+          // Move an outer shell so the card hover and marquee drag keep their own transforms.
+          gsap.fromTo(track.querySelectorAll('.creator-block-shell'),
+            { opacity: 0, y: 40 },
             {
-              opacity: 0.02,
-              x: 0,
-              duration: 1.5,
-              ease: 'power2.out',
-              scrollTrigger: {
-                trigger: aboutSection,
-                start: 'top 80%',
-                toggleActions: 'play none none reverse'
-              }
+              opacity: 1,
+              y: 0,
+              duration: 0.55,
+              ease: 'steps(6)',
+              stagger: (index) => (index % 8) * 0.055,
+              scrollTrigger: { trigger: track, start: 'top 80%', once: true }
             }
           )
-
-          // 국문 헤딩+본문은 아래 7.25의 SplitText 라인 마스크 리빌이 담당하므로
-          // 통짜 박스 페이드는 CTA 버튼 행에만 남긴다. (reduce: 컨텍스트 미실행 → 즉시 표시)
-          const ctaRow = content.querySelector('.about-cta-row')
-          if (ctaRow) {
-            gsap.fromTo(ctaRow,
-              { opacity: 0, y: 30 },
-              {
-                opacity: 1,
-                y: 0,
-                duration: 1,
-                ease: 'power3.out',
-                scrollTrigger: {
-                  trigger: aboutSection,
-                  start: 'top 75%',
-                  toggleActions: 'play none none reverse'
-                }
-              }
-            )
-          }
-        }
-
-        // 7.25. 국문 헤딩+본문 라인 마스크 리빌 — 한글 줄바꿈이 폰트 메트릭에 좌우되므로
-        //       document.fonts.ready 이후에 분할해야 라인 경계가 정확하다.
-        const aboutTextTargets = Array.from(
-          aboutSection.querySelectorAll<HTMLElement>('.about-content-box h2 > span, .about-content-box p')
-        )
-        if (aboutTextTargets.length) {
-          document.fonts.ready.then(() => {
-            // 폰트 로딩 완료 전에 컨텍스트가 정리(라우트 이탈·미디어 토글)되면 생성 스킵
-            if (!ctxAlive) return
-            // 비동기 생성물도 ctx.add 로 감싸 트윈+ScrollTrigger 를 컨텍스트에 기록
-            ctx.add(() => {
-              aboutTextSplit = new SplitText(aboutTextTargets, { type: 'lines', mask: 'lines' })
-              gsap.set(aboutTextSplit.lines, { yPercent: 110 })
-              gsap.to(aboutTextSplit.lines, {
-                yPercent: 0,
-                duration: 1,
-                stagger: 0.07,
-                ease: 'power4.out',
-                scrollTrigger: {
-                  trigger: aboutSection,
-                  start: 'top 75%',
-                  toggleActions: 'play none none reverse'
-                }
-              })
-            })
-          })
         }
       }
+
 
       // 7.5. 텔레메트리 라벨 ScrambleText 디코드 — 섹션 진입 시 블록문자에서 실제 텍스트로 1회 복원.
       //      bc-pixel-num(픽셀폰트, 숫자 전용 글리프) 요소는 블록문자 대신 숫자 문자로 스크램블해
@@ -537,6 +506,7 @@ export default function MainLandingClient({ creators, userProfile }: Props) {
         if (idx < 0 || idx >= sections.length || isAnimating) return
         const target = document.querySelector(sections[idx]) as HTMLElement | null
         if (!target) return
+        toggleFooterPopup(false)
         isAnimating = true
         currentIdxRef.current = idx
         setCurrentIdx(idx)
@@ -557,9 +527,9 @@ export default function MainLandingClient({ creators, userProfile }: Props) {
       }
 
         // Expose scrollToIdx for JSX elements (side indicators & footer circular button)
-        ; (window as any).scrollToLandingIdx = scrollToIdx
+        ; (window as LandingWindow).scrollToLandingIdx = scrollToIdx
 
-      // 기존 상태머신 그대로 이식: 3개 섹션 + 스태프 섹션 트랩 + 푸터 드로어 2단계 열기/닫기.
+      // 마지막 스태프 섹션에서 푸터 드로어를 2단계로 열고 닫는다.
       // 드로어 토글도 잠금을 건다 — Observer 는 한 제스처(관성 플릭) 동안 onUp/onDown 을
       // 연속 발화하므로, 잠금 없이는 '드로어 닫기→섹션 복귀' 2단계가 한 플릭에 붕괴된다.
       let drawerLockTimer: ReturnType<typeof setTimeout> | null = null
@@ -570,10 +540,10 @@ export default function MainLandingClient({ creators, userProfile }: Props) {
         drawerLockTimer = setTimeout(() => { isAnimating = false }, 900)
       }
       const navigate = (dir: 1 | -1) => {
-        if (isAnimating) return
+        if (isAnimating || document.querySelector('[data-landing-modal][open]')) return
 
         // Last section (#staff-section) Pop/Push Drawer logic
-        if (currentIdxRef.current === 2) {
+        if (currentIdxRef.current === sections.length - 1) {
           if (dir === 1) {
             // 아래 방향: 푸터가 닫혀 있으면 팝업(이미 열려 있으면 트랩 유지)
             if (!showFooterPopupRef.current) {
@@ -585,8 +555,8 @@ export default function MainLandingClient({ creators, userProfile }: Props) {
             toggleFooterPopup(false)
             lockForDrawer()
           } else {
-            // 위 방향 2단계: Stage 2 로 복귀
-            scrollToIdx(1)
+            // 위 방향 2단계: 바로 앞 섹션으로 복귀
+            scrollToIdx(currentIdxRef.current - 1)
           }
           return
         }
@@ -602,27 +572,43 @@ export default function MainLandingClient({ creators, userProfile }: Props) {
       // tolerance:35 → 구 구현의 터치 임계(40px)와 비슷한 체감 — 탭 중 손가락 드리프트가
       // 슬라이드로 승격되지 않게 한다(휠은 노치당 델타가 커서 영향 없음).
       // lockAxis → 마키 Draggable 가로 드래그 중 세로 오발동 방지.
-      const slideObserver = Observer.create({
-        type: 'wheel,touch',
-        wheelSpeed: -1,
-        tolerance: 35,
-        preventDefault: true,
-        lockAxis: true,
-        onUp: () => navigate(1),
-        onDown: () => navigate(-1)
-      })
+      const navigationMedia = gsap.matchMedia()
 
       // Observer 는 키보드를 다루지 않음 — 화살표/페이지/스페이스만 얇게 유지해 같은 navigate 로 연결
       const handleKeyDown = (e: KeyboardEvent) => {
+        if (e.target instanceof Element) {
+          if (e.target.closest('[data-landing-modal]')) return
+          if (e.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return
+          // Space activates a focused button; page keys still use the section controller.
+          if ((e.key === ' ' || e.key === 'Spacebar') && e.target.closest('button, [role="button"]')) return
+        }
         const keys = ['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', ' ', 'Spacebar']
         if (!keys.includes(e.key)) return
         e.preventDefault()
         navigate(e.key === 'ArrowUp' || e.key === 'PageUp' ? -1 : 1)
       }
-      window.addEventListener('keydown', handleKeyDown)
+      // Only snap when the full information grid fits. Smaller screens retain native scrolling.
+      navigationMedia.add('(min-width: 1100px) and (min-height: 800px)', () => {
+        const slideObserver = Observer.create({
+          type: 'wheel,touch',
+          wheelSpeed: -1,
+          tolerance: 35,
+          preventDefault: true,
+          lockAxis: true,
+          ignore: '[data-landing-modal], [data-landing-modal] *',
+          onUp: () => navigate(1),
+          onDown: () => navigate(-1)
+        })
+        window.addEventListener('keydown', handleKeyDown)
+        return () => {
+          slideObserver.kill()
+          window.removeEventListener('keydown', handleKeyDown)
+          if (showFooterPopupRef.current) toggleFooterPopup(false)
+        }
+      })
 
       // Direct header nav click synchronization
-      const navLinks = document.querySelectorAll('header nav a, header a[href^="#"]')
+      const navLinks = document.querySelectorAll('header nav a, header a[href^="#"], [data-landing-section-link]')
       const linkClickHandlers: { el: Element; handler: (e: Event) => void }[] = []
 
       navLinks.forEach((link) => {
@@ -644,11 +630,9 @@ export default function MainLandingClient({ creators, userProfile }: Props) {
       // 컨텍스트 정리 — 트윈/ScrollTrigger 는 mm.revert() 가 스코프 회수하므로
       // 여기서는 컨텍스트가 모르는 것(리스너·Observer·비동기 트윈·DOM 텍스트)만 되돌린다.
       return () => {
-        ctxAlive = false
 
-        slideObserver.kill()
+        navigationMedia.revert()
         if (drawerLockTimer) clearTimeout(drawerLockTimer)
-        window.removeEventListener('keydown', handleKeyDown)
         linkClickHandlers.forEach(({ el, handler }) => {
           el.removeEventListener('click', handler)
         })
@@ -675,16 +659,12 @@ export default function MainLandingClient({ creators, userProfile }: Props) {
           gsap.killTweensOf(heroTaglineSplit.words)
           heroTaglineSplit.revert()
         }
-        if (aboutTextSplit) {
-          gsap.killTweensOf(aboutTextSplit.lines)
-          aboutTextSplit.revert()
-        }
         scrambleRestores.forEach(({ el, text }) => {
           gsap.killTweensOf(el)
           el.textContent = text
         })
 
-        delete (window as any).scrollToLandingIdx
+        delete (window as LandingWindow).scrollToLandingIdx
       }
     })
 
@@ -695,6 +675,7 @@ export default function MainLandingClient({ creators, userProfile }: Props) {
         if (idx < 0 || idx >= sections.length) return
         const target = document.querySelector(sections[idx]) as HTMLElement | null
         if (!target) return
+        toggleFooterPopup(false)
         currentIdxRef.current = idx
         setCurrentIdx(idx)
         // 스무스 애니메이션 없이 즉시 점프(전역 smooth CSS 를 구간 무력화)
@@ -702,38 +683,22 @@ export default function MainLandingClient({ creators, userProfile }: Props) {
         target.scrollIntoView()
         forceAutoScrollBehavior(false)
       }
-        ; (window as any).scrollToLandingIdx = jumpToIdx
-
-      // 네이티브 스크롤로 이동해도 사이드 도트가 현재 섹션을 따라가게 동기화
-      // (하이재킹 컨텍스트는 scrollToIdx 가 갱신하지만 여기는 손 스크롤이 주 경로)
-      const syncIdxOnScroll = () => {
-        const mid = window.scrollY + window.innerHeight / 2
-        let nearest = 0
-        sections.forEach((sel, i) => {
-          const el = document.querySelector(sel) as HTMLElement | null
-          if (el && el.offsetTop <= mid) nearest = i
-        })
-        if (nearest !== currentIdxRef.current) {
-          currentIdxRef.current = nearest
-          setCurrentIdx(nearest)
-        }
-      }
-      window.addEventListener('scroll', syncIdxOnScroll, { passive: true })
+        ; (window as LandingWindow).scrollToLandingIdx = jumpToIdx
 
       return () => {
-        window.removeEventListener('scroll', syncIdxOnScroll)
-        delete (window as any).scrollToLandingIdx
+        delete (window as LandingWindow).scrollToLandingIdx
       }
     })
 
     return () => {
       window.removeEventListener('scroll', handleScroll)
+      window.removeEventListener('scroll', syncSection)
       // 이 이펙트가 만든 컨텍스트만 회수 — 다른 컴포넌트의 ScrollTrigger 는 건드리지 않는다
       mm.revert()
     }
   }, [creators])
 
-  const mergedCreators = creators as any[]
+  const mergedCreators = creators
 
   return (
     <LandingScroll>
@@ -753,40 +718,48 @@ export default function MainLandingClient({ creators, userProfile }: Props) {
           {[
             { label: 'Main', idx: 0 },
             { label: 'About Us', idx: 1 },
-            { label: 'Creators', idx: 2 }
+            { label: 'Discover', idx: 2 },
+            { label: 'Creators', idx: 3 }
           ].map((item) => {
             const isActive = currentIdx === item.idx
             return (
               <button
                 key={item.idx}
+                aria-label={`${item.label} 섹션으로 이동`}
+                aria-current={isActive ? 'step' : undefined}
                 onClick={() => {
-                  if (typeof window !== 'undefined' && (window as any).scrollToLandingIdx) {
-                    (window as any).scrollToLandingIdx(item.idx)
+                  if (typeof window !== 'undefined' && (window as LandingWindow).scrollToLandingIdx) {
+                    (window as LandingWindow).scrollToLandingIdx?.(item.idx)
                   }
                 }}
-                className="group relative flex items-center justify-end focus:outline-none pointer-events-auto"
+                className="group relative flex items-center justify-end focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 pointer-events-auto"
               >
                 <span className="absolute right-8 bg-neutral-900/90 backdrop-blur-md text-white text-[9px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-md opacity-0 translate-x-2 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-300 pointer-events-none whitespace-nowrap shadow-md">
                   {item.label}
                 </span>
                 <div
-                  className={`w-3.5 h-3.5 rounded-full flex items-center justify-center transition-all duration-300 ${isActive
+                  className={`w-3.5 h-3.5 flex items-center justify-center transition-all duration-300 ${isActive
                     ? 'border-2 border-black bg-transparent scale-110'
                     : 'bg-neutral-300 hover:bg-neutral-500 scale-75'
                     }`}
                 >
-                  {isActive && <div className="w-1.5 h-1.5 bg-black rounded-full" />}
+                  {isActive && <div className="w-1.5 h-1.5 bg-black" />}
                 </div>
               </button>
             )
           })}
         </div>
 
-        {/* Top thin progress scroll tracking bar */}
-        <div
-          className="fixed top-0 left-0 h-[3px] bg-black z-50 transition-all duration-100 ease-out"
-          style={{ width: `${scrollProgress}%` }}
-        />
+        {/* The progress rail fills one block at a time. */}
+        <div aria-hidden="true" className="fixed top-0 inset-x-0 h-[3px] z-50 flex gap-1 pointer-events-none">
+          {Array.from({ length: 32 }, (_, index) => (
+            <span
+              key={index}
+              className="h-full flex-1 bg-neutral-900 transition-opacity duration-150 motion-reduce:transition-none"
+              style={{ opacity: index < Math.floor(scrollProgress * 32 / 100) ? 1 : 0 }}
+            />
+          ))}
+        </div>
 
         {/* 🏛️ Pure Minimal Translucent Header Bar */}
         <header className="fixed top-0 left-0 right-0 z-[45] bg-[#FAF9F5]/75 backdrop-blur-md border-b border-neutral-200/40 py-5 w-full pointer-events-none">
@@ -808,8 +781,10 @@ export default function MainLandingClient({ creators, userProfile }: Props) {
             <nav className="hidden md:flex items-center gap-8 text-[9px] font-bold text-neutral-400 uppercase tracking-widest pointer-events-auto">
               <Link href="/" className="hover:text-black transition-colors magnetic-target">Main</Link>
               <a href="#about-section" className="hover:text-black transition-colors magnetic-target">About Us</a>
+              <a href="#discover-section" className="hover:text-black transition-colors magnetic-target">Discover</a>
               <TransitionLink href="/explore" className="hover:text-black transition-colors magnetic-target">Explore</TransitionLink>
               <TransitionLink href="/gallery" className="hover:text-black transition-colors magnetic-target">Blueprint</TransitionLink>
+              <Link href="/wiki" className="hover:text-black transition-colors magnetic-target">Wiki</Link>
             </nav>
 
             <div className="pointer-events-auto">
@@ -896,9 +871,23 @@ export default function MainLandingClient({ creators, userProfile }: Props) {
               </p>
             </div>
           </div>
+
+          <div className="hero-build-cue absolute bottom-6 inset-x-0 z-20 flex justify-center pointer-events-none">
+            <button
+              type="button"
+              aria-label="BlockCanvas 둘러보기"
+              onClick={() => (window as LandingWindow).scrollToLandingIdx?.(1)}
+              className="group flex items-center gap-3 px-3 py-2 text-[9px] font-mono tracking-[0.24em] text-white/80 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 pointer-events-auto"
+            >
+              <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="currentColor" className="group-hover:translate-y-1 transition-transform motion-reduce:transform-none">
+                <path d="M0 0h4v4H0zM8 0h4v4H8zM4 4h4v4H4zM4 8h4v4H4z" />
+              </svg>
+              <span>SCROLL TO BUILD</span>
+            </button>
+          </div>
         </section>
 
-        {/* 🏛️ STAGE 2.5: Brand Mission About Section (pixelnetwork.kr/#about 레이아웃 구조 차용, 디자인 톤앤매너 완벽 유지) */}
+        {/* Brand introduction, followed by the separate destination cards. */}
         <section
           id="about-section"
           className="snap-section w-full bg-[#FAF9F5] flex flex-col justify-center px-6 md:px-12 relative overflow-hidden z-20 border-b border-neutral-200"
@@ -915,12 +904,12 @@ export default function MainLandingClient({ creators, userProfile }: Props) {
 
           <div className="about-content-box w-full max-w-5xl mx-auto text-left relative z-10 flex flex-col justify-center items-start">
             <span className="text-neutral-400 text-[16px] font-bold uppercase tracking-widest mb-4 block flex items-center gap-1.5 font-mono">
-              <Compass size={11} className="text-neutral-400 animate-spin" style={{ animationDuration: '6s' }} />
+              <Compass size={11} className="text-neutral-400 animate-spin motion-reduce:animate-none" style={{ animationDuration: '6s' }} />
               <span className="tele-scramble">About Us</span>
             </span>
 
             {/* Heading - Dynamic contrast layout matching pixelnetwork */}
-            <h2 className="text-5xl md:text-7xl lg:text-[5.4rem] text-neutral-900 leading-[1.1] tracking-tighter mb-12 w-full">
+            <h2 className="text-[clamp(2.1rem,7.7vw,5.4rem)] text-neutral-900 leading-[1.1] tracking-tighter mb-12 w-full">
               <span className="uppercase block luxury-text-heavy-dark select-none">BLOCKCANVAS</span>
               <span className="font-light text-neutral-400 block mt-4 text-3xl md:text-5xl lg:text-[2.8rem] tracking-tight">크리에이터들을 위한 공간</span>
             </h2>
@@ -936,7 +925,7 @@ export default function MainLandingClient({ creators, userProfile }: Props) {
             </div>
 
             {/* Premium call-to-action buttons */}
-            <div className="about-cta-row flex flex-row gap-4 items-center mt-12 md:mt-16 w-full pointer-events-auto">
+            <div className="about-cta-row flex flex-row flex-wrap gap-4 items-center mt-12 md:mt-16 w-full pointer-events-auto">
               <TransitionLink
                 href="/explore"
                 className="rounded-full bg-neutral-900 text-[#FAF9F5] hover:bg-neutral-800 px-8 py-3.5 text-[12px] font-bold uppercase tracking-widest flex items-center gap-2 transition-all duration-300 shadow-sm hover:shadow-lg magnetic-target"
@@ -948,12 +937,20 @@ export default function MainLandingClient({ creators, userProfile }: Props) {
               <Link
                 href="https://discord.com/invite/xbA5Y5QWf5"
                 target="_blank"
+                rel="noopener noreferrer"
                 className="rounded-full border border-neutral-900 bg-transparent text-neutral-900 hover:bg-neutral-900 hover:text-[#FAF9F5] px-8 py-3.5 text-[12px] font-bold uppercase tracking-widest transition-all duration-300 magnetic-target"
               >
                 <span>Join BlockCanvas</span>
               </Link>
             </div>
           </div>
+        </section>
+
+        <section id="discover-section" className="snap-section landing-hub-section">
+          <LandingHub
+            loggedIn={Boolean(userProfile?.creator_name)}
+            dashboardHref={userProfile?.creator_name ? `${protocol}//${userProfile.creator_name}.${baseDomain}/dashboard` : '/login'}
+          />
         </section>
 
 
@@ -965,7 +962,8 @@ export default function MainLandingClient({ creators, userProfile }: Props) {
             }`}
           style={{ transition: 'all 1.5s cubic-bezier(0.16, 1, 0.3, 1)' }}
         >
-          <div className="w-full px-6 md:px-12 text-left mb-12 max-w-6xl mx-auto relative z-10">
+          <LandingBlockAccent variant="creators" />
+          <div className="creators-header w-full px-6 md:px-12 text-left mb-12 max-w-6xl mx-auto relative z-10">
             <span className="text-neutral-400 text-[9px] font-bold uppercase tracking-widest mb-2 block flex items-center gap-1.5 font-mono">
               <Users size={11} className="text-neutral-500" />
               <span>GUILD ARCHITECTS</span>
@@ -986,7 +984,7 @@ export default function MainLandingClient({ creators, userProfile }: Props) {
             </p>
           </div>
 
-          <div className="w-full py-8 border-y border-neutral-200/60 bg-[#FAF9F5]/40 backdrop-blur-sm relative overflow-hidden z-10">
+          <div className="creators-track w-full py-8 border-y border-neutral-200/60 bg-[#FAF9F5]/40 backdrop-blur-sm relative overflow-hidden z-10">
             {/* Technical Telemetry Metadata */}
             <div className="tele-scramble absolute top-2 left-6 text-[7px] text-neutral-400 font-mono font-bold tracking-widest uppercase z-10 pointer-events-none">
               [ TRACK STATUS: ACTIVE // SPEED: 30S_LOOP // RESOLVING_GRID: ON ]
@@ -1004,56 +1002,57 @@ export default function MainLandingClient({ creators, userProfile }: Props) {
                 const bannerSrc = creator.portfolios?.banner_url || '/default_banner.png'
 
                 return (
-                  <div
-                    key={creator.id}
-                    className="bc-cropmark group relative w-[310px] md:w-[350px] bg-white border border-neutral-200/70 flex flex-col rounded-[32px] transition-all duration-500 ease-out hover:border-black hover:-translate-y-2 hover:shadow-[0_30px_60px_-15px_rgba(0,0,0,0.08)] pointer-events-auto z-10"
-                  >
-                    {/* Banner Image Area - Acts as the Portfolio Cover Banner (Elegant: h-[170px])
-                        카드의 overflow-hidden은 bc-cropmark(모서리 밖 재단선)를 잘라내므로
-                        상단 라운드 클리핑을 배너 컨테이너로 이관 (시각 결과 동일) */}
-                    <div className="relative w-full h-[170px] bg-neutral-100 overflow-hidden rounded-t-[32px]">
-                      <Image
-                        src={bannerSrc}
-                        alt="User Banner"
-                        fill
-                        className="object-cover group-hover:scale-105 transition-transform duration-1000 brightness-95"
-                      />
+                  <div key={creator.id} className="creator-block-shell flex shrink-0">
+                    <div
+                      className="bc-cropmark group relative w-[310px] md:w-[350px] bg-white border border-neutral-200/70 flex flex-col rounded-[32px] transition-all duration-500 ease-out hover:border-black hover:-translate-y-2 hover:shadow-[0_30px_60px_-15px_rgba(0,0,0,0.08)] pointer-events-auto z-10"
+                    >
+                      {/* Banner Image Area - Acts as the Portfolio Cover Banner (Elegant: h-[170px])
+                          카드의 overflow-hidden은 bc-cropmark(모서리 밖 재단선)를 잘라내므로
+                          상단 라운드 클리핑을 배너 컨테이너로 이관 (시각 결과 동일) */}
+                      <div className="relative w-full h-[170px] bg-neutral-100 overflow-hidden rounded-t-[32px]">
+                        <Image
+                          src={bannerSrc}
+                          alt="User Banner"
+                          fill
+                          className="object-cover group-hover:scale-105 transition-transform duration-1000 brightness-95"
+                        />
 
-                      {/* Dark gradient mask on top of banner for tech look */}
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/20 via-transparent to-black/5 pointer-events-none" />
+                        {/* Dark gradient mask on top of banner for tech look */}
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/20 via-transparent to-black/5 pointer-events-none" />
 
-                      {/* Member sequence number at the top right (숫자/라틴 전용 → 픽셀 뉴메럴) */}
-                      <div className="bc-pixel-num absolute top-4 right-4 text-white/50 text-[8px] font-bold">
-                        #{String(index + 1).padStart(2, '0')}
-                      </div>
-                    </div>
-
-                    {/* Avatar overlapping banner bottom boundary - Render Avatar with custom 3D placeholder if empty */}
-                    <div className="absolute top-[130px] left-1/2 -translate-x-1/2 z-20">
-                      <div className="relative w-[90px] h-[90px] rounded-full flex items-center justify-center bg-white text-white font-black text-xl border-4 border-white shadow-[0_6px_16px_rgba(0,0,0,0.12)] group-hover:scale-105 transition-transform duration-500 overflow-hidden">
-                        <Image src={avatarSrc} alt={creator.display_name} fill className="object-cover" />
-                        {/* Interactive ring overlay */}
-                        <div className="absolute inset-0 rounded-full border-2 border-white/20 opacity-0 group-hover:opacity-100 animate-spin duration-1000 pointer-events-none" style={{ animationDuration: '3s' }} />
-                      </div>
-                    </div>
-
-                    {/* Content Body - Perfectly balanced layout padding */}
-                    <div className="pt-16 px-6 pb-6 flex flex-col justify-between flex-grow text-center">
-                      <div className="mb-4">
-                        <h3 className="text-lg font-black text-black tracking-tight group-hover:text-[#3b82f6] transition-colors">{creator.display_name}</h3>
+                        {/* Member sequence number at the top right (숫자/라틴 전용 → 픽셀 뉴메럴) */}
+                        <div className="bc-pixel-num absolute top-4 right-4 text-white/50 text-[8px] font-bold">
+                          #{String(index + 1).padStart(2, '0')}
+                        </div>
                       </div>
 
-                      {/* Premium action button at the bottom */}
-                      <div className="w-full">
-                        {/* 서브도메인 점프를 위해 절대 URL + 일반 <a> 사용.
-                            protocol/baseDomain 은 state 라 SSR·hydration 이 일치한다. */}
-                        <a
-                          href={`${protocol}//${creator.creator_name}.${baseDomain}`}
-                          className="text-[9px] font-black text-black hover:bg-neutral-900 hover:text-[#FAF9F5] transition-all inline-flex items-center gap-1 justify-center py-2.5 px-4 border border-neutral-200 rounded-full w-full hover:border-black transition-all duration-300 magnetic-target"
-                        >
-                          <span>EXPLORE CANVAS</span>
-                          <ArrowRight size={9} className="group-hover:translate-x-0.5 transition-transform duration-300" />
-                        </a>
+                      {/* Avatar overlapping banner bottom boundary - Render Avatar with custom 3D placeholder if empty */}
+                      <div className="absolute top-[130px] left-1/2 -translate-x-1/2 z-20">
+                        <div className="relative w-[90px] h-[90px] rounded-full flex items-center justify-center bg-white text-white font-black text-xl border-4 border-white shadow-[0_6px_16px_rgba(0,0,0,0.12)] group-hover:scale-105 transition-transform duration-500 overflow-hidden">
+                          <Image src={avatarSrc} alt={creator.display_name || creator.creator_name} fill className="object-cover" />
+                          {/* Interactive ring overlay */}
+                          <div className="absolute inset-0 rounded-full border-2 border-white/20 opacity-0 group-hover:opacity-100 animate-spin duration-1000 pointer-events-none" style={{ animationDuration: '3s' }} />
+                        </div>
+                      </div>
+
+                      {/* Content Body - Perfectly balanced layout padding */}
+                      <div className="pt-16 px-6 pb-6 flex flex-col justify-between flex-grow text-center">
+                        <div className="mb-4">
+                          <h3 className="text-lg font-black text-black tracking-tight group-hover:text-[#3b82f6] transition-colors">{creator.display_name}</h3>
+                        </div>
+
+                        {/* Premium action button at the bottom */}
+                        <div className="w-full">
+                          {/* 서브도메인 점프를 위해 절대 URL + 일반 <a> 사용.
+                              protocol/baseDomain 은 state 라 SSR·hydration 이 일치한다. */}
+                          <a
+                            href={`${protocol}//${creator.creator_name}.${baseDomain}`}
+                            className="text-[9px] font-black text-black hover:bg-neutral-900 hover:text-[#FAF9F5] transition-all inline-flex items-center gap-1 justify-center py-2.5 px-4 border border-neutral-200 rounded-full w-full hover:border-black transition-all duration-300 magnetic-target"
+                          >
+                            <span>EXPLORE CANVAS</span>
+                            <ArrowRight size={9} className="group-hover:translate-x-0.5 transition-transform duration-300" />
+                          </a>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -1108,8 +1107,8 @@ export default function MainLandingClient({ creators, userProfile }: Props) {
                       <button
                         onClick={() => {
                           toggleFooterPopup(false)
-                          if (typeof window !== 'undefined' && (window as any).scrollToLandingIdx) {
-                            (window as any).scrollToLandingIdx(0)
+                          if (typeof window !== 'undefined' && (window as LandingWindow).scrollToLandingIdx) {
+                            (window as LandingWindow).scrollToLandingIdx?.(0)
                           }
                         }}
                         className="flex items-center justify-between w-full p-3 rounded-lg hover:bg-[#222222] group transition-all text-[#CCCCCC] hover:text-white text-xs cursor-pointer focus:outline-none"
@@ -1122,13 +1121,23 @@ export default function MainLandingClient({ creators, userProfile }: Props) {
                       <button
                         onClick={() => {
                           toggleFooterPopup(false)
-                          if (typeof window !== 'undefined' && (window as any).scrollToLandingIdx) {
-                            (window as any).scrollToLandingIdx(1)
+                          if (typeof window !== 'undefined' && (window as LandingWindow).scrollToLandingIdx) {
+                            (window as LandingWindow).scrollToLandingIdx?.(1)
                           }
                         }}
                         className="flex items-center justify-between w-full p-3 rounded-lg hover:bg-[#222222] group transition-all text-[#CCCCCC] hover:text-white text-xs cursor-pointer focus:outline-none"
                       >
                         <span className="font-semibold">About Us</span>
+                        <span className="text-[#666666] group-hover:text-white transition-colors text-sm">↓</span>
+                      </button>
+                    </li>
+                    <li>
+                      <button
+                        type="button"
+                        onClick={() => (window as LandingWindow).scrollToLandingIdx?.(2)}
+                        className="flex items-center justify-between w-full p-3 rounded-lg hover:bg-[#222222] group transition-all text-[#CCCCCC] hover:text-white text-xs cursor-pointer focus:outline-none"
+                      >
+                        <span className="font-semibold">Discover</span>
                         <span className="text-[#666666] group-hover:text-white transition-colors text-sm">↓</span>
                       </button>
                     </li>
@@ -1174,8 +1183,8 @@ export default function MainLandingClient({ creators, userProfile }: Props) {
                 <button
                   onClick={() => {
                     toggleFooterPopup(false)
-                    if (typeof window !== 'undefined' && (window as any).scrollToLandingIdx) {
-                      (window as any).scrollToLandingIdx(0)
+                    if (typeof window !== 'undefined' && (window as LandingWindow).scrollToLandingIdx) {
+                      (window as LandingWindow).scrollToLandingIdx?.(0)
                     }
                   }}
                   className="absolute top-[-24px] left-1/2 -translate-x-1/2 w-12 h-12 rounded-full bg-white text-black flex items-center justify-center border border-[#333333] hover:bg-neutral-100 hover:scale-105 transition-all shadow-lg text-lg font-bold group z-30 cursor-pointer"

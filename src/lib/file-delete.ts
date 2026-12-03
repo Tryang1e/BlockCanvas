@@ -85,7 +85,7 @@ export async function deleteUserPhysicalFiles(profileId: string) {
           await fs.access(absolutePath)
           await fs.unlink(absolutePath)
           logger.debug(`[File Delete] Successfully deleted physical file: ${absolutePath}`)
-        } catch (e) {
+        } catch {
           // File might not exist or be inaccessible, just ignore
           console.warn(`[File Delete] File was not found or could not be accessed: ${absolutePath}`)
         }

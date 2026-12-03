@@ -1,11 +1,11 @@
 import { NextResponse } from 'next/server';
-import { cookies } from 'next/headers';
 import * as cheerio from 'cheerio';
 import dns from 'dns/promises';
 import net from 'net';
 import { Agent } from 'undici';
-import { verifySession } from '@/lib/session';
+import { sessionProfile } from '@/lib/server-auth';
 import { rateLimit } from '@/lib/rate-limit';
+import { isPublicIp } from '@/lib/publicIp';
 
 // SSRF 방어 설정: 리다이렉트/타임아웃/응답크기 제한
 const MAX_REDIRECTS = 4;
@@ -15,39 +15,56 @@ const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2MB
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
-/**
- * 사설/루프백/링크로컬/예약 대역 IP인지 검사한다.
- * (클라우드 메타데이터 169.254.169.254, 내부망 등 차단)
- */
-function ipIsPrivate(ipRaw: string): boolean {
-  let ip = ipRaw;
-  // IPv4-mapped IPv6 정규화 (예: ::ffff:127.0.0.1)
-  const mapped = ip.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i);
-  if (mapped) ip = mapped[1];
+// ── 실패 링크 negative 캐시 + 실패 로깅 ──────────────────────────────────
+// 패트리온·X 처럼 봇 UA/데이터센터 IP 를 막는 사이트는 몇 번을 긁어도 같은 4xx 다.
+// 카드에 마우스를 올릴 때마다(방문자마다) 재요청하면 서버 로그만 더럽히고 상대 사이트에 부하를 준다
+// → 실패한 URL 을 잠시 기억해 즉시 반려한다. (성공 응답은 이미 브라우저 Cache-Control 1h 로 억제됨)
+const FAIL_TTL_MS = 10 * 60 * 1000;
+const FAIL_CACHE_MAX = 500;
+const failCache = new Map<string, number>();
 
-  if (net.isIPv4(ip)) {
-    const p = ip.split('.').map(Number);
-    if (p[0] === 0) return true;
-    if (p[0] === 10) return true;
-    if (p[0] === 127) return true; // loopback
-    if (p[0] === 169 && p[1] === 254) return true; // link-local (포함: 169.254.169.254)
-    if (p[0] === 172 && p[1] >= 16 && p[1] <= 31) return true;
-    if (p[0] === 192 && p[1] === 168) return true;
-    if (p[0] === 100 && p[1] >= 64 && p[1] <= 127) return true; // CGNAT
-    if (p[0] >= 224) return true; // multicast/reserved
+function failedRecently(url: string): boolean {
+  const until = failCache.get(url);
+  if (until === undefined) return false;
+  if (until <= Date.now()) {
+    failCache.delete(url);
     return false;
   }
-
-  if (net.isIPv6(ip)) {
-    const lower = ip.toLowerCase();
-    if (lower === '::1' || lower === '::') return true; // loopback/unspecified
-    if (lower.startsWith('fe80')) return true; // link-local
-    if (lower.startsWith('fc') || lower.startsWith('fd')) return true; // unique-local
-    return false;
-  }
-
-  // 형식 불명 -> 안전하지 않은 것으로 간주
   return true;
+}
+
+function rememberFailure(url: string): void {
+  // Map 은 삽입 순서를 보존하므로 가장 오래된 것부터 버린다(무한 증가 방지).
+  while (failCache.size >= FAIL_CACHE_MAX) {
+    const oldest = failCache.keys().next().value;
+    if (oldest === undefined) break;
+    failCache.delete(oldest);
+  }
+  failCache.set(url, Date.now() + FAIL_TTL_MS);
+}
+
+/**
+ * 프리뷰 실패 로그 — 어느 호스트가 무슨 이유로 실패했는지 남긴다.
+ * 예전엔 `console.error('Metadata API Error:', error)` 라 스택만 쌓이고 URL·상태코드가 없어
+ * "무슨 링크가 왜 실패했는지" 추적이 불가능했다. 응답 본문은 계속 일반화한다(SSRF 오라클 방지).
+ * 대부분 상대 사이트의 봇 차단이라 우리 쪽 장애가 아니다 → error 가 아닌 warn.
+ */
+function logPreviewFailure(rawUrl: string, detail: string): void {
+  let host = 'unparseable';
+  try {
+    host = new URL(rawUrl).host;
+  } catch {
+    // 파싱 불가 URL 은 호스트를 특정할 수 없다(전체 URL 은 찍지 않는다 — 로그 오염 방지)
+  }
+  console.warn(`[metadata] preview failed - host=${host} ${detail}`);
+}
+
+/** 실패 응답(원인 비공개) — 짧은 캐시 힌트로 같은 링크의 즉시 재요청도 줄인다. */
+function previewFailureResponse(): NextResponse {
+  return NextResponse.json(
+    { error: 'Failed to fetch metadata' },
+    { status: 500, headers: { 'Cache-Control': 'private, max-age=600' } },
+  );
 }
 
 /**
@@ -82,7 +99,7 @@ async function assertPublicUrl(raw: string): Promise<{ address: string; family: 
 
   // 호스트가 IP 리터럴이면 직접 검사
   if (net.isIP(host)) {
-    if (ipIsPrivate(host)) throw new Error('Blocked private IP');
+    if (!isPublicIp(host)) throw new Error('Blocked non-public IP');
     return { address: host, family: net.isIPv6(host) ? 6 : 4 };
   }
 
@@ -95,7 +112,7 @@ async function assertPublicUrl(raw: string): Promise<{ address: string; family: 
   }
   if (!addrs.length) throw new Error('No DNS records');
   for (const a of addrs) {
-    if (ipIsPrivate(a.address)) throw new Error('Blocked private IP');
+    if (!isPublicIp(a.address)) throw new Error('Blocked non-public IP');
   }
   // 검증된 첫 주소로 연결을 고정한다(모든 주소가 공개임을 확인했으므로 어느 것을 골라도 안전).
   return { address: addrs[0].address, family: addrs[0].family };
@@ -186,11 +203,11 @@ async function safeFetchHtml(initialUrl: string): Promise<{ status: number; html
 export async function GET(request: Request) {
   // 인증 필수 — 예전엔 무인증 오픈 프록시라 누구나 서버를 임의 HTTP 클라이언트로 악용(SSRF 도달성↑)했다.
   // 링크 프리뷰는 로그인 사용자(콘텐츠 편집)만 필요하므로 세션을 요구하고 사용자별 레이트리밋을 건다.
-  const session = verifySession((await cookies()).get('session')?.value);
-  if (!session) {
+  const profile = await sessionProfile();
+  if (!profile) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
-  if (!rateLimit(`metadata:${session}`, 30, 60_000)) {
+  if (!rateLimit(`metadata:${profile.creator_name}`, 30, 60_000)) {
     return NextResponse.json({ error: 'Too many requests' }, { status: 429 });
   }
 
@@ -199,6 +216,11 @@ export async function GET(request: Request) {
 
   if (!url) {
     return NextResponse.json({ error: 'URL is required' }, { status: 400 });
+  }
+
+  // 최근 실패한 링크는 다시 긁지 않는다(상대 사이트 부하·로그 소음 억제).
+  if (failedRecently(url)) {
+    return previewFailureResponse();
   }
 
   try {
@@ -232,7 +254,7 @@ export async function GET(request: Request) {
         urlObj.hostname = 'vxtwitter.com';
         fetchUrl = urlObj.toString();
       }
-    } catch (e) {
+    } catch {
       // Ignore URL parsing errors
     }
 
@@ -240,7 +262,10 @@ export async function GET(request: Request) {
     const { status, html } = await safeFetchHtml(fetchUrl);
 
     if (status < 200 || status >= 300) {
-      throw new Error('Failed to fetch the URL');
+      // 상대 사이트가 봇/데이터센터 IP 를 막은 경우(403/404 등) — 우리 쪽 장애가 아니다.
+      rememberFailure(url);
+      logPreviewFailure(url, `status=${status}`);
+      return previewFailureResponse();
     }
 
     const $ = cheerio.load(html);
@@ -272,7 +297,7 @@ export async function GET(request: Request) {
       try {
         const urlObj = new URL(url);
         favicon = new URL(favicon, urlObj.origin).toString();
-      } catch (e) {
+      } catch {
         // ignore
       }
     }
@@ -283,7 +308,7 @@ export async function GET(request: Request) {
        try {
          const urlObj = new URL(url);
          absoluteImage = new URL(image, urlObj.origin).toString();
-       } catch (e) {
+       } catch {
          // ignore
        }
     }
@@ -299,8 +324,10 @@ export async function GET(request: Request) {
     });
 
   } catch (error) {
-    // 내부 호스트 차단/실패 여부를 구분 노출하지 않도록 일반 오류로 응답 (SSRF 오라클 방지)
-    console.error('Metadata API Error:', error);
-    return NextResponse.json({ error: 'Failed to fetch metadata' }, { status: 500 });
+    // 응답은 계속 일반화한다(내부 호스트 차단/타임아웃을 구분 노출하면 SSRF 오라클) —
+    // 다만 서버 로그에는 호스트와 사유를 남겨야 원인 추적이 된다.
+    rememberFailure(url);
+    logPreviewFailure(url, `error=${error instanceof Error ? error.message : String(error)}`);
+    return previewFailureResponse();
   }
 }

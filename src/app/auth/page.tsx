@@ -96,7 +96,8 @@ export default async function AuthHubPage({
   const dashboardHref = profile ? await buildDashboardHref(profile.creator_name) : null;
   const msLoginUrl = profile ? await buildMsLoginUrl() : null;
   // 비로그인 시 이메일 로그인/가입은 메인 도메인에서(웹 가입은 이메일 전용).
-  const loginHref = profile ? null : await buildMainUrl("/login");
+  // ?auth=true 마킹: 로그인/가입 완료 후 대시보드가 아니라 이 허브로 자동 복귀시킨다.
+  const loginHref = profile ? null : await buildMainUrl("/login?auth=true");
 
   return (
     // 하우스 디자인: 크림 캔버스(#FAF9F5) + CAD 그리드 — 랜딩/탐색/갤러리와 동일 언어(라이트 고정)
@@ -172,7 +173,7 @@ export default async function AuthHubPage({
             dashboardHref={dashboardHref || "#"}
             discord={profile.discord_id ? { id: profile.discord_id, username: profile.discord_username } : null}
             minecraft={
-              profile.minecraft_uuid ? { uuid: profile.minecraft_uuid, username: profile.minecraft_username } : null
+              profile.minecraft_uuid ? { uuid: profile.minecraft_uuid, username: profile.minecraft_nick || profile.minecraft_username } : null
             }
             discordConfigured={isDiscordOAuthConfigured()}
             minecraftConnectHref={msLoginUrl || "#"}

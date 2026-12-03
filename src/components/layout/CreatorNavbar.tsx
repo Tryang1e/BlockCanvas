@@ -1,11 +1,11 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useEffect, useRef } from 'react'
+import { useHydrated } from '@/lib/client-state'
 import Link from 'next/link'
 import Image from 'next/image'
 import MagneticEffect from '@/components/ui/MagneticEffect'
 import UserSidebar from './UserSidebar'
-import { ThemeTogglerButton } from '@/components/ui/theme-toggler'
 
 interface CreatorNavbarProps {
   userName: string
@@ -15,6 +15,12 @@ interface CreatorNavbarProps {
   viewerName?: string
   viewerAvatarUrl?: string
   viewerRole?: string
+  /**
+   * 배너 높이(px) — 로고 흑백 반전 클립의 기준선.
+   * 미지정 시 classic 템플릿의 히어로 배너 높이(데스크톱 600 / 모바일 450)를 그대로 쓴다.
+   * 배너 높이가 다른 템플릿은 반드시 자기 값을 넘겨야 반전 시점이 어긋나지 않는다.
+   */
+  bannerHeight?: { desktop: number; mobile: number }
 }
 
 export default function CreatorNavbar({ 
@@ -24,54 +30,74 @@ export default function CreatorNavbar({
   viewerSession,
   viewerName,
   viewerAvatarUrl,
-  viewerRole
+  viewerRole,
+  bannerHeight = { desktop: 600, mobile: 450 }
 }: CreatorNavbarProps) {
-  const [bannerBottom, setBannerBottom] = useState(600)
+  const { desktop: bannerDesktop, mobile: bannerMobile } = bannerHeight
+  const logoRef = useRef<HTMLAnchorElement>(null)
+  const logoLayerRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    const handleScroll = () => {
-      // 450px on mobile, 600px on desktop is the banner height.
-      const bannerHeight = window.innerWidth >= 768 ? 600 : 450
-      const bottom = Math.max(0, bannerHeight - window.scrollY)
-      setBannerBottom(bottom)
+    const logo = logoRef.current
+    const layer = logoLayerRef.current
+    if (!logo || !layer) return
+
+    let frame: number | null = null
+    let previousClip = ''
+    const updateClip = () => {
+      frame = null
+      const h = window.innerWidth >= 768 ? bannerDesktop : bannerMobile
+      // Actual bounds include responsive nav padding and magnetic movement.
+      const bounds = layer.getBoundingClientRect()
+      const clip = Math.min(bounds.height, Math.max(0, h - window.scrollY - bounds.top))
+      const value = `${Math.round(clip * 100) / 100}px`
+      if (value === previousClip) return
+      previousClip = value
+      logo.style.setProperty('--creator-logo-clip', value)
+    }
+    const scheduleClip = () => {
+      if (frame === null) frame = window.requestAnimationFrame(updateClip)
     }
 
-    window.addEventListener('scroll', handleScroll)
-    window.addEventListener('resize', handleScroll)
-    // Initial check
-    handleScroll()
+    window.addEventListener('scroll', scheduleClip, { passive: true })
+    window.addEventListener('resize', scheduleClip, { passive: true })
+    updateClip()
 
     return () => {
-      window.removeEventListener('scroll', handleScroll)
-      window.removeEventListener('resize', handleScroll)
+      window.removeEventListener('scroll', scheduleClip)
+      window.removeEventListener('resize', scheduleClip)
+      if (frame !== null) window.cancelAnimationFrame(frame)
+      logo.style.removeProperty('--creator-logo-clip')
     }
-  }, [])
+    // 객체가 아닌 원시값에 의존 — 기본값 객체 리터럴이 매 렌더 새로 생기는 탓에 생기는 재구독 루프 방지
+  }, [bannerDesktop, bannerMobile])
 
-  // nav py-5 (20px) + link p-2 (8px) = 28px offset from top
-  const clipHeight = Math.max(0, bannerBottom - 28)
+  // Match the initial server/client markup; measured clipping takes over on mount.
+  const initialClipHeight = Math.min(36, Math.max(0, bannerDesktop - 28))
 
   // Calculate login URL based on environment to ensure it's always on the root domain
-  const [loginUrl, setLoginUrl] = useState('/login')
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const isLocal = window.location.hostname.includes('localhost')
-      const protocol = window.location.protocol
-      const baseDomain = isLocal ? 'localhost:3000' : 'craftopia.work'
-      setLoginUrl(`${protocol}//${baseDomain}/login`)
-    }
-  }, [])
+  const hydrated = useHydrated()
+  let loginUrl = '/login'
+  if (hydrated) {
+    const { hostname, port, protocol } = window.location
+    const isLocal = hostname === 'localhost' || hostname.endsWith('.localhost') || hostname === '127.0.0.1'
+    const localHostname = hostname === '127.0.0.1' ? hostname : 'localhost'
+    const baseDomain = isLocal ? `${localHostname}${port ? `:${port}` : ''}` : 'craftopia.work'
+    loginUrl = `${protocol}//${baseDomain}/login`
+  }
 
   return (
     <nav className="fixed top-0 left-0 w-full z-[9999] px-4 md:px-8 py-4 md:py-5 flex justify-between items-center pointer-events-none">
       <div className="flex items-center pointer-events-auto">
         <MagneticEffect strength={15}>
-          <Link href="/" className="relative grid group/logo p-2">
+          <Link ref={logoRef} href="/" className="relative grid group/logo p-2">
 
             {/* Base Logo (Red/Colored) - Visible when white logo is clipped */}
             <div 
+              ref={logoLayerRef}
               className="col-start-1 row-start-1 flex items-center gap-2"
               style={{
-                clipPath: `inset(${clipHeight}px 0 0 0)`
+                clipPath: `inset(var(--creator-logo-clip, ${initialClipHeight}px) 0 0 0)`
               }}
             >
               <Image
@@ -94,7 +120,7 @@ export default function CreatorNavbar({
             <div
               className="col-start-1 row-start-1 flex items-center gap-2 pointer-events-none"
               style={{
-                clipPath: `inset(0 0 calc(100% - ${clipHeight}px) 0)`
+                clipPath: `inset(0 0 calc(100% - var(--creator-logo-clip, ${initialClipHeight}px)) 0)`
               }}
             >
               <Image

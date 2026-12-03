@@ -7,19 +7,21 @@ import gsap from 'gsap'
 import { ScrambleTextPlugin } from 'gsap/ScrambleTextPlugin'
 import { PreviewLinkCard } from '@/components/ui/preview-link-card'
 import { submitContactMessage } from '@/app/actions/contact'
-import AvatarGroup, { AvatarGroupItem } from '@/components/ui/AvatarGroup'
+import type { AvatarGroupItem } from '@/components/ui/AvatarGroup'
+import type { ProfileData } from '@/types/portfolio'
+import { useHydrated } from '@/lib/client-state'
 
 if (typeof window !== 'undefined') {
   gsap.registerPlugin(ScrambleTextPlugin)
 }
 
 interface CreatorFooterProps {
-  profileData: any;
+  profileData: Pick<ProfileData, 'creator_name' | 'display_name'> & Partial<ProfileData>;
   creatorName: string;
   recommendedCreators?: AvatarGroupItem[];
 }
 
-export default function CreatorFooter({ profileData, creatorName, recommendedCreators = [] }: CreatorFooterProps) {
+export default function CreatorFooter({ profileData, creatorName }: CreatorFooterProps) {
   const [formData, setFormData] = useState({ name: '', email: '', message: '' })
   const [agreeContactPrivacy, setAgreeContactPrivacy] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -27,26 +29,12 @@ export default function CreatorFooter({ profileData, creatorName, recommendedCre
   const [errorMessage, setErrorMessage] = useState('')
 
   // Calculate platform main page URL dynamically
-  const [platformMainUrl, setPlatformMainUrl] = useState('/')
-
-  React.useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const host = window.location.host
-      const protocol = window.location.protocol
-      let baseDomain = 'craftopia.work'
-      if (host.includes('localhost') || host.includes('127.0.0.1')) {
-        baseDomain = 'localhost:3000'
-      } else {
-        const parts = host.split('.')
-        if (parts.length >= 3) {
-          baseDomain = parts.slice(1).join('.')
-        } else {
-          baseDomain = host
-        }
-      }
-      setPlatformMainUrl(`${protocol}//${baseDomain}`)
-    }
-  }, [])
+  const hydrated = useHydrated()
+  const host = hydrated ? window.location.host : 'craftopia.work'
+  const parts = host.split('.')
+  const baseDomain = host.includes('localhost') || host.includes('127.0.0.1')
+    ? 'localhost:3000' : parts.length >= 3 ? parts.slice(1).join('.') : host
+  const platformMainUrl = hydrated ? `${window.location.protocol}//${baseDomain}` : '/'
 
   // Discord 'Copy ID' — alert 대신 클립보드 복사 + 라벨 ScrambleText 피드백.
   const discordCopyLabelRef = useRef<HTMLSpanElement>(null)

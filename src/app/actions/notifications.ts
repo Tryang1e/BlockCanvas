@@ -2,8 +2,7 @@
 
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
-import { cookies } from "next/headers";
-import { verifySession } from "@/lib/session";
+import { sessionProfile } from "@/lib/server-auth";
 import { requireStaff, requireSuperAdmin } from "@/lib/admin-auth";
 import { awardCoins } from "@/lib/minecraft";
 import { logCoinAward } from "@/lib/economyConfig";
@@ -44,10 +43,12 @@ export async function sendDirectMessageAction(targetId: string, title: string, b
 /**
  * 전체 공지 발송 — audience('all' | 역할명) 대상 모든 유저의 알림함에 fan-out.
  * 차단(banned) 유저는 제외.
+ * 🔒 최종 관리자 전용 — 서비스 명의로 전 회원에게 나가는 대량 발송이라 스태프에게 열지 않는다.
+ *    스태프는 개인 메시지(sendDirectMessageAction)·문의 응대로 소통한다.
  */
 export async function sendBroadcastAction(title: string, body: string, audience: string = "all") {
   try {
-    const admin = await requireStaff();
+    const admin = await requireSuperAdmin();
     const t = (title || "").trim();
     const b = (body || "").trim();
     if (!t || !b) return { error: "제목과 내용을 입력해 주세요." };
@@ -119,10 +120,8 @@ export async function grantCoinsAction(targetId: string, amount: number, reason?
 /** 수신자 본인이 알림 1건 읽음 처리. */
 export async function markNotificationReadAction(id: string) {
   try {
-    const session = verifySession((await cookies()).get("session")?.value);
-    if (!session || session === "admin") return { error: "로그인이 필요합니다." };
-    const me = await prisma.profile.findUnique({ where: { creator_name: session }, select: { id: true } });
-    if (!me) return { error: "계정을 찾을 수 없습니다." };
+    const me = await sessionProfile();
+    if (!me || me.creator_name === "admin") return { error: "로그인이 필요합니다." };
 
     const notif = await prisma.notification.findUnique({ where: { id }, select: { recipient_id: true } });
     if (!notif || notif.recipient_id !== me.id) return { error: "권한이 없습니다." };
@@ -137,10 +136,8 @@ export async function markNotificationReadAction(id: string) {
 /** 수신자 본인의 모든 알림 읽음 처리. */
 export async function markAllNotificationsReadAction() {
   try {
-    const session = verifySession((await cookies()).get("session")?.value);
-    if (!session || session === "admin") return { error: "로그인이 필요합니다." };
-    const me = await prisma.profile.findUnique({ where: { creator_name: session }, select: { id: true } });
-    if (!me) return { error: "계정을 찾을 수 없습니다." };
+    const me = await sessionProfile();
+    if (!me || me.creator_name === "admin") return { error: "로그인이 필요합니다." };
 
     await prisma.notification.updateMany({ where: { recipient_id: me.id, is_read: false }, data: { is_read: true } });
     return { success: true };

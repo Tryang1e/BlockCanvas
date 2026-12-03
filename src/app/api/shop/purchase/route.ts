@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { verifyInboundSignature } from "@/lib/minecraft";
 import { purchaseItemForProfile } from "@/lib/shopPurchase";
+import { minecraftUuidVariants } from "@/lib/minecraftUuid";
 
 /**
  * POST /api/shop/purchase  (인게임 상점 — BlockCanvasLink ShopCommands 가 HMAC 서명해 호출)
@@ -20,8 +21,8 @@ export async function POST(req: NextRequest) {
     if (!uuid || typeof uuid !== "string" || !itemKey || typeof itemKey !== "string") {
       return NextResponse.json({ success: false, error: "Bad Request: missing uuid/item_key." }, { status: 400 });
     }
-    const profile = await prisma.profile.findUnique({
-      where: { minecraft_uuid: uuid },
+    const profile = await prisma.profile.findFirst({
+      where: { minecraft_uuid: { in: minecraftUuidVariants(uuid) } },
       select: { id: true, creator_name: true, minecraft_uuid: true },
     });
     if (!profile) {

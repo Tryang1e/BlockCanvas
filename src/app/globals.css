@@ -33,6 +33,16 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 데이터 표면용 숫자(대시보드·갤러리 등) — 유저 피드백: 픽셀 숫자는 소형 사이즈에서
+   자글거려 눈이 아프고 가시성이 떨어짐. 유틸리티 표면은 본문 서체(Pretendard) 탭 숫자를 쓰고,
+   픽셀 숫자(bc-pixel-num)는 랜딩/탐색의 대형 디스플레이 모먼트 전용으로만 유지한다. */
+.bc-stat-num {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+  /* 픽셀 숫자가 갖던 묵직함을 대체 — 명시적 font-* 클래스가 있으면 그쪽(@tailwind utilities, 후순위)이 이긴다 */
+  font-weight: 700;
+}
+
 /* ── 에디터 콘텐츠 폰트(셀프호스트, 무료 상업용) ──
    에디터가 리터럴 family명을 콘텐츠에 저장하므로 family명 변경 금지.
    네오둥근모·갈무리 = 한글 픽셀(OFL). Uni Sans·BC Pixel 은 위에 이미 선언됨(라틴 전용). */
@@ -215,9 +225,9 @@ html.lenis-scrolling iframe {
   pointer-events: none;
 }
 
-/* Editor Only Layout Styles */
+/* Editor Only Layout Styles — 여백은 RichTextEditor 의 <style> 이 최종값을 잡는다 */
 .tiptap [data-type="column"] {
-  @apply p-4 rounded-2xl border-2 border-dashed border-neutral-400 bg-neutral-50/50;
+  @apply p-2 rounded-2xl border-2 border-dashed border-neutral-400 bg-neutral-50/50;
 }
 
 /* 접근성(#10): 모션 최소화를 선호하는 사용자에게는 CSS 애니메이션/트랜지션을 대폭 축소한다. */
@@ -261,6 +271,15 @@ html.custom-scrollbar::-webkit-scrollbar-thumb:hover {
   @apply border-solid border-neutral-600 bg-white shadow-sm;
 }
 
+/* 글자색 span 안의 굵은 글씨 — typography 플러그인이 strong/b 에 고정 잉크색(--tw-prose-bold)을
+   강제해, 크리에이터가 입힌 인라인 글자색이 Bold 텍스트에서만 무시되던 문제를 교정한다. */
+.prose span[style*="color"] strong,
+.prose span[style*="color"] b,
+.tiptap span[style*="color"] strong,
+.tiptap span[style*="color"] b {
+  color: inherit;
+}
+
 /* Constrain and apply dynamic corner radius to all rich text / editor images and media */
 .prose img,
 .tiptap img,
@@ -291,16 +310,18 @@ html.custom-scrollbar::-webkit-scrollbar-thumb:hover {
 }
 
 /* Columns Grid Layout - Common & Public Rendering Styles */
+/* ⚠ 여기 값은 RichTextEditor 의 편집용 <style> 과 반드시 같은 숫자를 유지한다.
+   한쪽만 바꾸면 "에디터에서 본 간격"과 "발행된 간격"이 어긋난다. */
 [data-type="column-block"] {
   display: block !important;
   width: 100% !important;
-  margin-top: 2rem !important;
-  margin-bottom: 2rem !important;
+  margin-top: 1rem !important;
+  margin-bottom: 1rem !important;
 }
 
 [data-type="column-block"] .column-block-content-hole {
   display: grid !important;
-  gap: 1.25rem !important;
+  gap: 0.75rem !important;
   width: 100% !important;
 }
 
@@ -323,12 +344,23 @@ html.custom-scrollbar::-webkit-scrollbar-thumb:hover {
   grid-template-columns: 7fr 3fr !important;
 }
 
+/* 모바일에서는 열을 세로로 쌓는다.
+   ⚠ 375px 화면에서 50:50 은 열당 150px, 3:7 은 100px 밖에 안 돼 본문이 글자 단위로 끊겨
+     "깨져 보인다". 위 레이아웃 규칙들이 (0,3,0) 특이도라 여기도 [data-layout] 을 붙여
+     같은 특이도로 맞춘 뒤(뒤에 오므로 승리) 1열로 되돌린다. */
+@media (max-width: 640px) {
+  [data-type="column-block"][data-layout] .column-block-content-hole {
+    grid-template-columns: 1fr !important;
+  }
+}
+
+/* 발행 뷰의 열은 테두리도 배경도 없으므로 min-height 가 그대로 '빈 여백'이 된다 → 0 */
 [data-type="column"] {
   width: 100% !important;
-  min-height: 100px !important;
+  min-height: 0 !important;
   display: flex !important;
   flex-direction: column !important;
-  gap: 0.5rem !important;
+  gap: 0.25rem !important;
 }
 
 /* 실제 배포/발행된 포트폴리오 사이트(HTMLRenderer 뷰어)에서는 드래그 핸들 탭을 흔적 없이 숨김 */
@@ -364,6 +396,15 @@ html.custom-scrollbar::-webkit-scrollbar-thumb:hover {
   30%, 60%, 90% { transform: translateX(4px); }
 }
 .bc-shake { animation: bc-shake 0.4s cubic-bezier(.36, .07, .19, .97) both; }
+
+/* 텍스트 섹션 본문 폭 조절 첫 오픈 가이드 — 그립 바가 파란 링을 두 번 내보내
+   "여기를 잡아 끌 수 있다"를 알린다(TextWidthCanvas의 animate-[bc-width-grip-pulse...]).
+   위 prefers-reduced-motion 전역 규칙이 duration 을 죽이므로 별도 가드 불필요. */
+@keyframes bc-width-grip-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.45); }
+  70% { box-shadow: 0 0 0 8px rgba(59, 130, 246, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(59, 130, 246, 0); }
+}
 /* ── 전역 포커스 링(D-2 접근성) ──
    키보드 사용자용 하우스 포커스 링. :where()로 명시도를 (0,1,0)까지 낮춰
    자체 focus-visible/focus:outline-* 스타일을 가진 컴포넌트가 항상 이기게 한다.

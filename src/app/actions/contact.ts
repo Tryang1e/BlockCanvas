@@ -1,9 +1,9 @@
 'use server'
 
 import { prisma } from '@/lib/prisma'
-import { revalidatePath } from 'next/cache'
 import { cookies, headers } from 'next/headers'
 import { verifySession } from '@/lib/session'
+import { sessionProfile } from '@/lib/server-auth'
 import { checkMuted } from '@/lib/moderation'
 
 // ───── 입력 검증 & 남용 방지 헬퍼 (#19) ─────
@@ -66,7 +66,8 @@ export async function submitContactMessage(
       return { success: false, error: _v.error }
     }
 
-    // 제재 게이트: 로그인한 발신자가 뮤트/정지 상태면 타인에게 메시지 발송 차단(게스트·고객센터 항소는 영향 없음).
+    // 공개 발송의 제재 확인에만 서명된 이름을 사용한다(권한 부여 아님).
+    // 폐기된 세션을 보낸 뮤트/정지 사용자도 계속 차단하고, 게스트·고객센터 항소는 허용한다.
     const _session = verifySession((await cookies()).get('session')?.value)
     if (_session && _session !== 'admin') {
       const _sender = await prisma.profile.findUnique({ where: { creator_name: _session }, select: { id: true } })
@@ -155,23 +156,13 @@ export async function getContactMessages(creator_name: string) {
 export async function markMessageAsRead(messageId: string) {
   try {
     // 관리자이거나 해당 메시지를 수신한 크리에이터 본인만 읽음 처리 가능.
-    const cookieStore = await cookies()
-    const session = verifySession(cookieStore.get('session')?.value)
-    if (!session) return { success: false }
+    const me = await sessionProfile()
+    if (!me) return { success: false }
 
     const message = await prisma.contactMessage.findUnique({ where: { id: messageId } })
     if (!message) return { success: false }
 
-    let authorized = session === 'admin'
-    if (!authorized) {
-      const sessionProfile = await prisma.profile.findUnique({
-        where: { creator_name: session },
-        select: { id: true, role: true }
-      })
-      if (sessionProfile && (sessionProfile.role?.toLowerCase() === 'admin' || sessionProfile.id === message.creator_id)) {
-        authorized = true
-      }
-    }
+    const authorized = me.creator_name === 'admin' || me.role?.toLowerCase() === 'admin' || me.id === message.creator_id
     if (!authorized) return { success: false }
 
     await prisma.contactMessage.update({
@@ -210,8 +201,7 @@ export async function submitSystemSupport(data: { name: string; email: string; m
 
     // Retrieve sender session
     const cookieStore = await cookies()
-    const sessionToken = cookieStore.get('session')?.value
-    const session = verifySession(sessionToken)
+    const session = (await sessionProfile())?.creator_name ?? null
     const senderName = session || 'guest'
 
     // 1. Cookie-based Rate Limiting (1 message per minute per browser)
@@ -300,8 +290,7 @@ export async function submitSystemFeedback(data: { name: string; email: string; 
 
     // Retrieve sender session
     const cookieStore = await cookies()
-    const sessionToken = cookieStore.get('session')?.value
-    const session = verifySession(sessionToken)
+    const session = (await sessionProfile())?.creator_name ?? null
     const senderName = session || 'guest'
 
     // 1. Cookie-based Rate Limiting (1 message per minute per browser)
@@ -367,11 +356,8 @@ export async function submitSystemFeedback(data: { name: string; email: string; 
 
 export async function deleteContactMessage(messageId: string) {
   try {
-    const cookieStore = await cookies()
-    const sessionToken = cookieStore.get('session')?.value
-    const session = verifySession(sessionToken)
-
-    if (!session) {
+    const me = await sessionProfile()
+    if (!me) {
       return { success: false, error: '로그인이 필요합니다.' }
     }
 
@@ -383,30 +369,9 @@ export async function deleteContactMessage(messageId: string) {
       return { success: false, error: '메시지를 찾을 수 없습니다.' }
     }
 
-    let isAuthorized = false
-    let sessionProfile = null
-    let actorName = session
-    let isAdmin = session === 'admin'
-
-    if (session === 'admin') {
-      isAuthorized = true
-    } else {
-      sessionProfile = await prisma.profile.findUnique({
-        where: { creator_name: session }
-      })
-      if (sessionProfile) {
-        actorName = sessionProfile.creator_name
-        isAdmin = sessionProfile.role?.toLowerCase() === 'admin'
-        
-        if (
-          isAdmin || 
-          sessionProfile.id === message.creator_id || 
-          (sessionProfile.email && sessionProfile.email === message.email)
-        ) {
-          isAuthorized = true
-        }
-      }
-    }
+    const actorName = me.creator_name
+    const isAdmin = me.creator_name === 'admin' || me.role?.toLowerCase() === 'admin'
+    const isAuthorized = isAdmin || me.id === message.creator_id || (me.email && me.email === message.email)
 
     if (!isAuthorized) {
       return { success: false, error: '삭제 권한이 없습니다.' }
@@ -451,26 +416,11 @@ export async function replyToContactMessage(messageId: string, replyText: string
       return { success: false, error: '답장 내용을 입력해주세요.' }
     }
 
-    const cookieStore = await cookies()
-    const sessionToken = cookieStore.get('session')?.value
-    const session = verifySession(sessionToken)
-
-    let isAdmin = session === 'admin'
-    let adminName = session || 'unknown'
-
-    if (!isAdmin && session) {
-      const profile = await prisma.profile.findUnique({
-        where: { creator_name: session }
-      })
-      if (profile && profile.role?.toLowerCase() === 'admin') {
-        isAdmin = true
-        adminName = profile.creator_name
-      }
-    }
-
-    if (!isAdmin) {
+    const me = await sessionProfile()
+    if (!me || (me.creator_name !== 'admin' && me.role?.toLowerCase() !== 'admin')) {
       return { success: false, error: '권한이 없습니다: 관리자만 답장 가능합니다.' }
     }
+    const adminName = me.creator_name
 
     await prisma.contactMessage.update({
       where: { id: messageId },
@@ -502,30 +452,16 @@ export async function replyToContactMessage(messageId: string, replyText: string
 export async function markReplyAsRead(messageId: string) {
   try {
     // 관리자, 메시지 소유자, 또는 해당 문의를 보낸 발신자(sender_name/email)만 답변 읽음 처리 가능.
-    const cookieStore = await cookies()
-    const session = verifySession(cookieStore.get('session')?.value)
-    if (!session) return { success: false }
+    const me = await sessionProfile()
+    if (!me) return { success: false }
 
     const message = await prisma.contactMessage.findUnique({ where: { id: messageId } })
     if (!message) return { success: false }
 
-    let authorized = session === 'admin'
-    if (!authorized) {
-      const sessionProfile = await prisma.profile.findUnique({
-        where: { creator_name: session },
-        select: { id: true, role: true, email: true, creator_name: true }
-      })
-      if (sessionProfile) {
-        if (
-          sessionProfile.role?.toLowerCase() === 'admin' ||
-          sessionProfile.id === message.creator_id ||
-          (message.sender_name && message.sender_name === sessionProfile.creator_name) ||
-          (sessionProfile.email && message.email === sessionProfile.email)
-        ) {
-          authorized = true
-        }
-      }
-    }
+    const authorized =
+      me.creator_name === 'admin' || me.role?.toLowerCase() === 'admin' ||
+      me.id === message.creator_id || message.sender_name === me.creator_name ||
+      (me.email && message.email === me.email)
     if (!authorized) return { success: false }
 
     await prisma.contactMessage.update({
@@ -541,26 +477,11 @@ export async function markReplyAsRead(messageId: string) {
 
 export async function deleteContactMessageReply(messageId: string) {
   try {
-    const cookieStore = await cookies()
-    const sessionToken = cookieStore.get('session')?.value
-    const session = verifySession(sessionToken)
-
-    let isAdmin = session === 'admin'
-    let adminName = session || 'unknown'
-
-    if (!isAdmin && session) {
-      const profile = await prisma.profile.findUnique({
-        where: { creator_name: session }
-      })
-      if (profile && profile.role?.toLowerCase() === 'admin') {
-        isAdmin = true
-        adminName = profile.creator_name
-      }
-    }
-
-    if (!isAdmin) {
+    const me = await sessionProfile()
+    if (!me || (me.creator_name !== 'admin' && me.role?.toLowerCase() !== 'admin')) {
       return { success: false, error: '권한이 없습니다: 관리자만 답변을 삭제할 수 있습니다.' }
     }
+    const adminName = me.creator_name
 
     await prisma.contactMessage.update({
       where: { id: messageId },

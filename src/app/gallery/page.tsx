@@ -9,7 +9,8 @@ import GalleryClient from "./GalleryClient";
 export const dynamic = "force-dynamic";
 
 // 전역(글로벌) 블루프린트 갤러리 — craftopia.work/gallery (proxy 가 서브도메인→루트 canonical 처리).
-// 둘러보기("보기")는 비로그인 포함 누구나 가능. 읽기(상세)·다운로드·업로드·수정·신고는 인증 회원만(각 라우트/액션에서 게이트).
+// 둘러보기·상세 읽기·무료 파일 다운로드는 비로그인 포함 누구나 가능.
+// 업로드·내 클라우드 저장·유료 구매·북마크·신고·삭제는 인증 회원만(각 라우트/액션에서 게이트).
 export default async function GalleryPage() {
   const session = verifySession((await cookies()).get("session")?.value);
 

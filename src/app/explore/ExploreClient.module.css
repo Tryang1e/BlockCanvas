@@ -1,0 +1,308 @@
+.page {
+  position: relative;
+  isolation: isolate;
+}
+
+.headerNav {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  font-size: 11px;
+  font-weight: 650;
+  color: #83837c;
+}
+
+.headerNav a {
+  padding: 5px 0;
+  transition: color 180ms ease;
+}
+
+.headerNav a:hover,
+.headerNav a[aria-current] {
+  color: #1e2022;
+}
+
+.headerNav a[aria-current] {
+  box-shadow: 0 1px 0 #1e2022;
+}
+
+.discoveryHeader {
+  margin-bottom: 32px;
+}
+
+.introRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 40px;
+  padding: 6px 0 34px;
+}
+
+.introCopy {
+  flex-shrink: 0;
+}
+
+.introCopy h1 {
+  margin: 0;
+  color: #1e2022;
+  font-size: clamp(38px, 4.2vw, 56px);
+  font-weight: 750;
+  line-height: 1.08;
+  letter-spacing: -0.065em;
+}
+
+.introCopy h1 span {
+  color: #ff424d;
+}
+
+.introCopy p {
+  margin: 13px 0 0;
+  color: #77776e;
+  font-size: 13px;
+  line-height: 1.7;
+  word-break: keep-all;
+}
+
+.search {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  max-width: 560px;
+}
+
+.searchIcon {
+  position: absolute;
+  left: 19px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: #85857c;
+  pointer-events: none;
+  transition: color 180ms ease;
+}
+
+.search:focus-within .searchIcon {
+  color: #1e2022;
+}
+
+.searchInput {
+  width: 100%;
+  padding: 18px 44px 18px 51px;
+  border: 1px solid #deded6;
+  border-radius: 10px;
+  background: #ffffffc7;
+  color: #1e2022;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+  transition: border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
+}
+
+.searchInput::placeholder {
+  color: #95958b;
+}
+
+.searchInput:focus {
+  outline: none;
+  border-color: #5b5d55;
+  background: white;
+  box-shadow: 0 0 0 3px #1e20220a;
+}
+
+.tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 28px;
+  border-bottom: 1px solid #deded5;
+}
+
+.tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 49px;
+  padding: 12px 2px 15px;
+  color: #85857b;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: color 180ms ease;
+}
+
+.tab::after {
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+  background: #1e2022;
+  content: '';
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 220ms ease;
+}
+
+.tab:hover,
+.tab[aria-pressed='true'] {
+  color: #1e2022;
+}
+
+.tab[aria-pressed='true']::after {
+  transform: scaleX(1);
+}
+
+.resultsHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  min-height: 36px;
+  margin-bottom: 24px;
+}
+
+.resultsTitle {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.resultsTitle h2 {
+  color: #292c25;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+}
+
+.resultsTitle > span {
+  color: #8b8c81;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sortControl {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  width: fit-content;
+  padding: 3px;
+  border: 1px solid #e2e2da;
+  border-radius: 9px;
+  background: #eeeee7;
+}
+
+.projectFrame {
+  border-radius: 16px;
+  transition: border-color 240ms ease, box-shadow 240ms ease;
+}
+
+.feedCard:hover .projectFrame,
+.feedCard:focus-within .projectFrame {
+  border-color: #777a6e;
+  box-shadow: 0 10px 28px #1e20220b;
+}
+
+.projectTitle:hover {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+}
+
+.creatorCard,
+.wipCard {
+  transition: border-color 240ms ease, box-shadow 240ms ease;
+}
+
+.creatorCard:hover,
+.creatorCard:focus-within,
+.wipCard:hover,
+.wipCard:focus-within {
+  border-color: #94978a;
+  box-shadow: 0 12px 30px #1e202209;
+}
+
+.page a:focus-visible,
+.page button:focus-visible {
+  outline: 2px solid #52584b;
+  outline-offset: 4px;
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .linkArrow {
+    transition: transform 220ms ease;
+  }
+
+  .feedCard:hover .linkArrow,
+  .feedCard:focus-within .linkArrow {
+    transform: translate(2px, -2px);
+  }
+}
+
+@media (max-width: 850px) {
+  .introRow {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 26px;
+    padding-bottom: 25px;
+  }
+
+  .search {
+    max-width: none;
+  }
+}
+
+@media (max-width: 639px) {
+  .headerNav {
+    gap: 14px;
+    font-size: 10px;
+  }
+
+  .discoveryHeader {
+    margin-bottom: 25px;
+  }
+
+  .introCopy p {
+    font-size: 12px;
+  }
+
+  .searchInput {
+    padding-top: 15px;
+    padding-bottom: 15px;
+  }
+
+  .tabs {
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .tab {
+    gap: 6px;
+    font-size: 11px;
+  }
+
+  .resultsHeader {
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
+  .resultsTitle h2 {
+    font-size: 17px;
+  }
+
+  .projectMeta {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .headerNav a,
+  .searchIcon,
+  .searchInput,
+  .tab,
+  .tab::after,
+  .projectFrame,
+  .creatorCard,
+  .wipCard {
+    transition: none;
+  }
+}

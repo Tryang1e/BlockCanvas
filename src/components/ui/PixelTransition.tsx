@@ -168,6 +168,7 @@ export function PixelTransitionProvider({ children }: { children: React.ReactNod
 
   // 뒤로가기/앞으로가기: 커버 없이 즉시 걷음 (전환 중이었다면 강제 해제)
   useEffect(() => {
+    const overlay = overlayRef.current
     const onPopState = () => {
       if (phaseRef.current !== 'idle') forceReveal()
     }
@@ -175,7 +176,7 @@ export function PixelTransitionProvider({ children }: { children: React.ReactNod
     return () => {
       window.removeEventListener('popstate', onPopState)
       clearSafetyTimer()
-      if (overlayRef.current) gsap.killTweensOf(overlayRef.current.children)
+      if (overlay) gsap.killTweensOf(overlay.children)
     }
   }, [forceReveal, clearSafetyTimer])
 

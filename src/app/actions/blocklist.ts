@@ -2,7 +2,7 @@
 
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
-import { requireStaff } from "@/lib/admin-auth";
+import { requireStaff, assertCanActOn } from "@/lib/admin-auth";
 import { banMinecraftPlayer } from "@/lib/minecraft";
 import {
   type BlockType,
@@ -41,6 +41,7 @@ interface LinkedProfile {
   id: string;
   creator_name: string;
   display_name: string | null;
+  role: string | null; // 🔒 대상 보호(assertCanActOn) 판정에 필요 — 빼면 스태프가 관리자를 차단·정지시킬 수 있다
   status: string;
   minecraft_uuid: string | null;
   subscription_until: Date | null;
@@ -52,6 +53,7 @@ async function findLinkedProfile(type: BlockType, raw: string): Promise<LinkedPr
     id: true,
     creator_name: true,
     display_name: true,
+    role: true,
     status: true,
     minecraft_uuid: true,
     subscription_until: true,
@@ -144,6 +146,9 @@ export async function addBlockAction(input: AddBlockInput) {
 
     // 연동된 살아있는 계정 판정(무기한 이용정지 대상). 최종 banned/슈퍼계정은 건드리지 않는다.
     const linked = await findLinkedProfile(type, input.value);
+    // 🔒 대상 보호(C-3) — 이 경로도 결과가 '무기한 이용정지'라 moderation.applyPunishment 와 같은 가드를 태운다.
+    //    (예전엔 creator_name==='admin' 만 걸러 스태프가 다른 관리자의 이메일·디코ID 를 차단해 정지시킬 수 있었다.)
+    if (linked) await assertCanActOn(linked);
     const willSuspend =
       !!linked && linked.creator_name !== "admin" && (linked.status || "").toLowerCase() !== "banned";
     const hint = identityHint(type, input.value);

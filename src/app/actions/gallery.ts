@@ -5,15 +5,15 @@ import path from "path";
 import { prisma } from "@/lib/prisma";
 import type { Profile } from "@prisma/client";
 import { sessionProfile } from "@/lib/server-auth";
-import { canUseBuildDashboard } from "@/lib/roles";
-import { requireStaff } from "@/lib/admin-auth";
+import { canUseBuildDashboard, isSuperAdmin } from "@/lib/roles";
+import { requireStaff, requireSuperAdmin } from "@/lib/admin-auth";
 import {
   galleryFileAbs,
   deleteGalleryFiles,
   getGalleryConfig,
   GALLERY_MAX_FILE_BYTES,
 } from "@/lib/blueprintGallery";
-import { recordDownloadAndReward } from "@/lib/blueprintPublish";
+import { recordDownloadAndReward, syncBlueprintShareAttachments } from "@/lib/blueprintPublish";
 import { purchaseBlueprintForProfile, canAccessBlueprint } from "@/lib/blueprintPurchase";
 import { getEconomyConfig } from "@/lib/economyConfig";
 import { getModerationState } from "@/lib/moderation";
@@ -34,7 +34,7 @@ import { getBlurPlaceholders } from "@/lib/blurPlaceholder";
 const REPORT_REASONS = ["stolen", "inappropriate", "spam", "broken", "other"] as const;
 
 // ---------------------------------------------------------------------------
-//  공통: 뷰어 게이트(인증 완료 유저만 갤러리 이용)
+//  공통: 뷰어 게이트 — 열람은 공개(optionalViewer), 회원 액션은 인증 완료 유저만(viewer)
 // ---------------------------------------------------------------------------
 async function viewer(): Promise<Profile> {
   const p = await sessionProfile();
@@ -45,11 +45,37 @@ async function viewer(): Promise<Profile> {
   return p;
 }
 
+/**
+ * 읽기 전용 뷰어 — 열람(목록·상세·조회수)은 비로그인 게스트도 허용한다.
+ * 회원 액션(업로드·내 클라우드 추가·구매·북마크·신고·삭제)은 계속 viewer() 를 쓴다.
+ * 로그인했지만 미인증/이용정지인 계정은 게스트와 동일하게 null — 읽기만 되고 회원 액션은 잠긴다.
+ */
+async function optionalViewer(): Promise<Profile | null> {
+  const p = await sessionProfile();
+  if (!p) return null;
+  if (!canUseBuildDashboard(p)) return null;
+  if (getModerationState(p).isBlocked) return null;
+  return p;
+}
+
 function parseTags(raw: string | null): string[] {
   if (!raw) return [];
   try {
     const arr = JSON.parse(raw);
     return Array.isArray(arr) ? arr.filter((t) => typeof t === "string").slice(0, 8) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** 추가 사진 URL 배열(JSON) 파싱 — 로컬 업로드 경로만 통과시킨다(외부 URL 주입 방지). */
+function parseImages(raw: string | null): string[] {
+  if (!raw) return [];
+  try {
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr)
+      ? arr.filter((u): u is string => typeof u === "string" && u.startsWith("/uploads/blueprints/")).slice(0, 12)
+      : [];
   } catch {
     return [];
   }
@@ -68,7 +94,7 @@ const cardSelect = {
   reaction_count: true,
   created_at: true,
   author: {
-    select: { creator_name: true, display_name: true, minecraft_username: true, minecraft_uuid: true, avatar_url: true },
+    select: { creator_name: true, display_name: true, minecraft_username: true, minecraft_nick: true, minecraft_uuid: true, avatar_url: true },
   },
 } as const;
 
@@ -88,6 +114,7 @@ type CardRow = {
     creator_name: string;
     display_name: string | null;
     minecraft_username: string | null;
+    minecraft_nick: string | null;
     minecraft_uuid: string | null;
     avatar_url: string | null;
   };
@@ -107,7 +134,7 @@ function toCard(r: CardRow) {
     reactions: r.reaction_count,
     createdAt: r.created_at.getTime(),
     author: {
-      name: r.author.minecraft_username || r.author.display_name || r.author.creator_name,
+      name: r.author.minecraft_nick || r.author.minecraft_username || r.author.display_name || r.author.creator_name,
       handle: r.author.creator_name,
       avatarUrl: r.author.avatar_url,
       uuid: r.author.minecraft_uuid,
@@ -167,10 +194,14 @@ export async function listGalleryPosts(opts?: ListGalleryOpts) {
   }
 }
 
-/** 게시물 상세. hidden(자동숨김) 은 작성자/스태프만 열람 가능. removed 는 비공개. */
+/**
+ * 게시물 상세. 열람은 비로그인 게스트 포함 누구나(무료 블루프린트는 그대로 다운로드까지 가능).
+ * hidden(자동숨김) 은 작성자/스태프만 열람 가능. removed 는 비공개.
+ * 회원 전용 상태(북마크·신고·구매 여부)는 게스트에게 전부 false 로 내려가고, isMember=false 로 UI 가 로그인 안내를 띄운다.
+ */
 export async function getGalleryPost(id: string) {
   try {
-    const me = await viewer();
+    const me = await optionalViewer();
     const post = await prisma.blueprintPost.findUnique({
       where: { id },
       select: {
@@ -180,24 +211,29 @@ export async function getGalleryPost(id: string) {
         status: true,
         report_count: true,
         author_id: true,
+        images: true,
+        cover_rotate: true,
       },
     });
     if (!post || post.status === "removed") return { success: false as const, error: "게시물을 찾을 수 없습니다." };
-    const isOwner = post.author_id === me.id;
-    const isStaff = me.role === "admin" || me.role === "manager";
+    const isOwner = !!me && post.author_id === me.id;
+    const isStaff = !!me && (me.role === "admin" || me.role === "manager");
     if (post.status === "hidden" && !isOwner && !isStaff) {
       return { success: false as const, error: "신고 검토 중인 게시물입니다." };
     }
-    const [downloaded, reported, bookmarked, purchase] = await Promise.all([
-      prisma.blueprintDownload.findUnique({ where: { post_id_profile_id: { post_id: id, profile_id: me.id } }, select: { id: true } }),
-      prisma.blueprintReport.findUnique({ where: { post_id_reporter_id: { post_id: id, reporter_id: me.id } }, select: { id: true } }),
-      prisma.blueprintBookmark.findUnique({ where: { post_id_profile_id: { post_id: id, profile_id: me.id } }, select: { id: true } }),
-      post.price > 0
-        ? prisma.blueprintPurchase.findUnique({ where: { post_id_buyer_id: { post_id: id, buyer_id: me.id } }, select: { id: true } })
-        : Promise.resolve(null),
-    ]);
+    // 회원 개인 상태(다운로드 이력·신고·북마크·구매)는 로그인 회원만 조회 — 게스트는 전부 없음으로 취급.
+    const [downloaded, reported, bookmarked, purchase] = me
+      ? await Promise.all([
+          prisma.blueprintDownload.findUnique({ where: { post_id_profile_id: { post_id: id, profile_id: me.id } }, select: { id: true } }),
+          prisma.blueprintReport.findUnique({ where: { post_id_reporter_id: { post_id: id, reporter_id: me.id } }, select: { id: true } }),
+          prisma.blueprintBookmark.findUnique({ where: { post_id_profile_id: { post_id: id, profile_id: me.id } }, select: { id: true } }),
+          post.price > 0
+            ? prisma.blueprintPurchase.findUnique({ where: { post_id_buyer_id: { post_id: id, buyer_id: me.id } }, select: { id: true } })
+            : Promise.resolve(null),
+        ])
+      : [null, null, null, null];
     const purchased = !!purchase;
-    // 파일 접근 가능 여부 — 무료 또는 (유료의 경우) 작성자·스태프·구매자.
+    // 파일 접근 가능 여부 — 무료 또는 (유료의 경우) 작성자·스태프·구매자. 게스트는 무료글만.
     const canDownload = post.price <= 0 || isOwner || isStaff || purchased;
     // 유료글이면 구매수수료율을 함께 전달 → 상세에서 실제 지불 총액(판매가+수수료)을 정확히 표시.
     const buyerFeePercent = post.price > 0 ? (await getEconomyConfig()).blueprintBuyerFeePercent : 0;
@@ -209,10 +245,14 @@ export async function getGalleryPost(id: string) {
         fileBytes: post.file_bytes,
         status: post.status,
         buyerFeePercent,
+        images: parseImages(post.images), // 추가 사진(표지 외) — 상세 갤러리·수정 모달 공용
+        coverRotate: post.cover_rotate,
       },
+      isMember: !!me, // false = 게스트/미인증 → 다운로드만 가능, 회원 액션은 로그인 안내
       isOwner,
       isStaff,
-      hasMinecraft: !!me.minecraft_uuid,
+      isSuper: !!me && isSuperAdmin(me.role), // 남의 게시물 영구삭제 버튼 노출용(스태프는 숨김 조치만)
+      hasMinecraft: !!me?.minecraft_uuid,
       alreadyDownloaded: !!downloaded,
       alreadyReported: !!reported,
       bookmarked: !!bookmarked,
@@ -224,10 +264,9 @@ export async function getGalleryPost(id: string) {
   }
 }
 
-/** 조회수 +1 (상세 진입 시 1회). 실패는 무시. */
+/** 조회수 +1 (상세 진입 시 1회). 열람이 공개라 게스트 조회도 집계한다. 실패는 무시. */
 export async function recordGalleryView(id: string) {
   try {
-    await viewer();
     await prisma.blueprintPost.update({ where: { id }, data: { view_count: { increment: 1 } } });
   } catch {
     /* best-effort */
@@ -271,17 +310,10 @@ export async function addBlueprintToCloudAction(id: string) {
 
     // 대상 파일명(제목 기반) — '갤러리' 폴더에 저장. 충돌 시 -2, -3 … 으로 회피.
     const base = (post.title || "blueprint").replace(/[^\w가-힣 .()\-]/g, "_").slice(0, 60).trim() || "blueprint";
-    let candidate = safeSchemName(`${base}${post.ext}`) || `blueprint${post.ext}`;
-    let rel = `갤러리/${candidate}`;
-    let n = 2;
-    while (await schemPathExists(me.minecraft_uuid, rel)) {
-      candidate = safeSchemName(`${base}-${n}${post.ext}`) || `blueprint-${n}${post.ext}`;
-      rel = `갤러리/${candidate}`;
-      n++;
-      if (n > 50) break;
-    }
+    const firstName = safeSchemName(`${base}${post.ext}`);
+    if (!firstName) return { success: false as const, error: "파일 이름이나 형식이 올바르지 않습니다." };
     // 매직바이트 재확인(스토리지 무결성).
-    if (!hasValidMagic(candidate, buf)) return { success: false as const, error: "파일 형식이 올바르지 않습니다." };
+    if (!hasValidMagic(firstName, buf)) return { success: false as const, error: "파일 형식이 올바르지 않습니다." };
 
     // 개수 제한.
     const all = await walkSchematics(me.minecraft_uuid);
@@ -297,7 +329,23 @@ export async function addBlueprintToCloudAction(id: string) {
       };
     }
 
-    await savePlayerSchematic(me.minecraft_uuid, rel, buf);
+    let rel: string | null = null;
+    for (let n = 1; n <= 50; n++) {
+      const candidate = n === 1 ? firstName : safeSchemName(`${base}-${n}${post.ext}`);
+      if (!candidate) continue;
+      const candidateRel = `갤러리/${candidate}`;
+      if (await schemPathExists(me.minecraft_uuid, candidateRel)) continue;
+      try {
+        await savePlayerSchematic(me.minecraft_uuid, candidateRel, buf);
+        rel = candidateRel;
+        break;
+      } catch (error) {
+        // 검사 직후 게임/다른 요청이 먼저 저장했어도 다음 이름으로만 재시도한다.
+        if (error && typeof error === "object" && "code" in error && error.code === "EEXIST") continue;
+        throw error;
+      }
+    }
+    if (!rel) return { success: false as const, error: "같은 이름의 파일이 너무 많습니다. 갤러리 폴더에서 파일 이름을 바꾼 뒤 다시 시도해주세요." };
     await prisma.profile.update({ where: { id: me.id }, data: { last_seen_at: new Date() } }).catch(() => {});
     try {
       await evaluateQuota(me.id);
@@ -426,19 +474,24 @@ export async function listMyCloudBlueprints() {
   }
 }
 
-/** 게시물 삭제 — 작성자 본인 또는 스태프. 파일/표지/행 제거. */
+/**
+ * 게시물 삭제 — 작성자 본인 또는 최종 관리자. 파일/표지/행 제거.
+ * ⚠ 예전엔 스태프(manager)도 남의 게시물을 여기서 하드 삭제할 수 있었다. 어드민 패널의 '영구제거'를
+ *   super 로 올려도 이 공개 갤러리 경로가 열려 있으면 게이트가 무의미해지므로 같은 등급으로 맞춘다
+ *   (스태프의 조치 수단은 숨김 — adminModerateBlueprintAction 'hide').
+ */
 export async function deleteMyBlueprintAction(id: string) {
   try {
     const me = await viewer();
     const post = await prisma.blueprintPost.findUnique({ where: { id }, select: { author_id: true, discord_message_id: true } });
     if (!post) return { success: false as const, error: "게시물을 찾을 수 없습니다." };
-    const isStaff = me.role === "admin" || me.role === "manager";
-    if (post.author_id !== me.id && !isStaff) return { success: false as const, error: "삭제 권한이 없습니다." };
+    const isSuper = isSuperAdmin(me.role);
+    if (post.author_id !== me.id && !isSuper) return { success: false as const, error: "삭제 권한이 없습니다." };
     await prisma.blueprintPost.delete({ where: { id } }); // 하드 삭제(신고·다운로드·반응·북마크 FK cascade)
     await deleteGalleryFiles(id);
     await deleteBlueprintDiscordMessage(post.discord_message_id).catch(() => {}); // Discord 포럼 게시물(스레드)도 삭제
     await prisma.creatorLog
-      .create({ data: { creator_name: me.creator_name, action: "blueprint_delete", target_id: id, details: isStaff && post.author_id !== me.id ? "staff" : "" } })
+      .create({ data: { creator_name: me.creator_name, action: "blueprint_delete", target_id: id, details: isSuper && post.author_id !== me.id ? "admin" : "" } })
       .catch(() => {});
     return { success: true as const, message: "게시물을 삭제했습니다." };
   } catch (e: unknown) {
@@ -477,6 +530,8 @@ export async function reportBlueprintAction(id: string, reason: string, detail?:
       where: { id },
       data: { report_count: pending, ...(willHide ? { status: "hidden", removal_reason: "신고 누적 자동 숨김(검토 대기)" } : {}) },
     });
+    // 숨김으로 넘어갔으면 Discord 게시글에 붙은 원본 첨부를 떼어낸다(웹만 격리하고 Discord 에선 계속 받아가는 구멍 차단).
+    if (willHide) await syncBlueprintShareAttachments(id).catch(() => {});
     await prisma.creatorLog
       .create({ data: { creator_name: me.creator_name, action: "blueprint_report", target_id: id, details: reason } })
       .catch(() => {});
@@ -512,7 +567,7 @@ export async function adminListBlueprintReports(opts?: { status?: "pending" | "r
         created_at: true,
         resolved_by: true,
         resolved_at: true,
-        reporter: { select: { creator_name: true, display_name: true, minecraft_username: true } },
+        reporter: { select: { creator_name: true, display_name: true, minecraft_username: true, minecraft_nick: true } },
         post: {
           select: {
             id: true,
@@ -522,7 +577,7 @@ export async function adminListBlueprintReports(opts?: { status?: "pending" | "r
             status: true,
             download_count: true,
             report_count: true,
-            author: { select: { creator_name: true, display_name: true, minecraft_username: true, minecraft_uuid: true } },
+            author: { select: { creator_name: true, display_name: true, minecraft_username: true, minecraft_nick: true, minecraft_uuid: true } },
           },
         },
       },
@@ -537,7 +592,7 @@ export async function adminListBlueprintReports(opts?: { status?: "pending" | "r
         createdAt: r.created_at.getTime(),
         resolvedBy: r.resolved_by,
         resolvedAt: r.resolved_at ? r.resolved_at.getTime() : null,
-        reporter: r.reporter.minecraft_username || r.reporter.display_name || r.reporter.creator_name,
+        reporter: r.reporter.minecraft_nick || r.reporter.minecraft_username || r.reporter.display_name || r.reporter.creator_name,
         post: r.post
           ? {
               id: r.post.id,
@@ -547,7 +602,7 @@ export async function adminListBlueprintReports(opts?: { status?: "pending" | "r
               status: r.post.status,
               downloads: r.post.download_count,
               reportCount: r.post.report_count,
-              authorName: r.post.author.minecraft_username || r.post.author.display_name || r.post.author.creator_name,
+              authorName: r.post.author.minecraft_nick || r.post.author.minecraft_username || r.post.author.display_name || r.post.author.creator_name,
               authorHandle: r.post.author.creator_name,
             }
           : null,
@@ -564,7 +619,8 @@ export async function adminListBlueprintReports(opts?: { status?: "pending" | "r
  */
 export async function resolveBlueprintReportAction(reportId: string, action: "remove" | "dismiss", note?: string) {
   try {
-    const staff = await requireStaff();
+    // 🔒 영구제거(하드 삭제)는 최종 관리자 전용. 스태프는 기각 또는 숨김(adminModerateBlueprintAction)까지만.
+    const staff = action === "remove" ? await requireSuperAdmin() : await requireStaff();
     const report = await prisma.blueprintReport.findUnique({
       where: { id: reportId },
       select: { id: true, post_id: true, status: true },
@@ -615,6 +671,7 @@ export async function resolveBlueprintReportAction(reportId: string, action: "re
       where: { id: post.id },
       data: { report_count: pending, ...(restore ? { status: "published", removal_reason: null } : {}) },
     });
+    if (restore) await syncBlueprintShareAttachments(post.id).catch(() => {}); // 다시 공개 → Discord 첨부도 복구
     await prisma.auditLog
       .create({ data: { admin_name: staff, action: "BLUEPRINT_REPORT_DISMISS", target_id: post.id, details: reason || "" } })
       .catch(() => {});
@@ -647,7 +704,7 @@ export async function adminListBlueprints(opts?: { q?: string; status?: string; 
         select: {
           id: true, title: true, ext: true, cover_path: true, status: true, price: true, featured: true,
           download_count: true, reaction_count: true, report_count: true, created_at: true, removal_reason: true,
-          author: { select: { creator_name: true, display_name: true, minecraft_username: true } },
+          author: { select: { creator_name: true, display_name: true, minecraft_username: true, minecraft_nick: true } },
           _count: { select: { purchases: true } },
         },
       }),
@@ -671,7 +728,7 @@ export async function adminListBlueprints(opts?: { q?: string; status?: string; 
         sales: p._count.purchases,
         removalReason: p.removal_reason,
         createdAt: p.created_at.getTime(),
-        authorName: p.author.minecraft_username || p.author.display_name || p.author.creator_name,
+        authorName: p.author.minecraft_nick || p.author.minecraft_username || p.author.display_name || p.author.creator_name,
         authorHandle: p.author.creator_name,
       })),
     };
@@ -698,7 +755,8 @@ export async function adminSetBlueprintFeatured(postId: string, featured: boolea
 /** 카탈로그 모더레이션 — hide(숨김·복구가능) / unhide(공개) / remove(하드 제거·파일+Discord 삭제). */
 export async function adminModerateBlueprintAction(postId: string, action: "hide" | "unhide" | "remove", reason?: string) {
   try {
-    const staff = await requireStaff();
+    // 🔒 영구제거(행+파일+디스코드 스레드)는 최종 관리자 전용. 숨김/재공개는 되돌릴 수 있어 스태프도 가능.
+    const staff = action === "remove" ? await requireSuperAdmin() : await requireStaff();
     const post = await prisma.blueprintPost.findUnique({
       where: { id: postId },
       select: { id: true, title: true, status: true, author_id: true, discord_message_id: true },
@@ -719,6 +777,7 @@ export async function adminModerateBlueprintAction(postId: string, action: "hide
 
     if (action === "hide") {
       await prisma.blueprintPost.update({ where: { id: post.id }, data: { status: "hidden", removal_reason: r } });
+      await syncBlueprintShareAttachments(post.id).catch(() => {}); // Discord 게시글의 원본 첨부 제거
       await prisma.notification
         .create({ data: { recipient_id: post.author_id, sender_name: staff, category: "moderation", title: "블루프린트 게시물 숨김", body: `공유한 블루프린트 '${post.title}' 이(가) 숨김 처리되었습니다.${r ? ` 사유: ${r}` : ""}` } })
         .catch(() => {});
@@ -728,6 +787,7 @@ export async function adminModerateBlueprintAction(postId: string, action: "hide
 
     // unhide
     await prisma.blueprintPost.update({ where: { id: post.id }, data: { status: "published", removal_reason: null } });
+    await syncBlueprintShareAttachments(post.id).catch(() => {}); // Discord 첨부 복구
     await prisma.auditLog.create({ data: { admin_name: staff, action: "BLUEPRINT_UNHIDE", target_id: post.id, details: "" } }).catch(() => {});
     return { success: true as const, message: "게시물을 다시 공개했습니다." };
   } catch (e: unknown) {

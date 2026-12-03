@@ -1,19 +1,15 @@
 'use client'
 
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useRef } from 'react'
+import { useHydrated, useMediaQuery } from '@/lib/client-state'
 import { gsap } from 'gsap'
 
 export default function CustomCursor() {
   const cursorRef = useRef<HTMLDivElement>(null)
-  const [enabled, setEnabled] = useState(false)
-
-  // 터치/coarse 포인터(모바일·태블릿) 기기에서는 커스텀 커서를 비활성화한다.
-  useEffect(() => {
-    if (typeof window === 'undefined') return
-    if (window.matchMedia('(pointer: coarse)').matches) return
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
-    setEnabled(true)
-  }, [])
+  const hydrated = useHydrated()
+  const coarsePointer = useMediaQuery('(pointer: coarse)')
+  const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
+  const enabled = hydrated && !coarsePointer && !reducedMotion
 
   useEffect(() => {
     if (!enabled) return

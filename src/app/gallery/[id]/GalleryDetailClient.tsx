@@ -6,8 +6,10 @@ import GalleryDetailBody, { type DetailPost } from "../GalleryDetailBody";
 
 interface Props {
   post: DetailPost;
+  isMember: boolean;
   isOwner: boolean;
   isStaff: boolean;
+  isSuper: boolean;
   hasMinecraft: boolean;
   alreadyDownloaded: boolean;
   alreadyReported: boolean;

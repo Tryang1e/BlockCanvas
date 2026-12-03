@@ -77,8 +77,8 @@ export default function ParticleNetwork() {
         particles[i].update()
         particles[i].draw()
         
-        // Draw lines
-        for (let j = i; j < particles.length; j++) {
+        // Draw lines (j = i + 1: 자기 자신과의 0길이 선 스트로크 낭비 제거)
+        for (let j = i + 1; j < particles.length; j++) {
           const dx = particles[i].x - particles[j].x
           const dy = particles[i].y - particles[j].y
           const distance = Math.sqrt(dx * dx + dy * dy)

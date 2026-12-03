@@ -21,14 +21,16 @@ export default function ScrollReveal({
   const [inView, setInView] = useState(false)
 
   useEffect(() => {
+    const element = ref.current
+    let timer: ReturnType<typeof setTimeout> | undefined
     const observer = new IntersectionObserver(
       ([entry]) => {
         if (entry.isIntersecting) {
-          setTimeout(() => {
+          timer = setTimeout(() => {
             setInView(true)
           }, delay)
-          if (ref.current) {
-            observer.unobserve(ref.current)
+          if (element) {
+            observer.unobserve(element)
           }
         }
       },
@@ -39,19 +41,20 @@ export default function ScrollReveal({
       }
     )
 
-    if (ref.current) {
-      observer.observe(ref.current)
+    if (element) {
+      observer.observe(element)
     }
 
     return () => {
-      if (ref.current) observer.unobserve(ref.current)
+      clearTimeout(timer)
+      observer.disconnect()
     }
   }, [delay])
 
   return (
     <div
       ref={ref}
-      className={`transition-all duration-[1200ms] transform ${
+      className={`transition-all [transition-duration:1200ms] transform ${
         disableAnimation || inView ? 'opacity-100 translate-y-0 translate-x-0 scale-100' : animationClass
       } ${disableAnimation ? '!duration-0' : ''} ${className}`}
       style={{

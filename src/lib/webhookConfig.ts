@@ -3,18 +3,21 @@ import { prisma } from "@/lib/prisma";
 // Discord 웹훅 URL 해석 — SiteSetting(DB, 관리자 설정) 우선 → 없으면 env 폴백(기존 동작 보존).
 // 어드민이 재배포 없이 웹훅 채널을 교체/로테이션할 수 있게 한다. env 폴백이라 미설정 시 기존과 동일.
 
-export type WebhookKind = "gallery" | "ops" | "general";
+export type WebhookKind = "gallery" | "ops" | "general" | "chat";
 
 export const WEBHOOK_SETTING_KEY: Record<WebhookKind, string> = {
   gallery: "webhook_gallery",
   ops: "webhook_ops",
   general: "webhook_general",
+  chat: "webhook_chat",
 };
 
 const ENV_CHAIN: Record<WebhookKind, string[]> = {
   gallery: ["DISCORD_GALLERY_WEBHOOK_URL", "DISCORD_WEBHOOK_URL"],
   ops: ["DISCORD_OPS_WEBHOOK_URL", "DISCORD_WEBHOOK_URL"],
   general: ["DISCORD_WEBHOOK_URL"],
+  // 채팅 브릿지는 전용 채널 웹훅만 사용(general 폴백 없음 — 미설정 시 릴레이를 조용히 끔).
+  chat: ["DISCORD_CHAT_WEBHOOK_URL"],
 };
 
 function envUrl(kind: WebhookKind): string | null {
@@ -43,7 +46,7 @@ export async function resolveWebhookUrl(kind: WebhookKind): Promise<string | nul
 export async function getWebhookConfigStatus(): Promise<
   Record<WebhookKind, { db: boolean; env: boolean; dbValue: string }>
 > {
-  const kinds: WebhookKind[] = ["gallery", "ops", "general"];
+  const kinds: WebhookKind[] = ["gallery", "ops", "general", "chat"];
   const out = {} as Record<WebhookKind, { db: boolean; env: boolean; dbValue: string }>;
   for (const k of kinds) {
     let dbValue = "";

@@ -1,5 +1,6 @@
 import { cookies } from 'next/headers'
 import { prisma } from '@/lib/prisma'
+import type { Prisma } from '@prisma/client'
 import MainLandingClient from './MainLandingClient'
 import { verifySession } from '@/lib/session'
 
@@ -24,7 +25,7 @@ export default async function Home() {
     where: { key: 'FEATURED_CREATORS' }
   })
 
-  const whereClause: any = {
+  const whereClause: Prisma.ProfileWhereInput = {
     portfolios: {
       is_published: true
     }
@@ -56,7 +57,7 @@ export default async function Home() {
     orderBy: {
       created_at: 'desc'
     }
-  }) as any[]
+  })
 
   // 3. 만약 추천 크리에이터 순서 리스트가 활성화되어 있다면, 해당 어드민 지정 설정 순서대로 정밀 정렬
   if (featuredList.length > 0) {

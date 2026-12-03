@@ -1,11 +1,14 @@
 'use server'
 
+import { parseSnsSettings } from '@/types/portfolio'
+
 import { prisma } from '@/lib/prisma'
 import { revalidatePath } from 'next/cache'
 import { requireAuth } from '@/lib/server-auth'
 import { cookies, headers } from 'next/headers'
 import { signSession } from '@/lib/session'
 import { PRIVACY_POLICY_VERSION } from '@/lib/privacy-policy'
+import { normalizePortfolioTemplate } from '@/lib/portfolioTemplates'
 
 function parseThemeDesignConfig(themeBgEffect: string | null | undefined) {
   let effect = 'none'
@@ -82,7 +85,8 @@ export async function updateProfileAction(formData: FormData) {
   
   const themeBgColorInput = formData.get('theme_bg_color')
   const themeBgEffectInput = formData.get('theme_bg_effect')
-  
+  const templateInput = formData.get('template')
+
   const snsSettingsRaw = formData.get('sns_settings') as string
   
   // Update profiles table.
@@ -125,6 +129,14 @@ export async function updateProfileAction(formData: FormData) {
     finalThemeBgEffect = existing.theme_bg_effect || 'none|card:sharp|section:sharp|image:sharp|gap:24'
   }
 
+  // 3. 레이아웃 템플릿 결정
+  //    폼에 필드가 없는 호출 경로(다른 폼이 이 액션을 재사용하는 경우)에서 기존 선택이 초기화되지
+  //    않도록, 값이 실제로 넘어왔을 때만 교체한다 — theme_bg_color 와 같은 보존 규칙.
+  //    normalize 로 허용 목록 밖 값은 기본 템플릿으로 접는다(임의 문자열이 DB에 눌러앉지 않게).
+  const finalTemplate = templateInput !== null
+    ? normalizePortfolioTemplate(templateInput as string)
+    : normalizePortfolioTemplate(existing?.template)
+
   const portfolioData = {
     headline: headline,
     about_text: aboutText,
@@ -137,6 +149,7 @@ export async function updateProfileAction(formData: FormData) {
     footer_subtitle: footerSubtitle,
     theme_bg_color: finalThemeBgColor,
     theme_bg_effect: finalThemeBgEffect,
+    template: finalTemplate,
     sns_settings: snsSettingsRaw || '{}'
   }
 
@@ -212,7 +225,7 @@ export async function updateSubdomainAction(currentSubdomain: string, newSubdoma
   let authCreatorId: string
   try {
     authCreatorId = await requireAuth(currentSubdomain)
-  } catch (error) {
+  } catch {
     return { error: '권한이 없거나 만료되었습니다. 다시 로그인해 주세요.' }
   }
 
@@ -300,12 +313,7 @@ export async function updatePeersBadgePositionAction(creatorName: string, x: num
     where: { creator_id: authCreatorId }
   })
 
-  let snsSettings: any = { discord: true, twitter: true, youtube: true, instagram: true, patreon: false, recommended_creators: [] }
-  if (existing?.sns_settings) {
-    try {
-      snsSettings = typeof existing.sns_settings === 'string' ? JSON.parse(existing.sns_settings) : existing.sns_settings
-    } catch (e) {}
-  }
+  const snsSettings = parseSnsSettings(existing?.sns_settings, { discord: true, twitter: true, youtube: true, instagram: true, patreon: false, recommended_creators: [] })
 
   const updatedSettings = {
     ...snsSettings,

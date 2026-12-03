@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import Image from 'next/image';
 import { PreviewCard, PreviewCardTrigger, PreviewCardPanel } from './preview-card';
 import { ExternalLink } from 'lucide-react';
 
@@ -17,11 +18,11 @@ const getSafeHostname = (urlStr: string) => {
     if (urlStr.startsWith('http://') || urlStr.startsWith('https://')) {
       return new URL(urlStr).hostname;
     }
-  } catch (e) {}
+  } catch {}
   try {
     const match = urlStr.match(/^(?:https?:\/\/)?(?:www\.)?([^\/:]+)/i);
     if (match && match[1]) return match[1];
-  } catch (err) {}
+  } catch {}
   return urlStr || 'Link';
 };
 
@@ -87,12 +88,12 @@ export function PreviewLinkCard({ href, children, className, asChild = false }: 
           <div className="flex flex-col text-sm">
             {metadata.image && (
               <div className="w-full h-[160px] relative overflow-hidden bg-neutral-100 dark:bg-neutral-900 border-b border-neutral-200 dark:border-neutral-800">
-                <img src={metadata.image} alt={metadata.title || ''} className="w-full h-full object-cover" />
+                <Image unoptimized fill sizes="320px" src={metadata.image} alt={metadata.title || ''} className="w-full h-full object-cover" />
               </div>
             )}
             <div className="p-4 flex flex-col gap-1.5">
               <div className="flex items-center gap-2">
-                {metadata.favicon && <img src={metadata.favicon} alt="" className="w-4 h-4 rounded-sm" />}
+                {metadata.favicon && <Image unoptimized width={16} height={16} src={metadata.favicon} alt="" className="w-4 h-4 rounded-sm" />}
                 <span className="text-xs font-semibold text-neutral-500 dark:text-neutral-400 truncate">
                   {safeHostname}
                 </span>

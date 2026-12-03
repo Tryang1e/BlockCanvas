@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { prisma } from "@/lib/prisma";
-import { exchangeCodeForPatreonMembership } from "@/lib/patreonOAuth";
+import { exchangeCodeForPatreonMembership, patreonTierFromCents } from "@/lib/patreonOAuth";
 import { grantPatreonSubscription } from "@/lib/patreonGrant";
-import { verifySession } from "@/lib/session";
+import { sessionProfile } from "@/lib/server-auth";
 import { oauthRedirectUri, publicUrl, mainSiteUrl, creatorUrl } from "@/lib/publicUrl";
 
 /**
@@ -38,12 +38,10 @@ export async function GET(req: NextRequest) {
     const redirectUri = oauthRedirectUri(req, "/api/auth/patreon/callback");
     const membership = await exchangeCodeForPatreonMembership(code, redirectUri);
 
-    const currentName = verifySession(cookieStore.get("session")?.value);
+    const me = await sessionProfile();
 
     // ── 로그인 상태: 현재 Profile 에 Patreon 연결 ──
-    if (currentName) {
-      const me = await prisma.profile.findUnique({ where: { creator_name: currentName.toLowerCase() } });
-      if (me) {
+    if (me) {
         const owner = await prisma.profile.findFirst({ where: { patreon_user_id: membership.userId } });
         if (owner && owner.id !== me.id) {
           return clear(
@@ -59,13 +57,16 @@ export async function GET(req: NextRequest) {
         // 실패를 삼키고 sub=1 로 보내면 UI 가 '구독 적용됨' 거짓 표시를 하게 된다.
         if (membership.isActivePatron) {
           try {
+            // 후원 금액으로 티어 판정 — Lite($1.5 등)=라이트 구독 / 그 이상=프리미엄(PATREON_PREMIUM_MIN_CENTS).
+            const tier = patreonTierFromCents(membership.entitledCents);
+            // 청구일을 함께 넘긴다 — 웹훅과 동일한 멱등 키라 '실제 새 결제일 때만' 가산된다(주기 게이트는 폴백).
             await grantPatreonSubscription({
               id: me.id,
               creator_name: me.creator_name,
               minecraft_uuid: me.minecraft_uuid,
               role: me.role,
-            });
-            return clear(NextResponse.redirect(conn(me.creator_name, "?connected=patreon&sub=1")));
+            }, tier, membership.lastChargeDate);
+            return clear(NextResponse.redirect(conn(me.creator_name, `?connected=patreon&sub=1&tier=${tier}`)));
           } catch (e) {
             // 연결(patreon_user_id)은 이미 됐지만 구독 부여만 실패 — 재연결 시 멱등 재시도됨(subscriptionUntilAtLeast).
             console.error("Patreon grant error:", e instanceof Error ? e.message : String(e));
@@ -74,8 +75,6 @@ export async function GET(req: NextRequest) {
         }
         // 연결됐지만 활성 후원자가 아님 — 후원 후 다시 연결하면 구독이 적용됨을 UI 가 안내.
         return clear(NextResponse.redirect(conn(me.creator_name, "?connected=patreon&sub=0")));
-      }
-      // me 가 없으면(세션 stale) 아래 비로그인 안내로 폴백
     }
 
     // ── 비로그인: Patreon 은 연결 전용 — 계정 생성/로그인 모두 하지 않는다. ──

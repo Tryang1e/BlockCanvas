@@ -26,12 +26,11 @@ function isAllowedIframeSrc(src: string): boolean {
 // isomorphic-dompurify 싱글톤에 훅을 1회만 등록한다 (HMR/다중 import 안전).
 const hookFlag = globalThis as unknown as { __bcIframeHook?: boolean }
 if (!hookFlag.__bcIframeHook) {
-  ;(DOMPurify as any).addHook('uponSanitizeElement', (node: any, data: any) => {
+  DOMPurify.addHook('uponSanitizeElement', (node, data) => {
     if (data && data.tagName === 'iframe') {
-      const src = (node.getAttribute && node.getAttribute('src')) || ''
+      const src = 'getAttribute' in node && typeof node.getAttribute === 'function' ? node.getAttribute('src') || '' : ''
       if (!isAllowedIframeSrc(src)) {
-        if (typeof node.remove === 'function') node.remove()
-        else if (node.parentNode) node.parentNode.removeChild(node)
+        node.parentNode?.removeChild(node)
       }
     }
   })
@@ -44,8 +43,8 @@ if (!hookFlag.__bcIframeHook) {
  * @param extraAttrs 추가로 허용할 속성 (예: HTMLRenderer의 data-* 커스텀 속성)
  */
 export function sanitizeRichHtml(html: string, extraAttrs: string[] = []): string {
-  return (DOMPurify as any).sanitize(html || '', {
+  return DOMPurify.sanitize(html || '', {
     ADD_TAGS: ['iframe'],
     ADD_ATTR: ['allow', 'allowfullscreen', 'frameborder', 'scrolling', ...extraAttrs],
-  }) as string
+  })
 }

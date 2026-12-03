@@ -1,5 +1,8 @@
 'use client'
 
+import { useHydrated } from '@/lib/client-state'
+import type { ViewerProfile } from '@/types/portfolio'
+
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import Link from 'next/link'
 import Image from 'next/image'
@@ -17,6 +20,7 @@ import UserSidebar from '@/components/layout/UserSidebar'
 import InfiniteMarquee from '@/components/ui/InfiniteMarquee'
 import PixelDissolve from '@/components/ui/PixelDissolve'
 import BlockImage from '@/components/ui/BlockImage'
+import styles from './ExploreClient.module.css'
 
 if (typeof window !== 'undefined') {
   gsap.registerPlugin(Flip, ScrollTrigger, DrawSVGPlugin, Physics2DPlugin, CustomEase, CustomWiggle)
@@ -105,7 +109,7 @@ interface ExploreClientProps {
   initialProjects: FeedProject[]
   initialWipLogs: WipLogWithProfile[]
   categories: Category[]
-  userProfile: any
+  userProfile: ViewerProfile | null
 }
 
 // Clean title helper to strip [SIZE:...] tags
@@ -172,7 +176,7 @@ const getFirstImageFromContent = (contentStr: string | null): string | null => {
         }
       }
     }
-  } catch (e) {
+  } catch {
     // 3. Fallback regex to parse raw HTML strings for any img tag
     const imgRegex = /<img[^>]+src=["']([^"']+)["']/i
     const match = contentStr.match(imgRegex)
@@ -286,7 +290,7 @@ function FeedCard({
 
   return (
     <div
-      className={`explore-reveal group relative flex flex-col space-y-3 ${featured ? 'md:col-span-2' : ''}`}
+      className={`explore-reveal group relative flex flex-col space-y-3 ${styles.feedCard} ${featured ? 'md:col-span-2' : ''}`}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       onFocus={() => setHovered(true)}
@@ -305,9 +309,9 @@ function FeedCard({
         href={projectUrl}
         target="_blank"
         rel="noopener noreferrer"
-        className={`bc-cropmark relative ${featured ? 'aspect-[16/9]' : 'aspect-[4/3]'} rounded-[24px] bg-neutral-900 border border-neutral-200/80 group-hover:border-black group-hover:shadow-[0_20px_40px_rgba(0,0,0,0.05)] transition-all duration-500 select-none block`}
+        className={`bc-cropmark ${styles.projectFrame} relative ${featured ? 'aspect-[16/9]' : 'aspect-[4/3]'} bg-neutral-900 border border-neutral-200/80 select-none block`}
       >
-        <div className="absolute inset-0 rounded-[24px] overflow-hidden">
+        <div className="absolute inset-0 rounded-[16px] overflow-hidden">
         {(() => {
           const projectThumbnail = project.thumbnail_url || getFirstImageFromContent(project.content)
           if (projectThumbnail) {
@@ -317,7 +321,7 @@ function FeedCard({
                 alt={cleanTitle}
                 blurDataURL={project.blur_data_url}
                 nextImage
-                className="object-cover group-hover:scale-[1.04] transition-transform duration-700 brightness-95"
+                className="object-cover motion-safe:group-hover:scale-[1.035] motion-safe:group-focus-within:scale-[1.035] transition-transform duration-700 motion-reduce:transition-none brightness-95"
               />
             )
           }
@@ -346,19 +350,19 @@ function FeedCard({
         >
           <div className="px-4 py-2 bg-white/90 backdrop-blur-md rounded-full shadow-lg text-[9px] font-black tracking-widest text-black flex items-center gap-1">
             <span>상세 작품 보기</span>
-            <ArrowUpRight size={10} />
+            <ArrowUpRight size={10} className={styles.linkArrow} />
           </div>
         </div>
         </div>
       </a>
 
-      <div className="flex items-start justify-between px-1 text-left">
+      <div className={`${styles.projectMeta} flex items-start justify-between px-1 text-left`}>
         <div className="space-y-1.5 flex-1 min-w-0 pr-4">
           <a
             href={projectUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className={`font-bold text-neutral-900 hover:text-[#3b82f6] leading-tight block tracking-tight transition-colors ${
+            className={`${styles.projectTitle} font-bold text-neutral-900 leading-tight block tracking-tight transition-colors ${
               featured ? 'text-2xl md:text-[28px] font-extrabold line-clamp-2 break-keep' : 'text-[14px] truncate'
             }`}
           >
@@ -436,11 +440,35 @@ export default function ExploreClient({
   const [activeInitial, setActiveInitial] = useState<string | null>(null)
   const [searchFocused, setSearchFocused] = useState(false)
 
-  const [baseDomain, setBaseDomain] = useState('craftopia.work')
-  const [protocol, setProtocol] = useState('https:')
+  const hydrated = useHydrated()
+  const host = hydrated ? window.location.host : 'craftopia.work'
+  const protocol = hydrated ? window.location.protocol : 'https:'
+  const parts = host.split('.')
+  const baseDomain = host.includes('localhost') || host.includes('127.0.0.1')
+    ? `localhost${hydrated && window.location.port ? `:${window.location.port}` : ''}`
+    : parts.length >= 3 ? parts.slice(1).join('.') : host
 
   // 결과 그리드 스태거 리빌 스코프
   const contentRef = useRef<HTMLElement>(null)
+  const introRef = useRef<HTMLElement>(null)
+  const lastRevealSearchRef = useRef(searchTerm)
+
+  useEffect(() => {
+    const intro = introRef.current
+    if (!intro) return
+    const media = gsap.matchMedia(intro)
+    media.add('(prefers-reduced-motion: no-preference)', () => {
+      gsap.fromTo(intro.querySelectorAll('[data-explore-intro]'), { opacity: 0, y: 12 }, {
+        opacity: 1,
+        y: 0,
+        duration: 0.55,
+        stagger: 0.07,
+        ease: 'power3.out',
+        clearProps: 'opacity,transform',
+      })
+    })
+    return () => media.revert()
+  }, [])
 
   // ── FLIP 레이아웃 모핑 캡처 — 필터/정렬/탭 클릭 시 상태 변경 "직전" 레이아웃을 잡아두고
   //    렌더 후 layout effect에서 Flip.from으로 모핑한다(검색 타이핑은 캡처하지 않음 → 기존 리빌 유지)
@@ -463,23 +491,6 @@ export default function ExploreClient({
   const wipLinePathRef = useRef<SVGPathElement>(null)
   const wipCapPathRef = useRef<SVGPathElement>(null)
 
-  // Determine host and protocol dynamically on mount
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const host = window.location.host
-      setProtocol(window.location.protocol)
-      if (host.includes('localhost') || host.includes('127.0.0.1')) {
-        setBaseDomain('localhost:3000')
-      } else {
-        const parts = host.split('.')
-        if (parts.length >= 3) {
-          setBaseDomain(parts.slice(1).join('.'))
-        } else {
-          setBaseDomain(host)
-        }
-      }
-    }
-  }, [])
 
   // 실시간 검색 + 정렬 (작품 / 크리에이터 / WIP). 키워드는 공백 기준 다중 토큰으로 모두 포함되어야 매칭(AND).
   // ⚠useMemo 파생값이어야 한다: useEffect+state로 하면 정렬 변경이 "한 렌더 늦게" 반영되어
@@ -538,54 +549,73 @@ export default function ExploreClient({
     return attachMagnetic(document.querySelectorAll('.magnetic-target'))
   }, [activeTab, filteredProjects, filteredCreators, filteredWipLogs, activeInitial])
 
-  // 탭/필터 등 의도적인 액션 시에만 반응 (검색 타이핑에는 반응하지 않음).
-  // setWithFlip으로 캡처된 직전 레이아웃이 있으면 FLIP 모핑, 없으면(첫 마운트 등) 기존 스태거 리빌.
+  // 정렬/탭은 FLIP이 카드 transform을 전담한다. 첫 방문은 화면에 들어온 카드만 리빌한다.
+  // 검색 입력은 즉시 반영하고 기존 스크롤 트리거만 정리해 입력마다 결과가 깜빡이지 않게 한다.
   useIsoLayoutEffect(() => {
     if (typeof window === 'undefined') return
     const root = contentRef.current
     if (!root) return
     const captured = flipStateRef.current
     flipStateRef.current = null // 1회성 소비
+    const searchChanged = lastRevealSearchRef.current !== searchTerm
+    lastRevealSearchRef.current = searchTerm
 
     const items = root.querySelectorAll('.explore-reveal')
-    if (!items.length) return
+    if (!items.length || searchChanged) return
 
-    // 모션 최소화 사용자는 리빌/모핑 생략 = 즉시 전환(전역 CSS 규칙은 GSAP 트윈을 못 막으므로 명시 가드)
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const media = gsap.matchMedia(root)
+    let pendingCapture = captured
+    media.add('(prefers-reduced-motion: no-preference)', () => {
+      const animations: gsap.core.Animation[] = []
+      const triggers: ScrollTrigger[] = []
+      const previousLayout = pendingCapture
+      pendingCapture = null
 
-    if (captured) {
-      // FLIP: 이전 레이아웃 → 현재 레이아웃 모핑.
-      // absolute:true는 리드 카드(md:col-span-2)·디바이더 밴드(col-span-full)를 흐름에서 빼내
-      // 그리드 스팬이 무너지고 남은 카드 위치 계산이 틀어지므로 in-flow(transform) 방식을 쓴다.
-      const anim = Flip.from(captured, {
-        targets: items,
-        duration: 0.5,
-        ease: 'power3.inOut',
-        stagger: 0.02,
-        onEnter: (els) =>
-          gsap.fromTo(
-            els,
-            { opacity: 0, scaleY: 0.85, transformOrigin: '50% 100%' },
-            { opacity: 1, scaleY: 1, duration: 0.45, ease: 'back.out(1.7)', clearProps: 'opacity,transform' }
-          ),
-        onLeave: (els) => gsap.to(els, { opacity: 0, duration: 0.2 }),
-        // 인라인 transform이 잔류하면 hover:-translate-y 클래스를 영구히 덮어쓰므로 완료 즉시 청소
-        onComplete: () => gsap.set(items, { clearProps: 'transform,opacity' }),
-      })
-      return () => { anim.kill(); gsap.set(items, { clearProps: 'transform,opacity' }) }
-    }
-
-    const tween = gsap.fromTo(
-      items,
-      { opacity: 0, y: 22 },
-      {
-        opacity: 1, y: 0, duration: 0.5, ease: 'power3.out', stagger: 0.04, overwrite: 'auto',
-        // 인라인 transform이 잔류하면 카드의 hover:-translate-y 클래스를 영구히 덮어쓰므로 완료 즉시 청소
-        onComplete: () => gsap.set(items, { clearProps: 'transform,opacity' }),
+      if (previousLayout) {
+        // Keep grid-spanning cards in flow; only this FLIP branch may transform them.
+        animations.push(Flip.from(previousLayout, {
+          targets: items,
+          duration: 0.45,
+          ease: 'power3.inOut',
+          stagger: 0.025,
+          onEnter: (elements) => {
+            const tween = gsap.fromTo(elements, { opacity: 0, y: 16 }, {
+              opacity: 1, y: 0, duration: 0.4, ease: 'power3.out', clearProps: 'opacity,transform',
+            })
+            animations.push(tween)
+            return tween
+          },
+          onLeave: (elements) => {
+            const tween = gsap.to(elements, { opacity: 0, duration: 0.18 })
+            animations.push(tween)
+            return tween
+          },
+          onComplete: () => gsap.set(items, { clearProps: 'transform,opacity' }),
+        }))
+      } else {
+        gsap.set(items, { opacity: 0, y: 20 })
+        triggers.push(...ScrollTrigger.batch(items, {
+          start: 'top 94%',
+          once: true,
+          interval: 0.08,
+          batchMax: 3,
+          onEnter: (batch) => {
+            animations.push(gsap.to(batch, {
+              opacity: 1, y: 0, duration: 0.55, stagger: 0.055,
+              ease: 'power3.out', overwrite: 'auto', clearProps: 'transform,opacity',
+            }))
+          },
+        }))
       }
-    )
-    return () => { tween.kill(); gsap.set(items, { clearProps: 'transform,opacity' }) }
-  }, [activeTab, sortBy, creatorSort, activeInitial])
+
+      return () => {
+        triggers.forEach((trigger) => trigger.kill())
+        animations.forEach((animation) => animation.kill())
+        gsap.set(items, { clearProps: 'transform,opacity' })
+      }
+    })
+    return () => media.revert()
+  }, [activeTab, sortBy, creatorSort, activeInitial, searchTerm])
 
   // ── WIP 타임라인: 픽셀 스텝 라인 DrawSVG 스크롤 드로잉 + 도트 팝 ─────────────
   // 타임라인은 탭 전환 시 언마운트되지만, 이펙트 정리(activeTab dep)가 먼저 트리거/트윈을 전부 kill한다.
@@ -713,10 +743,10 @@ export default function ExploreClient({
     return (
       <div
         key={creator.id}
-        className="explore-reveal group bc-cropmark relative bg-white border border-neutral-200/80 rounded-[32px] flex flex-col hover:border-black hover:shadow-[0_30px_60px_rgba(0,0,0,0.06)] transition-all duration-500 hover:-translate-y-1.5"
+        className={`explore-reveal group bc-cropmark ${styles.creatorCard} relative bg-white border border-neutral-200/80 rounded-[20px] flex flex-col`}
       >
         {/* 루트의 overflow-hidden을 제거(크롭마크가 바깥에 그려져야 함)하면서 모서리 클리핑은 자식이 담당 */}
-        <div className="h-52 bg-neutral-100 flex gap-1 p-1 shrink-0 relative overflow-hidden rounded-t-[32px]">
+        <div className="h-52 bg-neutral-100 flex gap-1 p-1 shrink-0 relative overflow-hidden rounded-t-[20px]">
           {projects.length >= 3 ? (
             <div className="w-full h-full flex gap-1 rounded-t-[26px] overflow-hidden">
               <div className="w-2/3 h-full relative overflow-hidden bg-neutral-200">
@@ -786,7 +816,7 @@ export default function ExploreClient({
           )}
         </div>
 
-        <div className="p-6 flex flex-col flex-1 relative bg-white rounded-b-[32px]">
+        <div className="p-6 flex flex-col flex-1 relative bg-white rounded-b-[20px]">
           <div className="flex items-center gap-3 mb-4 text-left">
             <div className="relative w-11 h-11 rounded-full border-2 border-neutral-100 bg-white overflow-hidden shadow-sm shrink-0">
               <Image
@@ -834,10 +864,10 @@ export default function ExploreClient({
               href={portfolioUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="text-[10px] font-black text-black hover:text-[#3b82f6] flex items-center gap-1 group/link magnetic-target"
+              className="text-[11px] font-bold text-neutral-900 hover:text-neutral-600 flex items-center gap-1.5 group/link magnetic-target"
             >
               <span>포트폴리오 방문</span>
-              <ArrowUpRight size={11} className="group-hover/link:translate-x-0.5 group-hover/link:-translate-y-0.5 transition-transform" />
+              <ArrowUpRight size={13} className="motion-safe:group-hover/link:translate-x-0.5 motion-safe:group-hover/link:-translate-y-0.5 transition-transform motion-reduce:transition-none" />
             </a>
           </div>
         </div>
@@ -846,13 +876,13 @@ export default function ExploreClient({
   }
 
   return (
-    <div className="min-h-screen bg-[#FAF9F5] text-neutral-900 font-sans transition-colors duration-500 pb-24">
+    <div className={`${styles.page} min-h-screen bg-[#FAF9F5] text-neutral-900 font-sans pb-24`}>
       {/* Grid lines background */}
       <div className="absolute inset-0 bg-[linear-gradient(to_right,#E2E2D933_1px,transparent_1px),linear-gradient(to_bottom,#E2E2D933_1px,transparent_1px)] bg-[size:40px_40px] pointer-events-none" />
 
       {/* Main Platform Header */}
       <header className="sticky top-0 z-50 bg-[#FAF9F5]/90 backdrop-blur-md border-b border-neutral-200/40 py-5 w-full">
-        <div className="max-w-[1440px] mx-auto px-6 md:px-12 flex items-center justify-between">
+        <div className="max-w-[1440px] mx-auto px-6 md:px-12 flex flex-wrap gap-4 items-center justify-between">
           <Link href="/" className="flex items-center gap-3 group">
             <div className="relative w-5 h-5 transition-transform duration-500 group-hover:rotate-90">
               <Image src="/logo_icon.png" alt="BlockCanvas Logo" fill className="object-contain" />
@@ -867,7 +897,11 @@ export default function ExploreClient({
             />
           </Link>
 
-          <div className="flex items-center gap-6">
+          <div className="flex items-center gap-4 sm:gap-6">
+            <nav aria-label="주요 메뉴" className={styles.headerNav}>
+              <Link href="/explore" aria-current="page">Explore</Link>
+              <Link href="/gallery">Blueprint</Link>
+            </nav>
             {userProfile && (
               <UserSidebar
                 userName={userProfile.display_name || userProfile.creator_name}
@@ -882,27 +916,36 @@ export default function ExploreClient({
       </header>
 
       {/* Main Combined Content Frame */}
-      <div className="max-w-[1440px] mx-auto px-6 md:px-12 pt-10 relative z-10">
+      <div className="max-w-[1440px] mx-auto px-6 md:px-12 pt-10 md:pt-14 relative z-10">
         
         {/* 단일 컬럼 — 상단 큰 검색 + 가로 탭 */}
         <div>
+
+          <section ref={introRef} className={styles.discoveryHeader} aria-labelledby="explore-heading">
+            <div className={styles.introRow}>
+              <div data-explore-intro className={styles.introCopy}>
+                <h1 id="explore-heading">Explore<span>.</span></h1>
+                <p>크리에이터의 작품과 작업 과정을 만나보세요.</p>
+              </div>
 
           {/* 🔍 Prominent Search Bar — 페이지 최상단, 누구나 바로 발견.
               포커스 추적은 래퍼에서 relatedTarget 포함 검사로 처리(FeedCard와 동일 패턴) —
               기존 setTimeout(150) 방식은 Tab으로 제안 링크에 포커스를 옮기면 드롭다운이 먼저 닫혀
               키보드로는 '크리에이터 바로가기'를 실행할 수 없었다 */}
           <div
-            className="relative mb-5 max-w-3xl mx-auto"
+            data-explore-intro
+            className={styles.search}
             onFocus={() => setSearchFocused(true)}
             onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setSearchFocused(false) }}
           >
-            <Search className="absolute left-5 top-1/2 -translate-y-1/2 h-5 w-5 text-neutral-400 pointer-events-none" />
+            <Search className={styles.searchIcon} aria-hidden="true" size={19} />
             <input
               type="text"
-              placeholder="크리에이터·작품 검색 — 이름, 아이디, 작품명까지 한 번에"
+              aria-label="크리에이터와 작품 검색"
+              placeholder="크리에이터·작품 검색"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full pl-14 pr-12 py-4 text-sm font-semibold bg-white border border-neutral-200 rounded-2xl shadow-[0_10px_40px_rgba(0,0,0,0.04)] focus:outline-none focus:border-black focus:shadow-[0_12px_44px_rgba(0,0,0,0.08)] transition-all"
+              className={styles.searchInput}
             />
             {searchTerm && (
               <button
@@ -916,7 +959,7 @@ export default function ExploreClient({
 
             {/* 자동완성: 일치하는 크리에이터 바로가기 */}
             {searchFocused && creatorSuggestions.length > 0 && (
-              <div className="absolute left-0 right-0 top-full mt-2 z-50 bg-white border border-neutral-200 rounded-2xl shadow-[0_20px_50px_rgba(0,0,0,0.14)] overflow-hidden">
+              <div className="absolute left-0 right-0 top-full mt-2 z-50 bg-white border border-neutral-200 rounded-xl shadow-[0_16px_40px_rgba(0,0,0,0.10)] overflow-hidden">
                 <div className="px-4 py-2 text-[10px] font-black uppercase tracking-wider text-neutral-400 border-b border-neutral-100">
                   크리에이터 바로가기
                 </div>
@@ -941,9 +984,9 @@ export default function ExploreClient({
               </div>
             )}
           </div>
+            </div>
 
-          {/* 가로 탭 pill */}
-          <div className="flex flex-wrap items-center justify-center gap-2 mb-10">
+          <nav data-explore-intro aria-label="탐색 보기" className={styles.tabs}>
             {([
               { key: 'feed', label: '최신 작품', icon: Compass },
               { key: 'wip', label: '진행 중 (WIP)', icon: Activity },
@@ -951,44 +994,35 @@ export default function ExploreClient({
             ] as const).map(({ key, label, icon: Icon }) => (
               <button
                 key={key}
+                type="button"
+                aria-pressed={activeTab === key}
                 onClick={() => setWithFlip(() => setActiveTab(key))}
-                className={`flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-bold transition-all magnetic-target ${
-                  activeTab === key
-                    ? 'bg-black text-white shadow-md'
-                    : 'bg-white border border-neutral-200 text-neutral-500 hover:text-black hover:border-neutral-400'
-                }`}
+                className={styles.tab}
               >
-                <Icon size={15} />
+                <Icon size={15} aria-hidden="true" />
                 <span>{label}</span>
               </button>
             ))}
-          </div>
+          </nav>
+          </section>
 
           {/* Content */}
           <main ref={contentRef} className="w-full">
             
-            {/* Header Title with Signature Red Dot */}
-            <div className="flex flex-col sm:flex-row sm:items-end justify-between mb-8 pb-5 border-b border-neutral-200/40 gap-4">
-              <div>
-                <h1 className="text-3xl md:text-4xl font-extrabold tracking-tight text-neutral-900 select-none">
-                  Explore<span className="text-[#FF424D]">.</span>
-                </h1>
-                <p className="text-xs text-neutral-500 font-medium mt-1.5">
-                  {activeTab === 'feed' ? (
-                    <>
-                      {/* 세리프 악센트는 리드 카드 바이라인 한 곳만 — 같은 뷰포트에 2곳이면 포인트가 희석됨 */}
-                      크리에이터들이 선보이는 하이엔드 최신 포트폴리오 컬렉션
-                    </>
-                  ) : activeTab === 'wip'
-                    ? '실시간으로 업로드되는 프로젝트 빌드 및 제작 현황'
-                    : '플랫폼에서 활동 중인 크리에이터 프로필 디렉토리'}
-                </p>
+            <div className={styles.resultsHeader}>
+              <div className={styles.resultsTitle}>
+                <h2>{activeTab === 'feed' ? '최신 작품' : activeTab === 'wip' ? '진행 중인 작업' : '크리에이터'}</h2>
+                <span aria-label="검색 결과 수">
+                  {activeTab === 'feed' ? filteredProjects.length : activeTab === 'wip' ? filteredWipLogs.length : visibleCreators.length}
+                </span>
               </div>
 
               {/* Sorting controls for Feed tab */}
               {activeTab === 'feed' && (
-                <div className="flex items-center gap-1 bg-neutral-100 border border-neutral-200/40 p-1 rounded-xl w-fit self-start sm:self-auto select-none">
+                <div className={styles.sortControl} aria-label="작품 정렬">
                   <button
+                    type="button"
+                    aria-pressed={sortBy === 'latest'}
                     onClick={() => setWithFlip(() => setSortBy('latest'))}
                     className={`px-3.5 py-1.5 text-[10px] font-black tracking-wider uppercase rounded-lg transition-all duration-300 magnetic-target ${
                       sortBy === 'latest'
@@ -999,6 +1033,8 @@ export default function ExploreClient({
                     최신순
                   </button>
                   <button
+                    type="button"
+                    aria-pressed={sortBy === 'popular'}
                     onClick={() => setWithFlip(() => setSortBy('popular'))}
                     className={`px-3.5 py-1.5 text-[10px] font-black tracking-wider uppercase rounded-lg transition-all duration-300 magnetic-target ${
                       sortBy === 'popular'
@@ -1013,8 +1049,10 @@ export default function ExploreClient({
 
               {/* Sorting controls for Creators tab */}
               {activeTab === 'creators' && (
-                <div className="flex items-center gap-1 bg-neutral-100 border border-neutral-200/40 p-1 rounded-xl w-fit self-start sm:self-auto select-none">
+                <div className={styles.sortControl} aria-label="크리에이터 정렬">
                   <button
+                    type="button"
+                    aria-pressed={creatorSort === 'latest'}
                     onClick={() => setWithFlip(() => setCreatorSort('latest'))}
                     className={`px-3.5 py-1.5 text-[10px] font-black tracking-wider uppercase rounded-lg transition-all duration-300 magnetic-target ${
                       creatorSort === 'latest'
@@ -1025,6 +1063,8 @@ export default function ExploreClient({
                     최신 합류순
                   </button>
                   <button
+                    type="button"
+                    aria-pressed={creatorSort === 'name'}
                     onClick={() => setWithFlip(() => setCreatorSort('name'))}
                     className={`px-3.5 py-1.5 text-[10px] font-black tracking-wider uppercase rounded-lg transition-all duration-300 magnetic-target ${
                       creatorSort === 'name'
@@ -1171,7 +1211,7 @@ export default function ExploreClient({
                         {/* Timeline point dot — 라인이 지나갈 때 ScrollTrigger로 팝(scale 0→1) */}
                         <div className="wip-dot absolute -left-[31px] md:-left-[39px] top-2.5 w-3.5 h-3.5 rounded-full bg-white border-[3px] border-neutral-900 group-hover:bg-[#FF424D] group-hover:border-[#FF424D] transition-colors duration-300" />
                         
-                        <div className="bg-white border border-neutral-200/80 rounded-[28px] p-6 md:p-8 shadow-[0_4px_24px_rgba(0,0,0,0.015)] hover:border-black hover:shadow-[0_20px_40px_rgba(0,0,0,0.03)] transition-all duration-500 relative flex flex-col md:flex-row gap-6 md:gap-8">
+                        <div className={`${styles.wipCard} bg-white border border-neutral-200/80 rounded-[18px] p-6 md:p-8 relative flex flex-col md:flex-row gap-6 md:gap-8`}>
                           
                           {/* Left text column */}
                           <div className="flex-1 space-y-4 text-left min-w-0">

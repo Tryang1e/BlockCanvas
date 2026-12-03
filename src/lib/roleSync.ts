@@ -1,8 +1,24 @@
 import { prisma } from "@/lib/prisma";
-import { lpGroupToRole, roleToLpGroup, hasFullVerification } from "@/lib/roles";
+import { lpGroupToRole, roleToLpGroup, hasFullVerification, ROLE_RANK } from "@/lib/roles";
+import { resolveSubGrantedRole } from "@/lib/subscription";
 import { setMinecraftLuckPermsGroup } from "@/lib/minecraft";
 import { evaluateQuota } from "@/lib/worldQuotaEnforcement";
 import { getEconomyConfig, deliverCoins } from "@/lib/economyConfig";
+import { minecraftUuidVariants } from "@/lib/minecraftUuid";
+
+/**
+ * 웹 role → 인게임 LuckPerms 그룹 푸시(best-effort). 구독 부여/만료처럼 "웹이 권위"인 역할 변경 뒤에 부른다.
+ * 미연동(uuid 없음)·매핑 없는 role 은 no-op. 실패는 로그만 남기고 삼킨다(웹 역할은 이미 유효).
+ * ⚠ 라이트/프리미엄 구독은 둘 다 LP `creator` 그룹으로 간다(인게임 혜택 동일 — 차이는 웹 포트폴리오뿐).
+ */
+export async function pushWebRoleToLp(minecraftUuid: string | null | undefined, role: string): Promise<void> {
+  if (!minecraftUuid) return;
+  const group = roleToLpGroup(role);
+  if (!group) return;
+  await setMinecraftLuckPermsGroup(minecraftUuid, group).catch((e) =>
+    console.warn("web→ingame role push 실패:", e instanceof Error ? e.message : String(e))
+  );
+}
 
 /**
  * LuckPerms 그룹 → 웹 role 런타임 동기화.
@@ -11,7 +27,10 @@ import { getEconomyConfig, deliverCoins } from "@/lib/economyConfig";
  * 규칙:
  *  - uuid 에 연동된 Profile 이 없으면 no-op (linked:false).
  *  - 매핑 불가 그룹(default 등) 은 변경 안 함 (reason:"unmapped-group").
- *  - LP 그룹을 단일 진실로 삼아 역할을 그대로 따른다(승급·강등·admin 강등 모두).
+ *  - LP 그룹을 단일 진실로 삼아 역할을 그대로 따른다(승급·강등 모두). 예외 2가지:
+ *    ① 특권 역할(admin·manager)은 이 경로로 부여/변경 금지(privileged-locked).
+ *    ② 구독 승격 역할(lite/creator, role_granted_by_sub)은 구독 활성 동안 강등하지 않음(sub-granted-role)
+ *       — 구독엔 전용 LP 그룹이 없어(라이트=builder) 접속 동기화가 결제 혜택을 지우면 안 된다.
  *    creator_name='admin' 슈퍼계정은 role 과 무관하게 어드민 접근이 보장돼(server-auth 바이패스) 잠기지 않음.
  *  - 변경 시 CreatorLog 감사 기록 + 쿼터 재평가(역할 변경 = 한도 변동 → 초과 시 잠금/해제 반영).
  */
@@ -19,9 +38,9 @@ export async function syncRoleFromLpGroup(
   uuid: string,
   group: string | null | undefined
 ): Promise<{ linked: boolean; changed: boolean; role?: string; reason?: string }> {
-  const profile = await prisma.profile.findUnique({
-    where: { minecraft_uuid: uuid },
-    select: { id: true, role: true, creator_name: true },
+  const profile = await prisma.profile.findFirst({
+    where: { minecraft_uuid: { in: minecraftUuidVariants(uuid) } },
+    select: { id: true, role: true, creator_name: true, role_granted_by_sub: true, subscription_until: true, lite_subscription_until: true },
   });
   if (!profile) return { linked: false, changed: false };
 
@@ -33,7 +52,7 @@ export async function syncRoleFromLpGroup(
   // 🔒 보안 천장(C-1): 이 경로는 공유 시크릿(MINECRAFT_API_SECRET)·인게임 LP 조작만으로
   // 트리거될 수 있으므로, 특권 역할(admin·manager)을 인게임 동기화로 부여(승격)하거나
   // 기존 특권 계정을 변경(강등/탈취)하는 것을 금지한다. 특권 역할 변경은 어드민 패널에서만
-  // 이뤄져야 한다(Discord 경로의 admin 보호와 대칭). 동기화 가능 역할은 user/creator/official 뿐.
+  // 이뤄져야 한다(Discord 경로의 admin 보호와 대칭). 동기화 가능 역할은 user/lite/creator/official 뿐.
   const current = (profile.role || "").toLowerCase();
   const PRIVILEGED = new Set(["admin", "manager"]);
   if (PRIVILEGED.has(mapped) || PRIVILEGED.has(current) || profile.creator_name === "admin") {
@@ -44,8 +63,37 @@ export async function syncRoleFromLpGroup(
     return { linked: true, changed: false, role: mapped };
   }
 
-  // LP = 단일 진실(단, 비특권 역할 user/creator/official 한정): 승급·강등 반영.
-  await prisma.profile.update({ where: { id: profile.id }, data: { role: mapped } });
+  // 🔒 LP 는 lite 와 creator 를 구분하지 못한다(둘 다 LP `creator` 그룹을 쓴다) → LP 를 근거로 한
+  // lite→creator 승격은 언제나 금지한다. 구독 표식이 없는 계정(관리자가 수동 지정한 lite)도 마찬가지 —
+  // 접속 한 번에 포트폴리오가 열리는 것을 막는다. creator 로 올리려면 어드민 패널에서 명시적으로 바꾼다.
+  if (current === "lite" && mapped === "creator") {
+    return { linked: true, changed: false, role: profile.role, reason: "lp-ambiguous-lite" };
+  }
+
+  // 🛡 구독이 역할의 권위(sub-as-authority): 구독으로 부여된 역할(lite/creator, role_granted_by_sub=true)이
+  // 활성인 동안에는 LP 그룹을 근거로 웹 역할을 바꾸지 않는다 — 어느 방향이든.
+  //   · 강등 차단: 결제한 혜택이 접속 한 번에 사라지는 사고 방지(구매는 LP 를 즉시 못 바꿀 수 있다).
+  //   · 승격 차단: 라이트(lite)와 프리미엄(creator)이 **같은 LP 그룹(creator)** 을 쓰므로, LP 를 그대로 받으면
+  //     라이트 구독자가 접속만으로 web creator 가 되어 포트폴리오가 열리는 에코 루프가 생긴다.
+  // 대신 LP 가 웹 역할과 어긋나 있으면 이 자리에서 되돌려 맞춘다(그랜트 시 푸시가 실패했던 경우의 자가치유).
+  // 만료 후 회수는 만료 스윕(subscriptionLifecycle)의 몫. 관리자 역할 변경은 어드민 패널 경로로.
+  const subProtected =
+    profile.role_granted_by_sub &&
+    resolveSubGrantedRole(profile.subscription_until, profile.lite_subscription_until) != null;
+  if (subProtected) {
+    const want = roleToLpGroup(current);
+    if (want && (group || "").toLowerCase() !== want.toLowerCase()) {
+      await pushWebRoleToLp(uuid, current);
+    }
+    return { linked: true, changed: false, role: profile.role, reason: "sub-granted-role" };
+  }
+
+  // LP = 단일 진실(단, 비특권 역할 user/lite/creator/official 한정): 승급·강등 반영.
+  // 구독 승격 계정이 상위 역할(official 등)로 유기적 승급되면 표식을 해제해 만료 스윕이 못 건드리게 한다.
+  await prisma.profile.update({
+    where: { id: profile.id },
+    data: { role: mapped, ...(profile.role_granted_by_sub ? { role_granted_by_sub: false } : {}) },
+  });
 
   await prisma.creatorLog
     .create({
@@ -80,7 +128,7 @@ export async function syncRoleFromDiscord(
   const target = (role || "").toLowerCase();
   const profile = await prisma.profile.findFirst({
     where: { discord_id: discordId },
-    select: { id: true, role: true, creator_name: true, minecraft_uuid: true },
+    select: { id: true, role: true, creator_name: true, minecraft_uuid: true, role_granted_by_sub: true, subscription_until: true, lite_subscription_until: true },
   });
   if (!profile) return { linked: false, changed: false };
 
@@ -99,7 +147,20 @@ export async function syncRoleFromDiscord(
     return { linked: true, changed: false, role: target };
   }
 
-  await prisma.profile.update({ where: { id: profile.id }, data: { role: target } });
+  // 🛡 구독 승격 보호(LP 경로와 대칭): 구독이 활성인 동안 Discord 역할 변경이 구독 역할(lite/creator)을
+  // 하위로 강등하지 않는다(디코 역할 정리가 결제 혜택을 지우는 사고 방지). 만료 회수는 스윕의 몫.
+  const subProtected =
+    profile.role_granted_by_sub &&
+    resolveSubGrantedRole(profile.subscription_until, profile.lite_subscription_until) != null;
+  if (subProtected && (ROLE_RANK[target] ?? 0) < (ROLE_RANK[current] ?? 0)) {
+    return { linked: true, changed: false, role: profile.role, reason: "sub-granted-role" };
+  }
+
+  // 구독 승격 계정이 상위 역할(official 등)로 유기적 승급되면 표식을 해제해 만료 스윕이 못 건드리게 한다.
+  await prisma.profile.update({
+    where: { id: profile.id },
+    data: { role: target, ...(profile.role_granted_by_sub ? { role_granted_by_sub: false } : {}) },
+  });
 
   await prisma.creatorLog
     .create({
@@ -144,8 +205,12 @@ export async function syncRoleFromDiscord(
  * 연동/인증 3경로가 모두 거쳐 가는 evaluateBuildAccess 상단에서 호출 → 어느 연동이 마지막이든 완료 순간 지급.
  *
  * 멱등성: signup_bonus_at 을 원자적(updateMany where null)으로 먼저 선점해 동시/중복 호출의 이중지급을 막는다.
- * deliverCoins 는 CMI 오프라인이어도 미전달 원장을 남겨 접속 시 flushPendingCoins 로 정산되므로,
- * 선점 후 지급이 실패해도 코인은 유실되지 않는다(다음 접속에 지급). best-effort — 실패는 로그만.
+ * 선점이 지급보다 앞서므로, 지급이 실패해도 "재시도할 흔적"이 남는지가 관건이다:
+ *  - 원장(CoinAward) 행이 남았으면(awarded>0) 미전달이어도 안전 — 접속(role-sync)·정산 스윕(sweepPendingCoins)이
+ *    마저 지급한다. CMI 는 아직 서버에 접속한 적 없는 유저에게 입금할 수 없어(409) 이 경로가 오히려 정상이다.
+ *  - 원장조차 못 남겼으면(awarded=0: 원장 생성 실패 / dailyEarnCap 소진) 재시도할 근거가 없으므로
+ *    선점을 되돌린다 — 안 그러면 보너스가 조용히 영구 소멸한다.
+ * best-effort — 실패는 로그만.
  */
 export async function maybeAwardSignupBonus(profileId: string): Promise<void> {
   const p = await prisma.profile.findUnique({
@@ -175,16 +240,23 @@ export async function maybeAwardSignupBonus(profileId: string): Promise<void> {
   if (claimed.count !== 1) return;
 
   try {
-    await deliverCoins({
+    const { awarded } = await deliverCoins({
       profileId: p.id,
       minecraftUuid: p.minecraft_uuid,
       amount: cfg.signupBonusCoin,
       source: "signup_verification",
       reason: "3종 인증 완료 보너스",
     });
+    // awarded=0 = 원장 행조차 안 남았다 → 어떤 정산 경로도 이 건을 못 찾는다. 선점을 되돌려 다음 기회에 재시도.
+    if (awarded === 0) {
+      await prisma.profile.updateMany({ where: { id: p.id }, data: { signup_bonus_at: null } });
+      console.warn(`가입 보너스 미기록(원장 없음) — 선점 롤백, 다음 기회에 재시도: ${p.creator_name}`);
+      return; // 지급된 게 없으니 아래 SIGNUP_BONUS 감사 로그도 남기지 않는다.
+    }
   } catch (e) {
-    // 지급 실패(예외)여도 deliverCoins 가 미전달 원장을 남겨 접속 시 정산됨 — 선점은 유지.
-    console.warn("가입 보너스 지급 실패(접속 시 정산 예정):", e instanceof Error ? e.message : String(e));
+    // 예외는 원장 생성 이후(awardCoins 네트워크 단계)에서만 난다 → 원장이 delivered=false 로 남아
+    // 접속(role-sync) 또는 정산 스윕이 마저 지급한다. 따라서 선점은 유지.
+    console.warn("가입 보너스 지급 실패(정산 대기):", e instanceof Error ? e.message : String(e));
   }
 
   await prisma.creatorLog

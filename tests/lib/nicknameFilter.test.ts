@@ -11,25 +11,17 @@ describe('validateNickname', () => {
     assert.equal(validateNickname('abc12').ok, true)        // 영문+숫자 5자
   })
 
-  test('길이 제한 (2 ~ 5자)', () => {
+  test('길이 제한 (2 ~ 15자)', () => {
     assert.equal(validateNickname('가').ok, false)            // 1자 미만
     assert.equal(validateNickname('가나').ok, true)           // 2자
-    assert.equal(validateNickname('가나다라마').ok, true)      // 5자
-    assert.equal(validateNickname('가나다라마바').ok, false)   // 6자 초과
-    assert.equal(NICK_MAX_LEN, 5)
+    assert.equal(NICK_MAX_LEN, 15)
   })
 
-  test('무조건 5자 이내 — 스크립트 무관 6자 이상 거부, 5자 정확히 허용', () => {
-    // 한글/영문/숫자/혼합 모두 코드포인트 5자 경계에서 동일하게 끊긴다.
-    assert.equal(validateNickname('abcde').ok, true)          // 영문 5자
-    assert.equal(validateNickname('abcdef').ok, false)        // 영문 6자
-    assert.equal(validateNickname('12345').ok, true)          // 숫자 5자
-    assert.equal(validateNickname('123456').ok, false)        // 숫자 6자
-    assert.equal(validateNickname('가나abc').ok, true)        // 혼합 5자
-    assert.equal(validateNickname('가나ab12').ok, false)      // 혼합 6자
-    assert.equal(validateNickname('가나다라마바사').ok, false) // 7자
-    // 공백 trim 후 5자 — trim 결과로 길이 측정(앞뒤 공백은 글자 수에 미포함)
-    assert.equal(validateNickname('  가나다라마  ').ok, true)
+  test('한글·영문·숫자·혼합 닉네임은 15자 허용, 16자 거부', () => {
+    for (const nick of ['가나다라마바사아자차카타파하가', 'abcdefghijklmno', '123456789012345', '가나다라마abcde12345']) {
+      assert.equal(validateNickname(`  ${nick}  `).nick, nick)
+      assert.equal(validateNickname(`${nick}1`).ok, false)
+    }
   })
 
   test('허용 문자셋 — 공백/특수문자/색상코드 거부', () => {

@@ -3,6 +3,7 @@ import type { Profile } from '@prisma/client'
 import { prisma } from './prisma'
 import { verifySessionFull } from './session'
 import { isSuperAdmin, isAdminPanelAccess } from './roles'
+import { authFailure, type ActionAuthFailure } from './authResult'
 
 /**
  * 현재 세션의 Profile 을 반환한다(없거나 무효화된 세션이면 null).
@@ -48,18 +49,29 @@ export async function resolveViewProfile(
   return { profile: targetProfile, readOnly: true }
 }
 
+/** tryAuth 결과 — 실패 사유를 구분해 호출부가 안내 문구를 고를 수 있게 한다. */
+export type AuthOutcome =
+  | { ok: true; creatorId: string }
+  | { ok: false; reason: 'session' | 'forbidden' | 'missing' }
+
 /**
- * 세션이 요청한 creatorName 과 일치(또는 관리자)하는지 확인한다. 무단접근 시 throw.
- * 안전한 DB 질의용 Profile ID 를 반환한다.
+ * requireAuth 의 비(非)throw 버전 — 실패를 사유별로 돌려준다.
+ *
+ *  - 'session'  : 세션 쿠키 없음/서명·만료 무효/token_version 불일치 → **재로그인이면 해결된다**
+ *  - 'forbidden': 세션은 유효하지만 남의 크리에이터 데이터 → 재로그인해도 해결되지 않는다
+ *  - 'missing'  : 대상 프로필 없음
+ *
+ * 사용자 편집 액션은 이걸 써서 실패를 결과로 돌려준다(throw 하면 클라이언트는 digest 만 받아
+ * 세션 만료인지 권한 문제인지 구분할 수 없다 → "저장 실패" 일반 문구밖에 못 띄운다).
  *
  * 세션 사용자(호출자)의 현재 token_version 과 토큰의 버전을 대조해, 비밀번호 변경/재설정으로
  * 무효화된 구 세션은 거부한다.
  */
-export async function requireAuth(creatorName: string): Promise<string> {
+export async function tryAuth(creatorName: string): Promise<AuthOutcome> {
   const cookieStore = await cookies()
   const full = verifySessionFull(cookieStore.get('session')?.value)
   if (!full) {
-    throw new Error('Unauthorized Access')
+    return { ok: false, reason: 'session' }
   }
   const session = full.name
   const creatorNameLower = creatorName.toLowerCase()
@@ -70,7 +82,7 @@ export async function requireAuth(creatorName: string): Promise<string> {
     select: { role: true, token_version: true },
   })
   if (!sessionProfileRow || sessionProfileRow.token_version !== full.version) {
-    throw new Error('Unauthorized Access')
+    return { ok: false, reason: 'session' }
   }
 
   // 셀프서비스 write 액션의 소유권 게이트. 어드민 바이패스는 최종관리자(admin)로만 제한한다 —
@@ -81,7 +93,7 @@ export async function requireAuth(creatorName: string): Promise<string> {
     session === 'admin' ||
     isSuperAdmin(sessionProfileRow.role)
   if (!isAuthorized) {
-    throw new Error('Unauthorized Access')
+    return { ok: false, reason: 'forbidden' }
   }
 
   const profile = await prisma.profile.findUnique({
@@ -89,8 +101,26 @@ export async function requireAuth(creatorName: string): Promise<string> {
     select: { id: true },
   })
   if (!profile) {
-    throw new Error('Profile not found')
+    return { ok: false, reason: 'missing' }
   }
 
-  return profile.id
+  return { ok: true, creatorId: profile.id }
+}
+
+/** tryAuth 실패 → 클라이언트가 코드로 분기할 수 있는 액션 결과. */
+export function authFailureResult(outcome: { reason: 'session' | 'forbidden' | 'missing' }): ActionAuthFailure {
+  if (outcome.reason === 'session') return authFailure('SESSION_EXPIRED')
+  if (outcome.reason === 'forbidden') return authFailure('FORBIDDEN')
+  return authFailure('NOT_FOUND')
+}
+
+/**
+ * 세션이 요청한 creatorName 과 일치(또는 관리자)하는지 확인한다. 무단접근 시 throw.
+ * 안전한 DB 질의용 Profile ID 를 반환한다. (실패를 결과로 받고 싶으면 tryAuth 를 쓸 것)
+ */
+export async function requireAuth(creatorName: string): Promise<string> {
+  const outcome = await tryAuth(creatorName)
+  if (outcome.ok) return outcome.creatorId
+  if (outcome.reason === 'missing') throw new Error('Profile not found')
+  throw new Error('Unauthorized Access')
 }
