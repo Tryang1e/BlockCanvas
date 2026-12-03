@@ -1,5 +1,7 @@
 import { prisma } from '@/lib/prisma'
 import { notFound } from 'next/navigation'
+import { canManagePortfolio } from '@/lib/roles'
+import { normalizePortfolioTemplate } from '@/lib/portfolioTemplates'
 import SettingsForm from './SettingsForm'
 
 export default async function DashboardSettingsPage({
@@ -16,7 +18,7 @@ export default async function DashboardSettingsPage({
     include: { portfolios: true }
   })
 
-  if (!profile || profile.role === 'user') {
+  if (!profile || !canManagePortfolio(profile.role)) {
     notFound()
   }
 
@@ -26,7 +28,7 @@ export default async function DashboardSettingsPage({
   if (portfolio?.sns_settings) {
     try {
       snsSettings = typeof portfolio.sns_settings === 'string' ? JSON.parse(portfolio.sns_settings) : portfolio.sns_settings
-    } catch (e) {}
+    } catch {}
   }
 
   const profileData = {
@@ -44,7 +46,8 @@ export default async function DashboardSettingsPage({
     footer_title: portfolio?.footer_title || '',
     footer_subtitle: portfolio?.footer_subtitle || '',
     theme_bg_color: portfolio?.theme_bg_color || '#222222',
-    theme_bg_effect: portfolio?.theme_bg_effect || 'none'
+    theme_bg_effect: portfolio?.theme_bg_effect || 'none',
+    template: normalizePortfolioTemplate(portfolio?.template)
   }
 
   const otherProfiles = await prisma.profile.findMany({

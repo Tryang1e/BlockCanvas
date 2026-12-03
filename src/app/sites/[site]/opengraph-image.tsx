@@ -3,6 +3,7 @@
 // 아바타 서클 + 이름 + PORTFOLIO 텔레메트리 라벨. 프로필이 없거나 조회가 실패하면
 // 브랜드 카드로 폴백(ogResponse 가 보장 — OG 라우트는 절대 500 금지).
 import { prisma } from "@/lib/prisma";
+import { canManagePortfolio } from "@/lib/roles";
 import {
   ogResponse,
   BrandCard,
@@ -39,9 +40,9 @@ export default async function Image({
       where: { creator_name: creatorName },
       include: { portfolios: true },
     });
-    // 페이지(page.tsx)와 동일한 공개 게이트 — role 'user'(공개 페이지 없음)·root·미공개 포트폴리오는
+    // 페이지(page.tsx)와 동일한 공개 게이트 — 포트폴리오 없는 역할(user/lite)·root·미공개 포트폴리오는
     // OG 라우트로도 이름/아바타/배너를 수집할 수 없게 브랜드 카드로 차단한다
-    if (!profile || profile.role === "user" || profile.creator_name === "root") {
+    if (!profile || !canManagePortfolio(profile.role) || profile.creator_name === "root") {
       return <BrandCard />;
     }
     const isPublished = profile.portfolios ? (profile.portfolios.is_published ?? true) : false;
@@ -68,7 +69,8 @@ export default async function Image({
         }}
       >
         {banner && (
-          <img
+          // eslint-disable-next-line @next/next/no-img-element -- Satori raster renderer requires native image elements.
+          <img alt=""
             src={banner}
             width={1200}
             height={630}
@@ -109,7 +111,8 @@ export default async function Image({
           }}
         >
           {avatar ? (
-            <img
+            // eslint-disable-next-line @next/next/no-img-element -- Satori raster renderer requires native image elements.
+            <img alt=""
               src={avatar}
               width={200}
               height={200}

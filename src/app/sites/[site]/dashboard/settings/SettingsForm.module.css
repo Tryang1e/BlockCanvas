@@ -1,0 +1,427 @@
+.form {
+  padding: 32px;
+}
+
+.form.hasPendingChanges {
+  padding-bottom: 128px;
+}
+
+.recommendationCard {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  min-height: 64px;
+  padding: 10px 12px;
+  border: 1px solid #d8dbd0;
+  border-radius: 10px;
+  background: #fff;
+  color: #242622;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.recommendationCard:hover {
+  border-color: #858d78;
+  background: #e8e9df;
+}
+
+.recommendationCard:active {
+  background: #dce0d1;
+}
+
+.recommendationAction {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid #d8dbd0;
+  border-radius: 7px;
+  background: #f5f5ef;
+  color: #242622;
+  font-size: 11px;
+  font-weight: 700;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.recommendationCard:hover .recommendationAction,
+.recommendationCard:focus-visible .recommendationAction {
+  border-color: #242622;
+  background: #242622;
+  color: #fff;
+}
+
+.recommendedChip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 3px 4px 3px 12px;
+  border: 1px solid #d8dbd0;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.recommendationRemove {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: #61685a;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.recommendationRemove:hover {
+  border-color: #858d78;
+  background: #e8e9df;
+  color: #242622;
+}
+
+.snsRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid #d8dbd0;
+  border-radius: 9px;
+  background: #fff;
+  transition: border-color 140ms ease;
+}
+
+.snsRow:hover {
+  border-color: #858d78;
+}
+
+.snsRow:focus-within {
+  border-color: #46563b;
+}
+
+.snsField {
+  flex: 1;
+  min-width: 0;
+}
+
+.snsLabel {
+  display: block;
+  margin-bottom: 4px;
+  color: #596151;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.snsInput {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: #242622;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.snsInput::placeholder {
+  color: #7c8275;
+}
+
+.visibilityControl {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 60px;
+  min-height: 60px;
+  padding: 8px;
+  border: 1px solid #d8dbd0;
+  border-radius: 8px;
+  background: #f5f5ef;
+  color: #596151;
+  font-size: 11px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.visibilityControl:hover {
+  border-color: #858d78;
+  background: #e8e9df;
+  color: #242622;
+}
+
+.visibilityControl:has(input:checked) {
+  border-color: #858d78;
+  color: #242622;
+}
+
+.visibilityControl input {
+  width: 18px;
+  height: 18px;
+  accent-color: #242622;
+  cursor: pointer;
+}
+
+.switchControl {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 72px;
+  min-height: 44px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.switchControl:hover {
+  border-color: #858d78;
+  background: #e8e9df;
+}
+
+.switchTrack {
+  display: flex;
+  align-items: center;
+  width: 56px;
+  height: 28px;
+  padding: 4px;
+  border-radius: 999px;
+  background: #acb1a4;
+  transition: background-color 140ms ease;
+}
+
+.switchTrack > span {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 140ms ease;
+}
+
+.switchTrack[data-checked="true"] {
+  background: #242622;
+}
+
+.switchTrack[data-checked="true"] > span {
+  transform: translateX(28px);
+}
+
+.recommendationCard:focus-visible,
+.recommendationRemove:focus-visible,
+.switchControl:focus-visible,
+.snsInput:focus-visible,
+.visibilityControl:has(input:focus-visible),
+.templateControl:focus-visible,
+.templateOption:focus-visible {
+  outline: 2px solid #46563b;
+  outline-offset: 3px;
+}
+
+.templateControl {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.templateDialog { width: min(64rem, calc(100vw - 32px)); max-width: none; max-height: 88dvh; margin: auto; padding: 0; overflow: hidden; overscroll-behavior: contain; border: 0; border-radius: 16px; color: #252626; background: #fff; box-shadow: 0 20px 70px #25262635; }
+.templateDialog[open] { display: flex; flex-direction: column; }
+.templateDialog::backdrop { background: #0008; backdrop-filter: blur(4px); }
+.templateDialog > div:first-child, .templateDialog > div:last-child { flex-shrink: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .templateDialog[open] { animation: dockEnter 180ms ease-out; }
+}
+@media (max-width: 639px) {
+  .templateDialog { width: 100%; max-height: 92dvh; margin: auto 0 0; border-radius: 16px 16px 0 0; }
+  .templateDialog > div:last-child { padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+}
+
+.templateSecondary:hover,
+.templateSecondary:focus-visible,
+.templateOption:not([aria-checked="true"]):hover,
+.templateOption:not([aria-checked="true"]):focus-visible {
+  border-color: #858d78;
+  background: #e8e9df;
+  color: #242622;
+}
+
+.templatePrimary:hover,
+.templatePrimary:focus-visible {
+  background: #3d4437;
+}
+
+.saveDock {
+  position: fixed;
+  right: 32px;
+  bottom: 24px;
+  z-index: 70;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 12px;
+  width: min(360px, calc(100vw - 64px));
+  max-width: 360px;
+  padding: 10px 12px;
+  border: 1px solid #deded4;
+  border-radius: 12px;
+  background: #faf9f5;
+  color: #1e2022;
+  box-shadow: 0 6px 24px #1e202212;
+  animation: dockEnter 160ms ease-out;
+}
+
+.saveButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 48px;
+  padding: 12px 18px;
+  border: 1px solid #1e2022;
+  border-radius: 8px;
+  background: #1e2022;
+  color: #faf9f5;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 22px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 160ms ease, border-color 160ms ease, opacity 160ms ease;
+}
+
+.saveButton > svg {
+  flex-shrink: 0;
+}
+
+.saveButton:hover:not(:disabled) {
+  border-color: #393c38;
+  background: #393c38;
+}
+
+.saveButton:focus-visible {
+  outline: 2px solid #46563b;
+  outline-offset: 3px;
+}
+
+.saveButton:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.statusText {
+  min-width: 0;
+  margin: 0;
+  color: #6f7367;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+
+.errorText {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin: 0;
+  color: #9c3d3d;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.6;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+
+.successMessage {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border: 1px solid #deded4;
+  border-radius: 9px;
+  background: #f4f3ec;
+  color: #51564a;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.successMessage > svg {
+  flex-shrink: 0;
+}
+
+.spinner {
+  animation: spinnerTurn 900ms linear infinite;
+}
+
+@keyframes dockEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes spinnerTurn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 767px) {
+  .form {
+    padding: 20px;
+  }
+
+  .form.hasPendingChanges {
+    padding-bottom: 116px;
+  }
+
+  .saveDock {
+    right: 16px;
+    bottom: calc(80px + env(safe-area-inset-bottom));
+    left: 16px;
+    width: auto;
+    margin-left: auto;
+  }
+
+  .snsInput {
+    font-size: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .saveDock,
+  .spinner {
+    animation: none;
+  }
+
+  .saveButton,
+  .recommendationCard,
+  .recommendationAction,
+  .recommendationRemove,
+  .snsRow,
+  .visibilityControl,
+  .switchControl,
+  .switchTrack,
+  .switchTrack > span {
+    transition: none;
+  }
+}

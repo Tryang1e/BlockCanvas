@@ -1,5 +1,6 @@
 import { prisma } from '@/lib/prisma'
 import { notFound } from 'next/navigation'
+import { canManagePortfolio } from '@/lib/roles'
 import PortfolioManager from '@/components/creator/PortfolioManager'
 
 export default async function DashboardPortfolioPage({
@@ -15,7 +16,7 @@ export default async function DashboardPortfolioPage({
     include: { portfolios: true }
   })
 
-  if (!profile || profile.role === 'user') {
+  if (!profile || !canManagePortfolio(profile.role)) {
     notFound()
   }
 

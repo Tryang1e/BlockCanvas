@@ -1,9 +1,11 @@
+import type { Project } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import { notFound } from 'next/navigation'
 import { cookies } from 'next/headers'
 import ProjectDetailsViewer from '@/components/creator/ProjectDetailsViewer'
 import ProjectModal from '@/components/creator/ProjectModal'
 import { verifySession } from '@/lib/session'
+import { canManagePortfolio } from '@/lib/roles'
 import { logger } from '@/lib/logger'
 
 export default async function InterceptedProjectDetailPage({ params }: { params: Promise<{ site: string, project_id: string }> }) {
@@ -43,7 +45,7 @@ export default async function InterceptedProjectDetailPage({ params }: { params:
     logger.debug(`Project not found! project_id: ${project_id}`)
     return notFound()
   }
-  if (project.creator.role === 'user') {
+  if (!canManagePortfolio(project.creator.role)) {
     return notFound()
   }
   if (project.creator.creator_name.toLowerCase() !== normalizedName.toLowerCase()) {
@@ -59,7 +61,7 @@ export default async function InterceptedProjectDetailPage({ params }: { params:
   const widgets = project.widgets.map(w => {
     let parsedContent = {}
     if (w.content) {
-      try { parsedContent = JSON.parse(w.content) } catch(e) {}
+      try { parsedContent = JSON.parse(w.content) } catch {}
     }
     return { ...w, widget_type: w.type, content: parsedContent }
   })
@@ -71,7 +73,7 @@ export default async function InterceptedProjectDetailPage({ params }: { params:
     if (portfolios.sns_settings) {
       try {
         snsSettings = typeof portfolios.sns_settings === 'string' ? JSON.parse(portfolios.sns_settings) : portfolios.sns_settings
-      } catch (e) {}
+      } catch {}
     }
     if (snsSettings.youtube === false) portfolios.youtube_url = null
     if (snsSettings.twitter === false) portfolios.twitter_url = null
@@ -79,7 +81,7 @@ export default async function InterceptedProjectDetailPage({ params }: { params:
     if (snsSettings.patreon === false) portfolios.patreon_url = null
   }
 
-  let otherProjects: any[] = []
+  let otherProjects: Project[] = []
   let relatedType = 'creator'
 
   // 섹션 우선 그룹화: 같은 섹션에 속한 게시물만 "이 섹션의 다른 게시물"로 보여준다.
@@ -119,13 +121,14 @@ export default async function InterceptedProjectDetailPage({ params }: { params:
       description={project.description || undefined}
       createdAt={project.created_at}
     >
-      <ProjectDetailsViewer 
-        project={project} 
-        widgets={widgets} 
-        creatorName={creator_name} 
-        isModal={true} 
+      <ProjectDetailsViewer
+        project={project}
+        widgets={widgets}
+        creatorName={creator_name}
+        isModal={true}
         otherProjects={otherProjects}
         relatedType={relatedType}
+        isOwner={isOwner}
       />
     </ProjectModal>
   )

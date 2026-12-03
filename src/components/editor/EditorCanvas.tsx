@@ -6,7 +6,7 @@ import PublishSettingsModal from '@/components/editor/PublishSettingsModal'
 import ProjectDetailsViewer from '@/components/creator/ProjectDetailsViewer'
 import { logger } from '@/lib/logger'
 import { trackSessionUpload } from '@/lib/upload-tracker'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react'
 import {
   DndContext,
   closestCenter,
@@ -29,20 +29,16 @@ import { getProfileForPreviewAction } from '@/app/actions/profile'
 import { sanitizeRichHtml } from '@/lib/sanitize-html'
 import { Tweet } from 'react-tweet'
 import ReactPlayer from 'react-player'
+import ImageSliderView from '@/components/ui/ImageSliderView'
+import SlideReorderStrip from '@/components/editor/SlideReorderStrip'
+import { useHydrated } from '@/lib/client-state'
+import type { EditorWidget as Widget, EditorWidgetType as WidgetType, EditorProject, EditorCategory } from '@/types/portfolio'
 
 
 
 
 
 // Types
-type WidgetType = 'text' | 'image_grid' | 'video' | 'embed'
-
-type Widget = {
-  id: string
-  type: WidgetType
-  content: any
-}
-
 type Draft = {
   sessionId: string;
   projectId: string | null;
@@ -54,7 +50,7 @@ type Draft = {
 // -------------------------------------------------------------
 // Sidebar Sortable Miniature Map Item Component
 // -------------------------------------------------------------
-function SidebarSortableItem({ id, widget, idx, onDelete, onClick }: { id: string; widget: Widget; idx: number; onDelete: () => void; onClick: () => void }) {
+function SidebarSortableItem({ id, widget, idx, onDelete, onClick, isActive, onMove, isFirst, isLast }: { id: string; widget: Widget; idx: number; onDelete: () => void; onClick: () => void; isActive: boolean; onMove: (dir: -1 | 1, toEdge: boolean) => void; isFirst: boolean; isLast: boolean }) {
   const {
     attributes,
     listeners,
@@ -101,8 +97,8 @@ function SidebarSortableItem({ id, widget, idx, onDelete, onClick }: { id: strin
     labelStyle = 'bg-purple-50 text-purple-600 border-purple-100'
     const codeStr = typeof widget.content === 'string'
       ? widget.content
-      : (widget.content && typeof widget.content === 'object' && (widget.content as any).html)
-        ? (widget.content as any).html
+      : (widget.content && typeof widget.content === 'object' && !Array.isArray(widget.content) && widget.content.html)
+        ? widget.content.html
         : ''
     if (codeStr.includes('twitter.com') || codeStr.includes('x.com')) {
       preview = 'X (트위터) 트윗 연동'
@@ -118,13 +114,14 @@ function SidebarSortableItem({ id, widget, idx, onDelete, onClick }: { id: strin
       ref={setNodeRef}
       style={style}
       onClick={onClick}
-      className={`group select-none flex items-center gap-3 p-3 bg-neutral-50 hover:bg-neutral-100/80 border border-neutral-200/60 hover:border-neutral-300 rounded-xl cursor-pointer transition-[box-shadow,background-color,border-color] duration-200 ease-out shadow-sm ${isDragging ? 'shadow-lg border-indigo-400 bg-indigo-50/10' : ''}`}
+      title={isActive ? '선택된 블록 — 새 블록은 이 아래에 추가됩니다' : undefined}
+      className={`group select-none flex items-center gap-1.5 py-1.5 pl-1 pr-1.5 border rounded-lg cursor-pointer transition-[box-shadow,background-color,border-color] duration-200 ease-out shadow-sm ${isDragging ? 'shadow-lg border-indigo-400 bg-indigo-50/10' : isActive ? 'bg-blue-50/60 border-blue-300 ring-2 ring-blue-500/15' : 'bg-neutral-50 hover:bg-neutral-100/80 border-neutral-200/60 hover:border-neutral-300'}`}
     >
       {/* Grab Handle */}
       <div
         {...attributes}
         {...listeners}
-        className="cursor-grab active:cursor-grabbing text-neutral-400 hover:text-neutral-600 px-2 py-2 text-sm font-black transition-colors select-none"
+        className="cursor-grab active:cursor-grabbing text-neutral-400 hover:text-neutral-600 px-1.5 py-2 text-xs font-black transition-colors select-none"
         onClick={(e) => e.stopPropagation()}
       >
         ⣿
@@ -132,9 +129,9 @@ function SidebarSortableItem({ id, widget, idx, onDelete, onClick }: { id: strin
 
       {/* Info Core */}
       <div className="flex-1 min-w-0 text-left">
-        <div className="flex items-center gap-2 mb-1">
-          <span className="text-xs shrink-0">{icon}</span>
-          <span className={`text-[9px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded border ${labelStyle}`}>
+        <div className="flex items-center gap-1.5">
+          <span className="text-[10px] shrink-0">{icon}</span>
+          <span className={`text-[9px] font-black uppercase tracking-wider px-1 py-0.5 rounded border ${labelStyle}`}>
             {label}
           </span>
           <span className="text-[9px] text-neutral-400 font-mono font-bold">#{idx + 1}</span>
@@ -144,13 +141,33 @@ function SidebarSortableItem({ id, widget, idx, onDelete, onClick }: { id: strin
         </p>
       </div>
 
+      {/* 한 칸씩 이동 (Shift = 맨 위/맨 아래로) — 목록이 길어지면 드래그보다 이게 빠르다 */}
+      <div className="flex flex-col shrink-0" onClick={(e) => e.stopPropagation()}>
+        <button
+          onClick={(e) => { e.stopPropagation(); onMove(-1, e.shiftKey) }}
+          disabled={isFirst}
+          className="px-1 leading-none text-[9px] text-neutral-400 hover:text-indigo-600 disabled:opacity-20 disabled:hover:text-neutral-400 transition-colors"
+          title="위로 한 칸 (Shift+클릭 = 맨 위로)"
+        >
+          ▲
+        </button>
+        <button
+          onClick={(e) => { e.stopPropagation(); onMove(1, e.shiftKey) }}
+          disabled={isLast}
+          className="px-1 leading-none text-[9px] text-neutral-400 hover:text-indigo-600 disabled:opacity-20 disabled:hover:text-neutral-400 transition-colors"
+          title="아래로 한 칸 (Shift+클릭 = 맨 아래로)"
+        >
+          ▼
+        </button>
+      </div>
+
       {/* Delete button wrapper */}
       <button
         onClick={(e) => {
           e.stopPropagation()
           onDelete()
         }}
-        className="opacity-0 group-hover:opacity-100 transition-opacity p-1 text-[11px] text-neutral-400 hover:text-red-500 hover:bg-red-50 rounded-md shadow-sm border border-transparent hover:border-red-100 bg-white"
+        className="opacity-0 group-hover:opacity-100 transition-opacity p-1 text-[10px] text-neutral-400 hover:text-red-500 hover:bg-red-50 rounded-md shadow-sm border border-transparent hover:border-red-100 bg-white shrink-0"
         title="이 블록 삭제"
       >
         🗑
@@ -162,7 +179,7 @@ function SidebarSortableItem({ id, widget, idx, onDelete, onClick }: { id: strin
 // -------------------------------------------------------------
 // Sortable Wrapper Component
 // -------------------------------------------------------------
-function SortableWidget({ id, type, children, onDelete }: { id: string, type: string, children: React.ReactNode, onDelete: () => void }) {
+function SortableWidget({ id, type, children, onDelete, isActive, onActivate }: { id: string, type: string, children: React.ReactNode, onDelete: () => void, isActive: boolean, onActivate: () => void }) {
   const [isConfirming, setIsConfirming] = useState(false)
 
   const {
@@ -182,10 +199,14 @@ function SortableWidget({ id, type, children, onDelete }: { id: string, type: st
   }
 
   return (
-    <div 
+    <div
       id={`widget-card-${id}`}
-      ref={setNodeRef} 
-      style={style} 
+      ref={setNodeRef}
+      style={style}
+      // 클릭/포커스한 블록이 '선택된 블록' — 새 블록은 이 아래에 생긴다.
+      // 자식들이 이벤트를 멈춰도 잡히도록 캡처 단계에서 받는다.
+      onPointerDownCapture={onActivate}
+      onFocusCapture={onActivate}
       className={`relative flex mb-8 flex-col group focus-within:z-30 rounded-3xl transition-[box-shadow,background-color] duration-250 ease-out ${isDragging ? 'shadow-2xl' : ''}`}
     >
       {/* Drag Handle Badge - Absolute positioned on top of the border */}
@@ -193,9 +214,11 @@ function SortableWidget({ id, type, children, onDelete }: { id: string, type: st
         {...attributes}
         {...listeners}
         style={{ position: 'absolute', top: '-12px', left: '16px', zIndex: 10 }}
-        className="cursor-move flex items-center gap-2 hover:text-neutral-800 bg-white px-3 py-1.5 rounded-lg border border-neutral-200 shadow-[0_4px_14px_rgba(0,0,0,0.06),_0_1px_3px_rgba(0,0,0,0.02)] hover:shadow-[0_6px_20px_rgba(0,0,0,0.1)] hover:scale-[1.02] text-xs font-bold uppercase tracking-widest text-neutral-400 hover:border-neutral-300 select-none transition-all duration-250 ease-out"
+        title={isActive ? '선택된 블록 — 새 블록은 이 아래에 추가됩니다' : undefined}
+        className={`cursor-move flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border shadow-[0_4px_14px_rgba(0,0,0,0.06),_0_1px_3px_rgba(0,0,0,0.02)] hover:shadow-[0_6px_20px_rgba(0,0,0,0.1)] hover:scale-[1.02] text-xs font-bold uppercase tracking-widest select-none transition-all duration-250 ease-out ${isActive ? 'border-blue-300 text-blue-600 ring-2 ring-blue-500/15' : 'border-neutral-200 text-neutral-400 hover:text-neutral-800 hover:border-neutral-300'}`}
       >
         <span className="text-[10px]">⣿</span> {type.replace('_', ' ')} BLOCK
+        {isActive && <span className="text-[9px] font-black text-blue-400 normal-case tracking-normal">· 선택됨</span>}
       </div>
 
       {/* Delete Button - Absolute positioned on top of the border */}
@@ -228,16 +251,102 @@ function SortableWidget({ id, type, children, onDelete }: { id: string, type: st
 // -------------------------------------------------------------
 // Image Grid Component (Local Upload)
 // -------------------------------------------------------------
-function ImageGridWidget({ urls, onChange }: { urls: string[], onChange: (urls: string[]) => void }) {
-  const [uploading, setUploading] = useState(false)
+// 편집 중에는 "빈 칸"(= 아직 사진이 없는 자리)을 배열에 ''로 섞어 두고, 부모에게는 항상
+// 채워진 URL만 내보낸다. 덕분에 저장/발행 경로(publish.ts·editor/page.tsx 등)가 받는
+// 값은 예전과 똑같은 string[] 그대로다.
+const LOADING_CELL = '\u0000uploading' // 실제 URL과 절대 겹치지 않는 로딩 자리 표식(화면에만 존재)
 
-  const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (!e.target.files?.length) return
-    setUploading(true)
-    const newUrls = [...(urls || [])]
+// 드래그 짐칸 구분용 MIME. 파일('Files')·사진 이동·블록 팔레트 세 종류가 같은 캔버스 위를
+// 오가므로, 각 드롭 대상이 types 만 보고 "내 것인지" 즉시 판별할 수 있게 나눠 둔다.
+const IMAGE_DRAG_MIME = 'application/x-bc-image'
+const PALETTE_DRAG_MIME = 'application/x-bc-palette'
+const hasType = (e: React.DragEvent, mime: string) => Array.from(e.dataTransfer?.types || []).includes(mime)
 
-    for (let i = 0; i < e.target.files.length; i++) {
-      const file = e.target.files[i]
+// 칸 수에 따라 3열/2열을 섞어 빈틈 없이 채우는 배치 규칙 (기존 로직 그대로)
+function getGridFlexBasis(i: number, total: number) {
+  if (total === 1) return '100%'
+  const remainder = total % 3
+  if (remainder === 0) return '31.5%'
+  if (remainder === 2) return i >= total - 2 ? '48%' : '31.5%'
+  return i >= total - 4 ? '48%' : '31.5%' // remainder === 1
+}
+
+// values 를 at 지점부터 차례로 놓는다. 그 자리가 빈 칸이면 채우고, 아니면 앞에 새 칸을 끼운다.
+// → 사진 여러 장을 한 번에 놓으면 그만큼 칸이 자동으로 생기고, 미리 만들어 둔 빈 칸은 먼저 채워진다.
+function placeCells(cells: string[], values: string[], at: number) {
+  const next = [...cells]
+  let i = Math.max(0, Math.min(at, next.length))
+  for (const v of values) {
+    if (next[i] === '') next[i] = v
+    else next.splice(i, 0, v)
+    i++
+  }
+  return next
+}
+
+function ImageGridWidget({ widgetId, urls, display = 'grid', onChange, onDisplayChange, onTakeImageFrom, onSelectBlock, onSplitImages }: { widgetId: string, urls: string[], display?: 'grid' | 'slider', onChange: (urls: string[]) => void, onDisplayChange: (d: 'grid' | 'slider') => void, onTakeImageFrom: (fromWidgetId: string, urlIndex: number, url: string) => void, onSelectBlock: () => void, onSplitImages: (imgUrls: string[]) => void }) {
+  const [cells, setCells] = useState<string[]>(() => urls || [])
+  const [progress, setProgress] = useState<{ done: number, total: number, at: number } | null>(null)
+  const [dropTarget, setDropTarget] = useState<number | 'block' | null>(null)
+  const [dragKind, setDragKind] = useState<'file' | 'image' | null>(null)
+  const [dragFrom, setDragFrom] = useState<number | null>(null)
+  const [slide, setSlide] = useState(0) // 슬라이드 표시 모드에서 보고 있는 장(미리보기 ↔ 썸네일 스트립 공용)
+
+  const cellsRef = useRef(cells)
+  useLayoutEffect(() => { cellsRef.current = cells }, [cells])
+  const slotInput = useRef<HTMLInputElement>(null)
+  const slotAt = useRef(0)
+
+  // 초안 복원처럼 바깥에서 값이 바뀐 경우에만 로컬 배열을 갈아끼운다.
+  // (우리가 올려보낸 값이 그대로 되돌아온 것이라면 빈 칸을 그대로 유지)
+  const incomingKey = JSON.stringify(urls || [])
+  const [previousIncomingKey, setPreviousIncomingKey] = useState(incomingKey)
+  if (incomingKey !== previousIncomingKey) {
+    setPreviousIncomingKey(incomingKey)
+    const incoming = urls || []
+    if (cells.filter(Boolean).join('\n') !== incoming.join('\n')) setCells(incoming)
+  }
+
+  const commit = (next: string[]) => {
+    cellsRef.current = next
+    setCells(next)
+    onChange(next.filter(Boolean))
+  }
+
+  const busy = progress !== null
+  const filledIdx = cells.map((c, i) => (c ? i : -1)).filter(i => i >= 0)
+  const filled = filledIdx.map(i => cells[i])
+  const nextAt = () => {
+    const firstEmpty = cells.indexOf('')
+    return firstEmpty >= 0 ? firstEmpty : cells.length
+  }
+
+  // --- 슬라이드 표시 모드: 썸네일 스트립으로 순서 바꾸기 ---
+  // 순서는 '채워진 사진'끼리만 돌리고, 그리드 전용인 빈 칸은 있던 자리에 그대로 둔다.
+  const reorderFilled = (from: number, to: number) => {
+    const moved = arrayMove(filled, from, to)
+    const next = [...cells]
+    filledIdx.forEach((cellIdx, j) => { next[cellIdx] = moved[j] })
+    commit(next)
+  }
+  const removeFilled = (j: number) => {
+    commit(cells.filter((_, i) => i !== filledIdx[j]))
+    // 앞쪽 장을 지우면 보던 사진이 한 칸 당겨진다 — 그 사진을 계속 보여 준다
+    setSlide(s => Math.max(0, Math.min(j < s ? s - 1 : s, filled.length - 2)))
+  }
+
+  const uploadFiles = async (input: FileList | File[] | null, at: number) => {
+    const all = Array.from(input || [])
+    const files = all.filter(f => f.type.startsWith('image/'))
+    if (!files.length) {
+      if (all.length) alert('이미지 파일만 올릴 수 있습니다.')
+      return
+    }
+
+    setProgress({ done: 0, total: files.length, at })
+    const uploaded: string[] = []
+
+    for (const file of files) {
       const formData = new FormData()
       formData.append('file', file)
 
@@ -247,77 +356,345 @@ function ImageGridWidget({ urls, onChange }: { urls: string[], onChange: (urls: 
           body: formData,
         })
         if (!response.ok) {
-          const errorData = await response.json()
-          throw new Error(errorData.error || '이미지 업로드에 실패했습니다.')
+          const errorData = await response.json().catch(() => null)
+          throw new Error(errorData?.error || '이미지 업로드에 실패했습니다.')
         }
         const data = await response.json()
-        if (data.url) { newUrls.push(data.url); trackSessionUpload(data.url) }
-      } catch (err: any) {
+        if (data.url) { uploaded.push(data.url); trackSessionUpload(data.url) }
+      } catch (err) {
         console.error(err)
-        alert(err?.message || '이미지 업로드에 실패했습니다.')
+        alert(err instanceof Error ? err.message : '이미지 업로드에 실패했습니다.')
       }
+      setProgress(p => (p ? { ...p, done: p.done + 1 } : p))
     }
-    onChange(newUrls)
-    setUploading(false)
+
+    setProgress(null)
+    // 업로드가 도는 동안 칸이 바뀌었을 수 있으니 최신 배열(ref) 기준으로 배치한다.
+    if (uploaded.length) {
+      commit(placeCells(cellsRef.current, uploaded, at))
+      onSelectBlock() // 사진이 들어간 블록을 선택하고 그 자리로 데려간다
+    }
   }
 
+  // "한 장씩 따로" — 올린 사진을 이 그리드에 모으지 않고 블록으로 쪼개 달라고 부모에 넘긴다
+  const uploadAsSeparateBlocks = async (input: FileList | File[] | null) => {
+    const all = Array.from(input || [])
+    const files = all.filter(f => f.type.startsWith('image/'))
+    if (!files.length) {
+      if (all.length) alert('이미지 파일만 올릴 수 있습니다.')
+      return
+    }
+    setProgress({ done: 0, total: files.length, at: 0 })
+    const uploaded: string[] = []
+    for (const file of files) {
+      const formData = new FormData()
+      formData.append('file', file)
+      try {
+        const response = await fetch('/api/upload', { method: 'POST', body: formData })
+        if (!response.ok) {
+          const errorData = await response.json().catch(() => null)
+          throw new Error(errorData?.error || '이미지 업로드에 실패했습니다.')
+        }
+        const data = await response.json()
+        if (data.url) { uploaded.push(data.url); trackSessionUpload(data.url) }
+      } catch (err) {
+        console.error(err)
+        alert(err instanceof Error ? err.message : '이미지 업로드에 실패했습니다.')
+      }
+      setProgress(p => (p ? { ...p, done: p.done + 1 } : p))
+    }
+    setProgress(null)
+    if (uploaded.length) onSplitImages(uploaded)
+  }
+
+  // --- 빈 칸(자리표시자) 조작: 저장값이 안 바뀌므로 onChange 를 부르지 않는다 ---
+  const addSlot = (at?: number) => setCells(prev => {
+    const next = [...prev]
+    next.splice(at ?? next.length, 0, '')
+    return next
+  })
+  const removeSlot = (idx: number) => setCells(prev => prev.filter((c, i) => !(i === idx && !c)))
+
+  const openSlotPicker = (idx: number) => {
+    slotAt.current = idx
+    slotInput.current?.click()
+  }
+
+  // --- 드래그&드롭 ---
+  // 받아 주는 짐은 세 가지: 로컬 파일 / 다른 이미지 블록에서 건너온 사진 / 내 블록 안 순서 변경
+  const isFileDrag = (e: React.DragEvent) => hasType(e, 'Files')
+  const isImageDrag = (e: React.DragEvent) => hasType(e, IMAGE_DRAG_MIME)
+
+  // 다른 블록에서 끌어온 사진을 at 자리에 받고, 원래 블록에서는 빼 달라고 부모에 알린다.
+  const adoptImage = (e: React.DragEvent, at: number) => {
+    let payload: unknown = null
+    try { payload = JSON.parse(e.dataTransfer.getData(IMAGE_DRAG_MIME) || 'null') } catch { /* 남의 드래그 */ }
+    if (!payload || typeof payload !== 'object' || !('url' in payload) || typeof payload.url !== 'string' ||
+      !('widgetId' in payload) || typeof payload.widgetId !== 'string' || payload.widgetId === widgetId ||
+      !('urlIndex' in payload) || typeof payload.urlIndex !== 'number') return
+    commit(placeCells(cellsRef.current, [payload.url], at))
+    onTakeImageFrom(payload.widgetId, payload.urlIndex, payload.url)
+  }
+
+  const onBlockDragOver = (e: React.DragEvent) => {
+    const file = isFileDrag(e)
+    if (!file && !isImageDrag(e)) return
+    e.preventDefault()
+    e.dataTransfer.dropEffect = file ? 'copy' : 'move'
+    if (!busy) { setDropTarget('block'); setDragKind(file ? 'file' : 'image') }
+  }
+  const onBlockDragLeave = (e: React.DragEvent) => {
+    // 자식 위로 옮겨가도 dragleave 가 뜨므로, 블록 밖으로 나간 경우만 해제
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
+    setDropTarget(null); setDragKind(null)
+  }
+  const onBlockDrop = (e: React.DragEvent) => {
+    const file = isFileDrag(e)
+    if (!file && !isImageDrag(e)) return
+    e.preventDefault()
+    setDropTarget(null); setDragKind(null)
+    if (busy) return
+    onSelectBlock() // 사진을 받은 블록이 곧 선택된 블록
+    if (file) { uploadFiles(e.dataTransfer.files, nextAt()); return }
+    adoptImage(e, nextAt())
+  }
+
+  const onCellDragOver = (e: React.DragEvent, idx: number) => {
+    const file = isFileDrag(e)
+    if (!file && !isImageDrag(e) && dragFrom === null) return
+    e.preventDefault()
+    e.stopPropagation()
+    e.dataTransfer.dropEffect = file ? 'copy' : 'move'
+    if (!busy) { setDropTarget(idx); setDragKind(file ? 'file' : 'image') }
+  }
+  const onCellDrop = (e: React.DragEvent, idx: number) => {
+    const file = isFileDrag(e)
+    if (!file && !isImageDrag(e) && dragFrom === null) return
+    e.preventDefault()
+    e.stopPropagation()
+    setDropTarget(null); setDragKind(null)
+    if (busy) return
+    if (file) { onSelectBlock(); uploadFiles(e.dataTransfer.files, idx); return }
+    if (dragFrom !== null) { // 내 블록 안 순서 변경
+      if (dragFrom !== idx) commit(arrayMove(cells, dragFrom, idx))
+      setDragFrom(null)
+      return
+    }
+    onSelectBlock() // 다른 블록에서 사진을 받아 온 블록
+    adoptImage(e, idx)
+  }
+
+  // 업로드 중에는 남은 장수만큼 로딩 칸을 미리 보여 준다 (실제 배치와 같은 자리에)
+  const view = progress
+    ? placeCells(cells, Array.from({ length: progress.total - progress.done }, () => LOADING_CELL), progress.at)
+    : cells
+
   return (
-    <div className="w-full bg-white border border-neutral-200 rounded-md p-4 shadow-sm">
-      {(!urls || urls.length === 0) && (
-        <label className="flex flex-col items-center justify-center p-12 py-20 border-2 border-dashed border-neutral-300 rounded-md cursor-pointer hover:bg-blue-50/50 hover:border-blue-300 transition-all group">
-          <span className="bg-blue-600 text-white font-bold px-6 py-2 rounded-full mb-3 shadow group-hover:scale-105 transition-transform">+ 미디어 사진 업로드</span>
-          <span className="text-xs text-neutral-400 font-medium">여러 장을 선택하면 그리드로 자동 배치됩니다 (로컬 드라이브 저장)</span>
-          <input type="file" multiple accept="image/*" className="hidden" onChange={handleUpload} disabled={uploading} />
-        </label>
+    <div
+      data-image-grid-block
+      className={`relative w-full bg-white border rounded-md p-4 shadow-sm transition-colors ${dropTarget !== null ? 'border-blue-400' : 'border-neutral-200'}`}
+      onDragEnter={onBlockDragOver}
+      onDragOver={onBlockDragOver}
+      onDragLeave={onBlockDragLeave}
+      onDrop={onBlockDrop}
+    >
+      {/* 파일을 블록 위(칸 바깥 여백)로 끌어왔을 때의 안내 오버레이 */}
+      {dropTarget === 'block' && view.length > 0 && (
+        <div className="absolute inset-0 z-20 rounded-md border-2 border-blue-400 bg-blue-500/10 flex items-center justify-center pointer-events-none">
+          <span className="px-4 py-2 rounded-full bg-blue-600 text-white text-xs font-bold shadow-lg">
+            {dragKind === 'image'
+              ? '다른 블록의 사진을 이 그리드로 옮깁니다'
+              : `놓으면 ${cells.includes('') ? '비어 있는 칸부터' : '맨 뒤에'} 차례로 채워집니다`}
+          </span>
+        </div>
       )}
 
-      {urls && urls.length > 0 && (
+      {/* 빈 칸 클릭용 공용 파일 선택창 */}
+      <input
+        ref={slotInput}
+        type="file"
+        multiple
+        accept="image/*"
+        className="hidden"
+        onChange={e => {
+          const files = Array.from(e.target.files || [])
+          e.target.value = ''
+          uploadFiles(files, slotAt.current)
+        }}
+      />
+
+      {view.length === 0 && (
+        <div className={`flex flex-col items-center justify-center p-12 py-16 border-2 border-dashed rounded-md transition-all ${dropTarget === 'block' ? 'border-blue-400 bg-blue-50' : 'border-neutral-300'}`}>
+          <label className="flex flex-col items-center cursor-pointer group/gupload">
+            <span className="bg-blue-600 text-white font-bold px-6 py-2 rounded-full mb-3 shadow group-hover/gupload:scale-105 transition-transform">+ 이 그리드에 사진 담기</span>
+            <span className="text-xs text-neutral-400 font-medium text-center">
+              파일을 이 영역에 끌어다 놓아도 됩니다 · 여러 장이면 한 그리드 안에 칸이 나뉘어요 (로컬 드라이브 저장)
+            </span>
+            <input type="file" multiple accept="image/*" className="hidden" onChange={e => { const files = Array.from(e.target.files || []); e.target.value = ''; uploadFiles(files, nextAt()) }} disabled={busy} />
+          </label>
+
+          {/* 한 장짜리 블록을 쭉 쌓는 방식 — 블록을 손으로 하나씩 만들 필요가 없다 */}
+          <label className={`mt-5 text-[11px] font-bold text-blue-600 hover:text-blue-700 underline underline-offset-4 transition-colors ${busy ? 'opacity-40' : 'cursor-pointer'}`}>
+            사진 여러 장을 ‘한 장당 블록 1개’로 나눠 올리기
+            <input type="file" multiple accept="image/*" className="hidden" onChange={e => { const files = Array.from(e.target.files || []); e.target.value = ''; uploadAsSeparateBlocks(files) }} disabled={busy} />
+          </label>
+          <button
+            type="button"
+            onClick={() => addSlot()}
+            className="mt-2.5 text-[11px] font-bold text-neutral-400 hover:text-blue-600 underline underline-offset-4 transition-colors"
+          >
+            먼저 빈 칸을 만들고 한 장씩 채우기
+          </button>
+        </div>
+      )}
+
+      {view.length > 0 && (
         <div className="flex flex-col gap-4">
+          {/* 표시 방식 토글: 그리드 격자 ↔ 좌우 슬라이드 (발행 페이지 렌더 방식 결정) */}
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-black text-neutral-400 uppercase tracking-widest select-none">표시 방식</span>
+            <div className="flex gap-1 bg-neutral-100 p-1 rounded-full border border-neutral-200 select-none">
+              <button
+                type="button"
+                onClick={() => onDisplayChange('grid')}
+                className={`px-3 py-1 text-[11px] font-bold rounded-full transition-all cursor-pointer ${display !== 'slider' ? 'bg-white text-blue-600 border border-neutral-200 shadow-sm' : 'text-neutral-400 hover:text-neutral-600'}`}
+              >
+                ▦ 그리드
+              </button>
+              <button
+                type="button"
+                onClick={() => onDisplayChange('slider')}
+                className={`px-3 py-1 text-[11px] font-bold rounded-full transition-all cursor-pointer ${display === 'slider' ? 'bg-white text-blue-600 border border-neutral-200 shadow-sm' : 'text-neutral-400 hover:text-neutral-600'}`}
+              >
+                ▶ 슬라이드
+              </button>
+            </div>
+          </div>
+
+          {display === 'slider' ? (
+            <div className="flex flex-col gap-3">
+              {/* 발행 페이지와 동일한 슬라이더 컴포넌트로 실시간 미리보기 — 아래 썸네일 스트립과 같은 장을 본다 */}
+              <ImageSliderView images={filled} height={420} index={slide} onIndexChange={setSlide} />
+              <p className="text-[10px] text-neutral-400 font-medium text-center select-none">
+                발행 페이지에서 좌우로 넘겨보는 슬라이드로 표시됩니다
+                {cells.includes('') && ' · 빈 칸은 그리드 전용이라 여기선 숨겨집니다'}
+              </p>
+              <SlideReorderStrip
+                images={filled}
+                active={slide}
+                onActiveChange={setSlide}
+                onReorder={reorderFilled}
+                onRemove={removeFilled}
+                disabled={busy}
+              />
+            </div>
+          ) : (
           <div className="flex flex-wrap gap-1.5 w-full">
-            {urls.map((url, idx) => {
-              const getFlexBasis = (i: number, total: number) => {
-                if (total === 1) return '100%';
-                const remainder = total % 3;
-                if (remainder === 0) {
-                  return '31.5%';
-                } else if (remainder === 2) {
-                  return i >= total - 2 ? '48%' : '31.5%';
-                } else { // remainder === 1
-                  return i >= total - 4 ? '48%' : '31.5%';
-                }
-              };
+            {view.map((cell, idx) => {
+              const isLoading = cell === LOADING_CELL
+              const isEmpty = cell === ''
+              const isTarget = dropTarget === idx && dragFrom !== idx
+              const basis = getGridFlexBasis(idx, view.length)
 
               return (
-                <div 
-                  key={idx} 
-                  className="relative group overflow-hidden flex-grow"
-                  style={{ flexBasis: getFlexBasis(idx, urls.length) }}
+                <div
+                  key={idx}
+                  className={`relative group/gimg overflow-hidden flex-grow rounded-sm transition-all ${isTarget ? 'ring-2 ring-blue-500 ring-offset-1' : ''} ${dragFrom === idx ? 'opacity-40' : ''}`}
+                  style={{ flexBasis: basis }}
+                  draggable={!isLoading && !isEmpty && !busy}
+                  onDragStart={e => {
+                    setDragFrom(idx)
+                    e.dataTransfer.effectAllowed = 'move'
+                    e.dataTransfer.setData('text/plain', String(idx))
+                    // 다른 이미지 블록도 받을 수 있게 출처를 함께 실어 보낸다.
+                    // urlIndex 는 빈 칸을 뺀 '저장값 기준' 위치 (원본 블록에서 지울 때 씀)
+                    e.dataTransfer.setData(IMAGE_DRAG_MIME, JSON.stringify({
+                      widgetId,
+                      url: cell,
+                      urlIndex: cells.slice(0, idx).filter(Boolean).length,
+                    }))
+                  }}
+                  onDragEnd={() => { setDragFrom(null); setDropTarget(null); setDragKind(null) }}
+                  onDragOver={e => onCellDragOver(e, idx)}
+                  onDrop={e => onCellDrop(e, idx)}
                 >
-                  {urls.length === 1 ? (
-                    <img src={url} alt="Uploaded block" className="w-full h-auto block mx-auto" />
+                  {isLoading ? (
+                    <div className="w-full aspect-video bg-neutral-50 border border-neutral-200 rounded-sm flex flex-col items-center justify-center gap-2">
+                      <div className="w-5 h-5 border-2 border-blue-400 border-t-transparent rounded-full animate-spin" />
+                      <span className="text-[10px] font-bold text-blue-500">업로드 중</span>
+                    </div>
+                  ) : isEmpty ? (
+                    <button
+                      type="button"
+                      onClick={() => openSlotPicker(idx)}
+                      className={`w-full aspect-video border-2 border-dashed rounded-sm flex flex-col items-center justify-center gap-1 transition-all ${isTarget ? 'border-blue-500 bg-blue-50' : 'border-neutral-300 hover:border-blue-300 hover:bg-blue-50/50'}`}
+                    >
+                      <span className="text-xl font-black text-neutral-300">＋</span>
+                      <span className="text-[10px] font-bold text-neutral-400">{idx + 1}번 칸 · 클릭 또는 드래그</span>
+                    </button>
+                  ) : view.length === 1 ? (
+                    <Image unoptimized width={640} height={480} src={cell} alt="Uploaded block" draggable={false} className="w-full h-auto block mx-auto" />
                   ) : (
-                    <img src={url} alt="Uploaded block" className="w-full h-full aspect-video object-cover block mx-auto transition-all duration-500 group-hover:scale-105" />
+                    <Image unoptimized width={640} height={360} src={cell} alt="Uploaded block" draggable={false} className="w-full h-full aspect-video object-cover block mx-auto transition-all duration-500 group-hover/gimg:scale-105" />
                   )}
-                  <button
-                    onClick={() => onChange(urls.filter((_, i) => i !== idx))}
-                    className="absolute top-3 right-3 bg-red-500/90 text-white w-8 h-8 rounded-full opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center font-bold text-sm shadow-md z-10"
-                  >
-                    ✕
-                  </button>
+
+                  {!isLoading && !busy && (
+                    <>
+                      <button
+                        onClick={() => (isEmpty ? removeSlot(idx) : commit(cells.filter((_, i) => i !== idx)))}
+                        title={isEmpty ? '빈 칸 없애기' : '사진 삭제'}
+                        className={`absolute bg-red-500/90 text-white rounded-full opacity-0 group-hover/gimg:opacity-100 transition-opacity flex items-center justify-center font-bold shadow-md z-10 ${isEmpty ? 'top-1.5 right-1.5 w-6 h-6 text-[10px]' : 'top-3 right-3 w-8 h-8 text-sm'}`}
+                      >
+                        ✕
+                      </button>
+                      {!isEmpty && (
+                        <button
+                          onClick={() => addSlot(idx + 1)}
+                          title="이 사진 뒤에 빈 칸 만들기"
+                          className="absolute top-3 right-12 bg-neutral-900/70 hover:bg-blue-600 text-white w-8 h-8 rounded-full opacity-0 group-hover/gimg:opacity-100 transition-all flex items-center justify-center font-bold text-sm shadow-md z-10"
+                        >
+                          ＋
+                        </button>
+                      )}
+                    </>
+                  )}
                 </div>
-              );
+              )
             })}
           </div>
-          <div className="flex justify-end pt-2 border-t border-neutral-100 mt-2">
-            <label className="text-xs font-bold text-blue-600 cursor-pointer hover:underline uppercase tracking-wide">
-              + 사진 추가 연동
-              <input type="file" multiple accept="image/*" className="hidden" onChange={handleUpload} disabled={uploading} />
-            </label>
+          )}
+
+          <div className="flex items-center justify-between gap-3 pt-2 border-t border-neutral-100 mt-2">
+            <p className="text-[10px] text-neutral-400 font-medium select-none">
+              {display === 'slider'
+                ? '파일을 블록 위로 끌어다 놓으면 슬라이드 뒤에 추가됩니다'
+                : '파일을 칸 위로 끌어다 놓으면 그 자리에 · 사진끼리 끌어서 순서 변경 · 다른 이미지 블록으로도 끌어 옮길 수 있어요'}
+            </p>
+            <div className="flex items-center gap-3 shrink-0">
+              {display !== 'slider' && (
+                <button
+                  type="button"
+                  onClick={() => addSlot()}
+                  disabled={busy}
+                  className="text-xs font-bold text-neutral-400 hover:text-blue-600 disabled:opacity-40 transition-colors uppercase tracking-wide"
+                >
+                  ＋ 빈 칸 추가
+                </button>
+              )}
+              <label className={`text-xs font-bold text-blue-600 hover:underline uppercase tracking-wide ${busy ? 'opacity-40' : 'cursor-pointer'}`}>
+                + 사진 추가 연동
+                <input type="file" multiple accept="image/*" className="hidden" onChange={e => { const files = Array.from(e.target.files || []); e.target.value = ''; uploadFiles(files, nextAt()) }} disabled={busy} />
+              </label>
+            </div>
           </div>
         </div>
       )}
 
-      {uploading && <div className="text-center py-4 text-xs font-bold text-blue-500 animate-pulse">이미지 업로드 중...</div>}
+      {progress && (
+        <div className="text-center py-4 text-xs font-bold text-blue-500">
+          이미지 업로드 중... {progress.done}/{progress.total}
+        </div>
+      )}
     </div>
   )
 }
@@ -325,7 +702,7 @@ function ImageGridWidget({ urls, onChange }: { urls: string[], onChange: (urls: 
 // -------------------------------------------------------------
 // Video / Audio Component (1GB Limit)
 // -------------------------------------------------------------
-function MediaWidget({ url, onChange }: { url: string, onChange: (url: string) => void }) {
+function MediaWidget({ url, onChange }: { url: Widget['content'], onChange: (url: string) => void }) {
   const [uploading, setUploading] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
 
@@ -333,7 +710,7 @@ function MediaWidget({ url, onChange }: { url: string, onChange: (url: string) =
   const safeUrl = (() => {
     if (!url) return ''
     if (typeof url === 'object') {
-      return (url as any).url || (url as any).html || ''
+      return !Array.isArray(url) ? url.url || url.html || '' : ''
     }
     if (typeof url === 'string') {
       const trimmed = url.trim()
@@ -344,7 +721,7 @@ function MediaWidget({ url, onChange }: { url: string, onChange: (url: string) =
         try {
           const parsed = JSON.parse(trimmed)
           return parsed.url || parsed.html || trimmed
-        } catch (e) {
+        } catch {
           return trimmed
         }
       }
@@ -357,10 +734,12 @@ function MediaWidget({ url, onChange }: { url: string, onChange: (url: string) =
   const [isEditing, setIsEditing] = useState(!safeUrl)
 
   // Sync state if url changes externally (e.g., loaded draft)
-  useEffect(() => {
-    setInputUrl(safeUrl || '')
+  const [previousUrl, setPreviousUrl] = useState(safeUrl)
+  if (previousUrl !== safeUrl) {
+    setPreviousUrl(safeUrl)
+    setInputUrl(safeUrl)
     setIsEditing(!safeUrl)
-  }, [safeUrl])
+  }
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!e.target.files?.length) return
@@ -392,8 +771,8 @@ function MediaWidget({ url, onChange }: { url: string, onChange: (url: string) =
         onChange(data.url)
         setIsEditing(false)
       }
-    } catch (err: any) {
-      setErrorMsg(err.message || '업로드 중 오류가 발생했습니다.')
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '업로드 중 오류가 발생했습니다.')
       console.error(err)
     }
     setUploading(false)
@@ -437,13 +816,13 @@ function MediaWidget({ url, onChange }: { url: string, onChange: (url: string) =
       {isEditing ? (
         <div className="w-full flex flex-col md:flex-row items-stretch gap-6 min-h-[220px]">
           {/* Left Column: Local Media File Upload */}
-          <label className="flex-1 flex flex-col items-center justify-center p-6 border-2 border-dashed border-neutral-200 hover:border-red-300 rounded-xl cursor-pointer hover:bg-red-50/20 transition-all group relative">
-            <div className="w-12 h-12 rounded-full bg-red-50 text-red-600 flex items-center justify-center mb-3 group-hover:scale-110 transition-transform shadow-inner">
+          <label className="flex-1 flex flex-col items-center justify-center p-6 border-2 border-dashed border-neutral-200 hover:border-red-300 rounded-xl cursor-pointer hover:bg-red-50/20 transition-all group/mupload relative">
+            <div className="w-12 h-12 rounded-full bg-red-50 text-red-600 flex items-center justify-center mb-3 group-hover/mupload:scale-110 transition-transform shadow-inner">
               <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor" className="w-6 h-6">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5m-13.5-9L12 3m0 0 3 3m-3-3v12" />
               </svg>
             </div>
-            <span className="text-sm font-bold text-neutral-700 mb-1 group-hover:text-red-600 transition-colors">📁 로컬 미디어 파일 업로드</span>
+            <span className="text-sm font-bold text-neutral-700 mb-1 group-hover/mupload:text-red-600 transition-colors">📁 로컬 미디어 파일 업로드</span>
             <span className="text-[11px] text-neutral-400 font-medium text-center leading-normal">
               MP4, WEBM, MP3 파일<br />(최대 1GB 제한)
             </span>
@@ -497,12 +876,11 @@ function MediaWidget({ url, onChange }: { url: string, onChange: (url: string) =
           </div>
         </div>
       ) : (
-        <div className="flex flex-col items-center w-full relative group">
+        <div className="flex flex-col items-center w-full relative group/mprev">
           {isAudio ? (
             <audio src={safeUrl} controls className="w-full max-w-md my-6 outline-none rounded" />
           ) : isExternalVideo ? (
             <div className="w-full aspect-video rounded-lg overflow-hidden bg-black shadow-md border border-neutral-800 relative">
-              {/* @ts-ignore */}
               <ReactPlayer src={safeUrl} width="100%" height="100%" controls />
             </div>
           ) : (
@@ -511,7 +889,7 @@ function MediaWidget({ url, onChange }: { url: string, onChange: (url: string) =
 
           {/* Interactive Overlay when hovering over the preview */}
           <div className="absolute inset-0 z-10 hover:bg-black/5 transition-colors cursor-pointer rounded-lg" onClick={handleEditStart}>
-            <div className="absolute top-3 right-3 opacity-0 group-hover:opacity-100 transition-opacity">
+            <div className="absolute top-3 right-3 opacity-0 group-hover/mprev:opacity-100 transition-opacity">
               <button className="bg-white/95 border border-neutral-200 text-neutral-700 text-[11px] font-extrabold px-3 py-1.5 rounded-full shadow-md hover:bg-white hover:text-red-600 transition-all flex items-center gap-1.5 active:scale-95">
                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-3.5 h-3.5">
                   <path strokeLinecap="round" strokeLinejoin="round" d="m16.862 4.487 1.687-1.688a1.875 1.875 0 1 1 2.652 2.652L10.582 16.07a4.5 4.5 0 0 1-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 0 1 1.13-1.897l8.932-8.931Zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0 1 15.75 21H5.25A2.25 2.25 0 0 1 3 18.75V8.25A2.25 2.25 0 0 1 5.25 6H10" />
@@ -533,12 +911,12 @@ function MediaWidget({ url, onChange }: { url: string, onChange: (url: string) =
 // -------------------------------------------------------------
 // Embed Component (iFrame)
 // -------------------------------------------------------------
-function EmbedWidget({ code, onChange }: { code: string, onChange: (code: string) => void }) {
+function EmbedWidget({ code, onChange }: { code: Widget['content'], onChange: (code: string) => void }) {
   // code가 객체로 넘어올 경우(예: { html: "..." })를 위한 방어형 복원 로직
   const safeCode = typeof code === 'string'
     ? code
-    : (code && typeof code === 'object' && (code as any).html)
-      ? (code as any).html
+    : (code && typeof code === 'object' && !Array.isArray(code) && code.html)
+      ? code.html
       : ''
 
   const [inputCode, setInputCode] = useState(safeCode || '')
@@ -575,7 +953,7 @@ function EmbedWidget({ code, onChange }: { code: string, onChange: (code: string
           </div>
         </div>
       ) : (
-        <div className="w-full relative group">
+        <div className="w-full relative group/eprev">
           <div className="w-full flex justify-center bg-neutral-50 rounded p-4 py-6 overflow-hidden min-h-[100px]">
             {tweetId ? (
               <div className="light w-full max-w-lg flex justify-center pointer-events-none">
@@ -583,8 +961,7 @@ function EmbedWidget({ code, onChange }: { code: string, onChange: (code: string
               </div>
             ) : isVideoUrl ? (
               <div className="w-full max-w-3xl aspect-video relative pointer-events-none">
-                {/* @ts-ignore */}
-                <ReactPlayer url={safeCode} width="100%" height="100%" controls />
+                  <ReactPlayer src={safeCode} width="100%" height="100%" controls />
               </div>
             ) : (
               <div className="w-full flex justify-center pointer-events-none" dangerouslySetInnerHTML={{ __html: typeof window !== 'undefined' ? sanitizeRichHtml(safeCode) : safeCode }} />
@@ -593,7 +970,7 @@ function EmbedWidget({ code, onChange }: { code: string, onChange: (code: string
 
           {/* Interactive Overlay to prevent accidental clicks while dragging, but allow editing */}
           <div className="absolute inset-0 z-10 hover:bg-black/5 transition-colors cursor-pointer" onClick={() => setIsEditing(true)}>
-            <div className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity">
+            <div className="absolute top-2 right-2 opacity-0 group-hover/eprev:opacity-100 transition-opacity">
               <button className="bg-white/90 border border-neutral-200 text-neutral-700 text-xs font-bold px-3 py-1 rounded shadow-md hover:bg-white transition-colors">
                 코드/링크 수정
               </button>
@@ -972,14 +1349,89 @@ const GUIDE_ACCORDIONS: GuideAccordionItem[] = [
         </div>
       </div>
     )
+  },
+  {
+    id: 11,
+    title: "12. 초안 · 자동 저장",
+    subtitle: "입력을 멈추면 2초 뒤 이 브라우저에 초안이 자동 저장됩니다.",
+    description: "타이핑을 멈추면 2초 뒤 초안이 자동 저장되고, 상단 '초안으로 저장' 버튼으로 수동 저장도 가능합니다. 초안은 최대 5개까지 지금 쓰는 브라우저(기기)에만 보관되며 — 다른 기기에선 안 보입니다 — 5개가 가득 찬 상태에서 새 초안을 저장하려 하면 가장 오래된 초안을 삭제할지 확인창이 뜹니다(확인 전까지는 저장되지 않아요). 발행하면 해당 초안은 자동으로 정리됩니다.",
+    icon: "💾",
+    badge: "Auto Save",
+    renderVisual: () => (
+      <div className="w-full h-full p-4 relative flex flex-col justify-center items-center gap-2.5 select-none overflow-hidden">
+        <div className="w-60 h-8 bg-neutral-900 border border-neutral-800 rounded-lg flex items-center justify-between px-2 shadow-md shrink-0">
+          <span className="text-[6px] text-neutral-500 font-mono uppercase tracking-widest">Editor Header</span>
+          <div className="flex items-center gap-1.5">
+            <span className="draft-save-label-anim text-[7px] font-bold bg-neutral-950 border border-neutral-800 rounded px-1.5 py-0.5" />
+            <span className="draft-badge-anim text-[7px] font-bold text-blue-300 bg-blue-950/60 border border-blue-900/50 rounded-full px-1.5 py-0.5">5/5</span>
+          </div>
+        </div>
+        <div className="w-60 bg-neutral-900 border border-neutral-800 rounded-lg p-1.5 flex flex-col gap-1 shadow-md">
+          <div className="text-[6px] text-neutral-500 font-extrabold uppercase tracking-widest px-0.5">Draft List · Max 5 · This Browser Only</div>
+          <div className="draft-row-new-anim h-3.5 bg-indigo-950/50 border border-indigo-900/60 rounded px-1.5 flex items-center justify-between">
+            <span className="text-[6px] text-indigo-300 font-bold">방금 저장된 새 초안</span>
+            <span className="text-[6px] text-indigo-400/70 font-mono font-bold">NEW</span>
+          </div>
+          <div className="h-3.5 bg-neutral-950 border border-neutral-800 rounded px-1.5 flex items-center">
+            <span className="text-[6px] text-neutral-400 font-bold">이미지 블록 포함 초안</span>
+          </div>
+          <div className="draft-row-old-anim h-3.5 bg-neutral-950 border border-neutral-800 rounded px-1.5 flex items-center justify-between">
+            <span className="text-[6px] text-neutral-500 font-bold">가장 오래된 초안</span>
+            <span className="text-[6px] text-red-400/80 font-mono font-bold">OLD</span>
+          </div>
+        </div>
+      </div>
+    )
+  },
+  {
+    id: 12,
+    title: "13. 블록 미니맵",
+    subtitle: "우측 사이드바 미니맵에서 순서 변경과 블록 점프를 합니다.",
+    description: "넓은 화면(데스크톱) 전용 우측 사이드바의 미니맵에서 카드를 드래그하면 본문 블록 순서가 그대로 함께 바뀌고, 카드를 클릭하면 해당 블록 위치로 즉시 스크롤 이동하며 보라색 링으로 하이라이트됩니다.",
+    icon: "🧭",
+    badge: "Navigator",
+    renderVisual: () => (
+      <div className="w-full h-full p-4 relative flex items-center justify-center gap-3 select-none overflow-hidden">
+        <div className="w-32 flex flex-col gap-1.5">
+          <div className="minimap-canvas-a-anim h-9 bg-neutral-900 border border-neutral-800 rounded flex items-center px-2 shadow-md">
+            <span className="text-[6px] text-neutral-500 font-mono">📝 텍스트 블록</span>
+          </div>
+          <div className="minimap-canvas-b-anim h-9 bg-neutral-900 border border-neutral-800 rounded flex items-center px-2 shadow-md">
+            <span className="text-[6px] text-neutral-500 font-mono">🖼️ 이미지 블록</span>
+          </div>
+        </div>
+        <div className="w-24 bg-neutral-900 border border-neutral-800 rounded-lg p-1.5 flex flex-col gap-1.5 shadow-md">
+          <div className="text-[6px] text-neutral-500 font-extrabold uppercase tracking-widest">Navigator</div>
+          <div className="minimap-card-a-anim h-6 bg-neutral-950 border border-neutral-800 rounded px-1.5 flex items-center gap-1">
+            <span className="text-[7px]">📝</span><span className="text-[6px] text-neutral-400 font-bold">텍스트</span>
+          </div>
+          <div className="minimap-card-b-anim h-6 bg-neutral-950 border border-neutral-800 rounded px-1.5 flex items-center gap-1">
+            <span className="text-[7px]">🖼️</span><span className="text-[6px] text-neutral-400 font-bold">이미지</span>
+          </div>
+        </div>
+        <div className="absolute minimap-cursor-anim z-20">
+          <CursorSvg />
+        </div>
+      </div>
+    )
   }
 ]
 
 // -------------------------------------------------------------
 // Main Editor Canvas
 // -------------------------------------------------------------
-export default function EditorCanvas({ creatorName, sectionId, initialProject, initialWidgets, categories = [] }: { creatorName: string, sectionId?: string, initialProject?: any, initialWidgets?: any, categories?: any[] }) {
-  const [isMounted, setIsMounted] = useState(false)
+type EditorCanvasProps = {
+  creatorName: string; sectionId?: string; initialProject?: EditorProject | null;
+  initialWidgets?: Widget[] | null; categories?: EditorCategory[];
+}
+
+export default function EditorCanvas(props: EditorCanvasProps) {
+  const hydrated = useHydrated()
+  // dnd-kit and local draft storage only initialize after browser hydration.
+  return hydrated ? <EditorCanvasSession key={`${props.creatorName}:${props.initialProject?.id || 'new'}`} {...props} /> : null
+}
+
+function EditorCanvasSession({ creatorName, sectionId, initialProject, initialWidgets, categories = [] }: EditorCanvasProps) {
   const [showGuide, setShowGuide] = useState(false)
   const [isGuideClosing, setIsGuideClosing] = useState(false)
   const [guideViewMode, setGuideViewMode] = useState<'drawer' | 'modal'>('drawer')
@@ -988,7 +1440,7 @@ export default function EditorCanvas({ creatorName, sectionId, initialProject, i
   // Realtime Preview Simulator States
   const [showPreview, setShowPreview] = useState(false)
   const [isPreviewClosing, setIsPreviewClosing] = useState(false)
-  const [profileData, setProfileData] = useState<any>(null)
+  const [profileData, setProfileData] = useState<Awaited<ReturnType<typeof getProfileForPreviewAction>>>(null)
 
   // Premium System Toast Notifications
   const [toasts, setToasts] = useState<{ id: string; title: string; description: string; icon?: string }[]>([])
@@ -996,7 +1448,7 @@ export default function EditorCanvas({ creatorName, sectionId, initialProject, i
   const [isPublishOpen, setIsPublishOpen] = useState(false)
 
   const showToast = (title: string, description: string, icon?: string) => {
-    const newId = Date.now().toString()
+    const newId = crypto.randomUUID()
     const newToast = { id: newId, title, description, icon }
     setToasts(prev => [newToast, ...prev].slice(0, 3)) // Max 3 items stack
 
@@ -1014,6 +1466,23 @@ export default function EditorCanvas({ creatorName, sectionId, initialProject, i
         .catch((err) => console.error('[Editor] Profile fetch failed:', err))
     }
   }, [creatorName])
+
+  // 이미지 그리드 밖(에디터 여백 등)에 파일을 놓쳐 떨어뜨리면 브라우저가 그 파일로 이동해
+  // 작성 중인 초안이 통째로 날아간다. 블록이 처리하지 않은 드롭은 여기서 흡수한다.
+  useEffect(() => {
+    const swallow = (e: DragEvent) => {
+      if (e.defaultPrevented) return // 그리드 블록이 이미 받아 간 드래그
+      if (!Array.from(e.dataTransfer?.types || []).includes('Files')) return
+      e.preventDefault()
+      if (e.type === 'dragover' && e.dataTransfer) e.dataTransfer.dropEffect = 'none'
+    }
+    window.addEventListener('dragover', swallow)
+    window.addEventListener('drop', swallow)
+    return () => {
+      window.removeEventListener('dragover', swallow)
+      window.removeEventListener('drop', swallow)
+    }
+  }, [])
 
   const closeGuide = () => {
     setIsGuideClosing(true)
@@ -1035,8 +1504,14 @@ export default function EditorCanvas({ creatorName, sectionId, initialProject, i
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle')
   const [isDirty, setIsDirty] = useState(false)
 
-  const [draftSessionId, setDraftSessionId] = useState(() => Date.now().toString())
-  const [draftsList, setDraftsList] = useState<Draft[]>([])
+  const [draftSessionId, setDraftSessionId] = useState(() => crypto.randomUUID())
+  const [draftsList, setDraftsList] = useState<Draft[]>(() => {
+    try {
+      const saved = localStorage.getItem(draftsKey)
+      const parsed: Draft[] = saved ? JSON.parse(saved) : []
+      return Array.isArray(parsed) ? parsed : []
+    } catch { return [] }
+  })
   const [showDrafts, setShowDrafts] = useState(false)
   const [draftWarning, setDraftWarning] = useState(false)
 
@@ -1046,27 +1521,16 @@ export default function EditorCanvas({ creatorName, sectionId, initialProject, i
     ]
   )
 
-  useEffect(() => {
-    setIsMounted(true)
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem(draftsKey)
-        if (saved) {
-          const parsed = JSON.parse(saved) as Draft[]
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            setDraftsList(parsed)
-          }
-        }
-      } catch (e) { }
-    }
-  }, [draftsKey])
+  // 마지막으로 클릭/포커스한 블록. 새 블록은 항상 이 블록 바로 아래에 삽입된다.
+  // (아직 아무것도 안 골랐으면 예전처럼 맨 끝에 붙는다)
+  const [activeWidgetId, setActiveWidgetId] = useState<string | null>(null)
 
-  const saveToDrafts = (isManual: boolean = false, ignoreLimit: boolean = false) => {
+  const saveToDrafts = useCallback((ignoreLimit: boolean = false) => {
     let currentDrafts: Draft[] = []
     try {
       const saved = localStorage.getItem(draftsKey)
       if (saved) currentDrafts = JSON.parse(saved)
-    } catch (e) { }
+    } catch { }
 
     const existingIndex = currentDrafts.findIndex(d => d.sessionId === draftSessionId)
 
@@ -1112,19 +1576,18 @@ export default function EditorCanvas({ creatorName, sectionId, initialProject, i
     localStorage.setItem(draftsKey, JSON.stringify(currentDrafts))
     setDraftsList(currentDrafts)
     return true
-  }
+  }, [draftSessionId, draftsKey, initialProject?.id, widgets])
 
   // Auto-save tracking
   useEffect(() => {
-    if (!isMounted || !isDirty) return
+    if (!isDirty) return
 
     const timer = setTimeout(() => {
       saveToDrafts()
     }, 2000) // Auto-save after 2s of inactivity
 
     return () => clearTimeout(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [widgets, isMounted, isDirty])
+  }, [saveToDrafts, isDirty])
 
   // Prevent leaving if dirty
   useEffect(() => {
@@ -1139,7 +1602,7 @@ export default function EditorCanvas({ creatorName, sectionId, initialProject, i
   }, [isDirty])
 
   const handleManualSave = () => {
-    const saved = saveToDrafts(true)
+    const saved = saveToDrafts()
     if (!saved) return // Cancelled by user
     setSaveStatus('saving')
     setIsDirty(false)
@@ -1169,7 +1632,7 @@ export default function EditorCanvas({ creatorName, sectionId, initialProject, i
           setShowDrafts(false)
         }
       }
-    } catch (e) { }
+    } catch { }
   }
 
   const removeCurrentDraft = () => {
@@ -1181,7 +1644,7 @@ export default function EditorCanvas({ creatorName, sectionId, initialProject, i
         localStorage.setItem(draftsKey, JSON.stringify(currentDrafts))
         setDraftsList(currentDrafts)
       }
-    } catch (e) { }
+    } catch { }
   }
 
   // dnd-kit sensors
@@ -1220,34 +1683,244 @@ export default function EditorCanvas({ creatorName, sectionId, initialProject, i
     }
   }
 
-  const addWidget = (type: WidgetType) => {
+  // 새 블록으로 시선을 옮겨 준다 (선택 아래·드롭 위치에 생기면 화면 밖일 수 있으므로)
+  const focusWidget = (id: string) => {
+    setTimeout(() => {
+      const el = document.getElementById(`widget-card-${id}`)
+      if (!el) return
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      el.classList.add('ring-4', 'ring-blue-500/40', 'ring-offset-2')
+      setTimeout(() => el.classList.remove('ring-4', 'ring-blue-500/40', 'ring-offset-2'), 1300)
+    }, 60)
+  }
+
+  const addWidgetAt = (type: WidgetType, index: number) => {
     setIsDirty(true)
-    const newId = Date.now().toString()
-    setWidgets([...widgets, { id: newId, type, content: type === 'text' ? '' : type === 'image_grid' ? [] : '' }])
-    
+    const newId = crypto.randomUUID()
+    const newWidget: Widget = { id: newId, type, content: type === 'text' ? '' : type === 'image_grid' ? [] : '' }
+    const at = Math.max(0, Math.min(index, widgets.length))
+
+    setWidgets(prev => {
+      const i = Math.max(0, Math.min(index, prev.length))
+      return [...prev.slice(0, i), newWidget, ...prev.slice(i)]
+    })
+    // 만들자마자 선택 상태로 — 다음 블록이 이 아래로 이어 붙는다
+    setActiveWidgetId(newId)
+    focusWidget(newId)
+
+    const where = at >= widgets.length ? '맨 아래에 배치되었습니다!' : `${at + 1}번째 자리에 배치되었습니다!`
     if (type === 'text') {
-      showToast('텍스트 블록 추가됨', '방금 전 • 1개의 텍스트 블록이 배치되었습니다!', '📝')
+      showToast('텍스트 블록 추가됨', `방금 전 • 텍스트 블록이 ${where}`, '📝')
     } else if (type === 'image_grid') {
-      showToast('포토 그리드 추가됨', '방금 전 • 1개의 이미지 그리드 위젯이 배치되었습니다!', '🖼️')
+      showToast('포토 그리드 추가됨', `방금 전 • 이미지 그리드 위젯이 ${where}`, '🖼️')
     } else if (type === 'video') {
-      showToast('미디어 위젯 추가됨', '방금 전 • 1개의 비디오/오디오 위젯이 배치되었습니다!', '▶')
+      showToast('미디어 위젯 추가됨', `방금 전 • 비디오/오디오 위젯이 ${where}`, '▶')
     } else if (type === 'embed') {
-      showToast('외부 임베드 추가됨', '방금 전 • 1개의 iframe 임베드 링크가 연동되었습니다!', '🔗')
+      showToast('외부 임베드 추가됨', `방금 전 • iframe 임베드 링크가 ${where}`, '🔗')
     }
   }
 
-  const updateWidgetContent = (id: string, newContent: any) => {
+  // 클릭 추가: 선택된 블록 바로 아래 (선택이 없으면 맨 끝)
+  const addWidget = (type: WidgetType) => {
+    const i = widgets.findIndex(w => w.id === activeWidgetId)
+    addWidgetAt(type, i < 0 ? widgets.length : i + 1)
+  }
+
+  // 미니맵 한 칸 이동 (Shift = 맨 끝까지)
+  const moveWidget = (id: string, dir: -1 | 1, toEdge: boolean) => {
+    setWidgets(prev => {
+      const i = prev.findIndex(w => w.id === id)
+      if (i < 0) return prev
+      const j = toEdge ? (dir < 0 ? 0 : prev.length - 1) : i + dir
+      if (j < 0 || j >= prev.length || j === i) return prev
+      setIsDirty(true)
+      return arrayMove(prev, i, j)
+    })
+  }
+
+  // 다른 이미지 블록이 이 블록의 사진을 가져갔다 → 원본에서 제거
+  const takeImageFromWidget = (fromWidgetId: string, urlIndex: number, url: string) => {
+    setIsDirty(true)
+    setWidgets(prev => prev.map(w => {
+      if (w.id !== fromWidgetId || w.type !== 'image_grid') return w
+      const arr = Array.isArray(w.content) ? (w.content as string[]) : []
+      // urlIndex 가 어긋났으면(그 사이 편집 등) URL 로 다시 찾는다
+      const i = arr[urlIndex] === url ? urlIndex : arr.indexOf(url)
+      if (i < 0) return w
+      return { ...w, content: arr.filter((_, k) => k !== i) }
+    }))
+  }
+
+  // 사진 여러 장을 "블록 1개당 1장"으로 쭉 만들어 넣는다 (한 장짜리 그리드를 손으로 만들던 작업 제거)
+  const insertImageBlocks = (imgUrls: string[], at: number) => {
+    if (!imgUrls.length) return
+    setIsDirty(true)
+    const stamp = crypto.randomUUID()
+    const blocks: Widget[] = imgUrls.map((u, k) => ({ id: `${stamp}-${k}`, type: 'image_grid', content: [u], display: 'grid' }))
+    setWidgets(prev => {
+      const i = Math.max(0, Math.min(at, prev.length))
+      return [...prev.slice(0, i), ...blocks, ...prev.slice(i)]
+    })
+    // 선택은 마지막 블록(다음 추가가 이어지도록), 시선은 첫 블록
+    setActiveWidgetId(blocks[blocks.length - 1].id)
+    focusWidget(blocks[0].id)
+    showToast('사진 블록 자동 생성', `방금 전 • 사진 ${imgUrls.length}장이 각각 이미지 블록으로 만들어졌습니다!`, '🖼️')
+  }
+
+  const [bulkUpload, setBulkUpload] = useState<{ done: number, total: number } | null>(null)
+
+  const uploadImagesAsBlocks = async (input: FileList | File[] | null, at: number) => {
+    const all = Array.from(input || [])
+    const files = all.filter(f => f.type.startsWith('image/'))
+    if (!files.length) {
+      if (all.length) showToast('올릴 수 없는 파일', '방금 전 • 이미지 파일만 블록으로 만들 수 있습니다.', '⚠️')
+      return
+    }
+    setBulkUpload({ done: 0, total: files.length })
+    const uploaded: string[] = []
+    for (const file of files) {
+      const formData = new FormData()
+      formData.append('file', file)
+      try {
+        const response = await fetch('/api/upload', { method: 'POST', body: formData })
+        if (!response.ok) {
+          const errorData = await response.json().catch(() => null)
+          throw new Error(errorData?.error || '이미지 업로드에 실패했습니다.')
+        }
+        const data = await response.json()
+        if (data.url) { uploaded.push(data.url); trackSessionUpload(data.url) }
+      } catch (err) {
+        console.error(err)
+        showToast('업로드 실패', `방금 전 • ${err instanceof Error ? err.message : '이미지 업로드에 실패했습니다.'}`, '⚠️')
+      }
+      setBulkUpload(p => (p ? { ...p, done: p.done + 1 } : p))
+    }
+    setBulkUpload(null)
+    insertImageBlocks(uploaded, at)
+  }
+
+  // 이미지 블록이 "한 장씩 따로" 로 올린 결과를 받아 자기 뒤에 블록을 펼친다
+  const splitImagesIntoBlocks = (widgetId: string, imgUrls: string[]) => {
+    if (!imgUrls.length) return
+    const i = widgets.findIndex(w => w.id === widgetId)
+    if (i < 0) { insertImageBlocks(imgUrls, widgets.length); return }
+    const cur = widgets[i]
+    const curEmpty = !Array.isArray(cur.content) || cur.content.length === 0
+    if (curEmpty) {
+      // 지금 비어 있는 이 블록을 첫 장으로 쓰고 나머지를 뒤에 붙인다
+      setIsDirty(true)
+      setWidgets(prev => prev.map(w => (w.id === widgetId ? { ...w, content: [imgUrls[0]], display: 'grid' } : w)))
+      insertImageBlocks(imgUrls.slice(1), i + 1)
+      if (imgUrls.length === 1) showToast('사진 블록 자동 생성', '방금 전 • 사진 1장이 이미지 블록에 들어갔습니다!', '🖼️')
+    } else {
+      insertImageBlocks(imgUrls, i + 1)
+    }
+  }
+
+  // --- 하단 커맨드 바/사이드바에서 블록을 끌어다 원하는 자리에 놓기 ---
+  const [paletteDrag, setPaletteDrag] = useState<WidgetType | null>(null)
+  const [dropIndex, setDropIndex] = useState<number | null>(null)
+  // 캔버스로 끌어온 이미지 파일 개수 (이미지 블록 위는 그쪽이 처리하므로 제외)
+  const [fileDragCount, setFileDragCount] = useState<number | null>(null)
+
+  const paletteDragProps = (type: WidgetType) => ({
+    draggable: true,
+    onDragStart: (e: React.DragEvent) => {
+      e.dataTransfer.setData(PALETTE_DRAG_MIME, type)
+      e.dataTransfer.setData('text/plain', type)
+      e.dataTransfer.effectAllowed = 'copy'
+      setPaletteDrag(type)
+    },
+    onDragEnd: () => { setPaletteDrag(null); setDropIndex(null) },
+  })
+
+  // 이미지 블록 위에 떨어지는 파일은 그 블록이 직접 처리한다(한 그리드에 모아 담기).
+  // 캔버스는 그 밖의 자리만 맡아 "사진 1장 = 블록 1개"로 펼친다.
+  const overImageBlock = (e: React.DragEvent) =>
+    !!(e.target as HTMLElement)?.closest?.('[data-image-grid-block]')
+  const countDraggedFiles = (e: React.DragEvent) =>
+    Array.from(e.dataTransfer?.items || []).filter(it => it.kind === 'file').length
+
+  // 블록 카드의 위/아래 절반 중 어디에 있는지로 삽입 위치를 정한다
+  const slotIndexFor = (e: React.DragEvent, i: number) => {
+    const r = e.currentTarget.getBoundingClientRect()
+    return e.clientY < r.top + r.height / 2 ? i : i + 1
+  }
+  const canvasAccepts = (e: React.DragEvent) => {
+    if (hasType(e, PALETTE_DRAG_MIME)) return 'palette' as const
+    if (hasType(e, 'Files') && !overImageBlock(e)) return 'files' as const
+    return null
+  }
+
+  const onSlotDragOver = (e: React.DragEvent, i: number) => {
+    const kind = canvasAccepts(e)
+    if (!kind) { if (hasType(e, 'Files')) { setDropIndex(null); setFileDragCount(null) } return }
+    e.preventDefault()
+    e.stopPropagation()
+    e.dataTransfer.dropEffect = 'copy'
+    setDropIndex(slotIndexFor(e, i))
+    if (kind === 'files') setFileDragCount(countDraggedFiles(e))
+  }
+  const onSlotDrop = (e: React.DragEvent, i: number) => {
+    const kind = canvasAccepts(e)
+    if (!kind) return
+    e.preventDefault()
+    e.stopPropagation()
+    const at = slotIndexFor(e, i)
+    setDropIndex(null)
+    setPaletteDrag(null)
+    setFileDragCount(null)
+    if (kind === 'files') { uploadImagesAsBlocks(e.dataTransfer.files, at); return }
+    const type = (e.dataTransfer.getData(PALETTE_DRAG_MIME) || paletteDrag) as WidgetType
+    if (type) addWidgetAt(type, at)
+  }
+  // 블록 밖 여백에 놓으면 맨 끝
+  const onCanvasDragOver = (e: React.DragEvent) => {
+    const kind = canvasAccepts(e)
+    if (!kind) return
+    e.preventDefault()
+    e.dataTransfer.dropEffect = 'copy'
+    setDropIndex(widgets.length)
+    if (kind === 'files') setFileDragCount(countDraggedFiles(e))
+  }
+  const onCanvasDragLeave = (e: React.DragEvent) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
+    setDropIndex(null)
+    setFileDragCount(null)
+  }
+  const onCanvasDrop = (e: React.DragEvent) => {
+    const kind = canvasAccepts(e)
+    if (!kind) return
+    e.preventDefault()
+    setDropIndex(null)
+    setPaletteDrag(null)
+    setFileDragCount(null)
+    if (kind === 'files') { uploadImagesAsBlocks(e.dataTransfer.files, widgets.length); return }
+    const type = (e.dataTransfer.getData(PALETTE_DRAG_MIME) || paletteDrag) as WidgetType
+    if (type) addWidgetAt(type, widgets.length)
+  }
+
+  const updateWidgetContent = (id: string, newContent: Widget['content']) => {
     setIsDirty(true)
     setWidgets(prev => prev.map(w => w.id === id ? { ...w, content: newContent } : w))
   }
 
+  const updateWidgetDisplay = (id: string, display: 'grid' | 'slider') => {
+    setIsDirty(true)
+    setWidgets(prev => prev.map(w => w.id === id ? { ...w, display } : w))
+  }
+
   const deleteWidget = (id: string) => {
     setIsDirty(true)
+    // 선택된 블록을 지웠다면 바로 위 블록으로 선택을 넘긴다 (없으면 선택 해제 → 맨 끝에 추가)
+    if (id === activeWidgetId) {
+      const i = widgets.findIndex(w => w.id === id)
+      setActiveWidgetId(i > 0 ? widgets[i - 1].id : null)
+    }
     setWidgets(prev => prev.filter(w => w.id !== id))
     showToast('콘텐츠 블록 삭제됨', '방금 전 • 1개의 위젯이 화면에서 완전히 제거되었습니다!', '🗑')
   }
 
-  if (!isMounted) return null // dnd-kit Client-side hydration safeguard
 
   return (
     <>
@@ -1373,7 +2046,7 @@ export default function EditorCanvas({ creatorName, sectionId, initialProject, i
             <button
               onClick={() => {
                 setDraftWarning(false);
-                saveToDrafts(true, true);
+                saveToDrafts(true);
                 setIsDirty(false);
                 setSaveStatus('saved');
                 setTimeout(() => setSaveStatus('idle'), 2000)
@@ -1395,22 +2068,61 @@ export default function EditorCanvas({ creatorName, sectionId, initialProject, i
       <div className="flex flex-1 overflow-hidden relative">
         <div className="flex-1 overflow-y-auto bg-[#fafafa] p-4 sm:p-10 flex flex-col items-center justify-start pb-64">
 
-          <div className="w-full max-w-[850px]">
+          <div className="w-full max-w-[850px]" onDragOver={onCanvasDragOver} onDragLeave={onCanvasDragLeave} onDrop={onCanvasDrop}>
 
             {widgets.length === 0 ? (
-              <div className="w-full h-40 flex items-center justify-center border-2 border-dashed border-neutral-300 rounded text-neutral-400 font-medium">
-                우측 메뉴를 사용하여 위젯을 추가하세요.
+              /* 우측 사이드바는 lg 미만에서 숨겨지므로 항상 보이는 하단 커맨드 바를 안내 + 인라인 빠른 추가 */
+              <div className={`w-full h-48 flex flex-col items-center justify-center gap-4 border-2 border-dashed rounded font-medium transition-colors ${paletteDrag || fileDragCount ? 'border-blue-400 bg-blue-50/60 text-blue-600' : 'border-neutral-300 text-neutral-400'}`}>
+                <span>
+                  {fileDragCount ? `사진 ${fileDragCount}장 → 이미지 블록 ${fileDragCount}개가 만들어집니다`
+                    : paletteDrag ? '여기에 놓으면 첫 블록이 만들어집니다'
+                    : '사진 파일을 끌어다 놓으면 장수만큼 이미지 블록이 만들어집니다.'}
+                </span>
+                <div className="flex flex-wrap justify-center gap-2.5">
+                  <button onClick={() => addWidget('text')} className="px-4 py-2 bg-white border border-neutral-200 rounded-full text-xs font-bold shadow-sm hover:shadow text-neutral-600 transition-all hover:text-blue-600">
+                    + 텍스트 서식
+                  </button>
+                  <button onClick={() => addWidget('image_grid')} className="px-4 py-2 bg-white border border-neutral-200 rounded-full text-xs font-bold shadow-sm hover:shadow text-neutral-600 transition-all hover:text-blue-600">
+                    + 포토 그리드
+                  </button>
+                  <button onClick={() => addWidget('video')} className="px-4 py-2 bg-white border border-neutral-200 rounded-full text-xs font-bold shadow-sm hover:shadow text-neutral-600 transition-all hover:text-red-600">
+                    + 비디오/오디오
+                  </button>
+                </div>
               </div>
             ) : (
               <DndContext id="editor-dnd-context" sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
                 <SortableContext items={widgets.map(w => w.id)} strategy={verticalListSortingStrategy}>
-                  {widgets.map((w) => (
-                    <SortableWidget key={w.id} id={w.id} type={w.type} onDelete={() => deleteWidget(w.id)}>
+                  {widgets.map((w, i) => (
+                    /* 커맨드 바에서 끌어온 블록의 착지 지점 — 카드 위/아래 절반으로 앞·뒤를 가른다 */
+                    <div key={w.id} className="relative" onDragOver={e => onSlotDragOver(e, i)} onDrop={e => onSlotDrop(e, i)}>
+                      {(paletteDrag || fileDragCount) && dropIndex === i && (
+                        <div className="absolute -top-4 left-0 right-0 h-1 rounded-full bg-blue-500 shadow-[0_0_0_4px_rgba(59,130,246,0.18)] z-40 pointer-events-none" />
+                      )}
+                      {(paletteDrag || fileDragCount) && dropIndex === i + 1 && (
+                        <div className="absolute -bottom-4 left-0 right-0 h-1 rounded-full bg-blue-500 shadow-[0_0_0_4px_rgba(59,130,246,0.18)] z-40 pointer-events-none" />
+                      )}
+                    <SortableWidget
+                      id={w.id}
+                      type={w.type}
+                      onDelete={() => deleteWidget(w.id)}
+                      isActive={w.id === activeWidgetId}
+                      onActivate={() => setActiveWidgetId(w.id)}
+                    >
                       {w.type === 'text' && (
                         <RichTextEditor content={w.content as string} onChange={(newContent) => updateWidgetContent(w.id, newContent)} />
                       )}
                       {w.type === 'image_grid' && (
-                        <ImageGridWidget urls={w.content as string[]} onChange={(newUrls) => updateWidgetContent(w.id, newUrls)} />
+                        <ImageGridWidget
+                          widgetId={w.id}
+                          urls={w.content as string[]}
+                          display={w.display}
+                          onChange={(newUrls) => updateWidgetContent(w.id, newUrls)}
+                          onDisplayChange={(d) => updateWidgetDisplay(w.id, d)}
+                          onTakeImageFrom={takeImageFromWidget}
+                          onSelectBlock={() => { setActiveWidgetId(w.id); focusWidget(w.id) }}
+                          onSplitImages={(imgUrls) => splitImagesIntoBlocks(w.id, imgUrls)}
+                        />
                       )}
                       {w.type === 'video' && (
                         <MediaWidget url={w.content as string} onChange={(newUrl) => updateWidgetContent(w.id, newUrl)} />
@@ -1419,26 +2131,18 @@ export default function EditorCanvas({ creatorName, sectionId, initialProject, i
                         <EmbedWidget code={w.content as string} onChange={(newCode) => updateWidgetContent(w.id, newCode)} />
                       )}
                     </SortableWidget>
+                    </div>
                   ))}
                 </SortableContext>
               </DndContext>
             )}
 
-            {/* Bottom inline insert bar */}
-            <div className="mt-12 flex flex-wrap justify-center gap-3 opacity-50 hover:opacity-100 transition-opacity">
-              <button onClick={() => addWidget('text')} className="px-5 py-2.5 bg-white border border-neutral-200 rounded-full text-xs font-bold shadow-sm hover:shadow text-neutral-600 transition-all hover:text-blue-600">
-                + 텍스트 서식
-              </button>
-              <button onClick={() => addWidget('image_grid')} className="px-5 py-2.5 bg-white border border-neutral-200 rounded-full text-xs font-bold shadow-sm hover:shadow text-neutral-600 transition-all hover:text-blue-600">
-                + 이미지
-              </button>
-              <button onClick={() => addWidget('video')} className="px-5 py-2.5 bg-white border border-neutral-200 rounded-full text-xs font-bold shadow-sm hover:shadow text-neutral-600 transition-all hover:text-red-600">
-                + 비디오/오디오
-              </button>
-              <button onClick={() => addWidget('embed')} className="px-5 py-2.5 bg-white border border-neutral-200 rounded-full text-xs font-bold shadow-sm hover:shadow text-neutral-600 transition-all hover:text-purple-600">
-                + 임베드 추가
-              </button>
-            </div>
+            {/* 맨 끝 착지 지점 — 하단 인라인 추가 버튼은 고정 커맨드 바에 가려 보이지 않아 제거했다 */}
+            {(paletteDrag || fileDragCount) && widgets.length > 0 && (
+              <div className="h-16 mt-2 flex items-center justify-center">
+                <div className={`w-full h-1 rounded-full transition-colors ${dropIndex === widgets.length ? 'bg-blue-500 shadow-[0_0_0_4px_rgba(59,130,246,0.18)]' : 'bg-neutral-200'}`} />
+              </div>
+            )}
 
           </div>
         </div>
@@ -1449,23 +2153,27 @@ export default function EditorCanvas({ creatorName, sectionId, initialProject, i
             <div className="w-2 h-2 bg-blue-500 rounded-full" /> 콘텐츠 추가
           </h3>
 
+          <p className="text-[10px] text-neutral-400 font-semibold -mt-6 mb-4 normal-case select-none">
+            눌러서 추가하거나, 끌어다 원하는 자리에 놓으세요.
+          </p>
+
           <div className="grid grid-cols-2 gap-4 mb-6">
-            <button onClick={() => addWidget('image_grid')} className="flex flex-col items-center justify-center p-6 bg-neutral-50 hover:bg-blue-50 hover:border-blue-200 border border-neutral-200 rounded-xl group transition-all">
+            <button {...paletteDragProps('image_grid')} onClick={() => addWidget('image_grid')} className="cursor-grab active:cursor-grabbing flex flex-col items-center justify-center p-6 bg-neutral-50 hover:bg-blue-50 hover:border-blue-200 border border-neutral-200 rounded-xl group transition-all">
               <span className="text-2xl mb-3 opacity-60 group-hover:opacity-100 group-hover:text-blue-600">🖼️</span>
               <span className="text-[11px] font-bold text-neutral-500 tracking-wide group-hover:text-blue-700">포토 그리드</span>
             </button>
 
-            <button onClick={() => addWidget('text')} className="flex flex-col items-center justify-center p-6 bg-neutral-50 hover:bg-blue-50 hover:border-blue-200 border border-neutral-200 rounded-xl group transition-all">
+            <button {...paletteDragProps('text')} onClick={() => addWidget('text')} className="cursor-grab active:cursor-grabbing flex flex-col items-center justify-center p-6 bg-neutral-50 hover:bg-blue-50 hover:border-blue-200 border border-neutral-200 rounded-xl group transition-all">
               <span className="text-2xl mb-3 opacity-60 group-hover:opacity-100 group-hover:text-blue-600">📝</span>
               <span className="text-[11px] font-bold text-neutral-500 tracking-wide group-hover:text-blue-700">텍스트 서식</span>
             </button>
 
-            <button onClick={() => addWidget('video')} className="flex flex-col items-center justify-center p-6 bg-neutral-50 hover:bg-red-50 hover:border-red-200 border border-neutral-200 rounded-xl group transition-all">
+            <button {...paletteDragProps('video')} onClick={() => addWidget('video')} className="cursor-grab active:cursor-grabbing flex flex-col items-center justify-center p-6 bg-neutral-50 hover:bg-red-50 hover:border-red-200 border border-neutral-200 rounded-xl group transition-all">
               <span className="text-2xl mb-3 opacity-60 group-hover:opacity-100 group-hover:text-red-600">▶</span>
               <span className="text-[11px] font-bold text-neutral-500 tracking-wide group-hover:text-red-700">비디오/오디오</span>
             </button>
 
-            <button onClick={() => addWidget('embed')} className="flex flex-col items-center justify-center p-6 bg-neutral-50 hover:bg-purple-50 hover:border-purple-200 border border-neutral-200 rounded-xl group transition-all">
+            <button {...paletteDragProps('embed')} onClick={() => addWidget('embed')} className="cursor-grab active:cursor-grabbing flex flex-col items-center justify-center p-6 bg-neutral-50 hover:bg-purple-50 hover:border-purple-200 border border-neutral-200 rounded-xl group transition-all">
               <span className="text-2xl mb-3 opacity-60 group-hover:opacity-100 group-hover:text-purple-600">&lt;/&gt;</span>
               <span className="text-[11px] font-bold text-neutral-500 tracking-wide group-hover:text-purple-700">임베드 (Embed)</span>
             </button>
@@ -1473,7 +2181,7 @@ export default function EditorCanvas({ creatorName, sectionId, initialProject, i
 
           <div className="border-t border-neutral-100 pt-6">
             <div className="bg-red-50 p-4 rounded-xl text-xs text-red-800 leading-relaxed font-medium">
-              🚨 비디오 업로드는 **1GB 용량 제한**이 작동 중입니다. 하드디스크 자원 관리에 유의하세요.
+              🚨 비디오 업로드는 <strong>1GB 용량 제한</strong>이 작동 중입니다. 하드디스크 자원 관리에 유의하세요.
             </div>
           </div>
 
@@ -1486,15 +2194,17 @@ export default function EditorCanvas({ creatorName, sectionId, initialProject, i
               </span>
               <span className="text-[10px] text-neutral-400 font-bold uppercase tracking-wide select-none">Navigator</span>
             </h3>
-            <p className="text-[10px] text-neutral-400 font-semibold mb-4 leading-normal select-none">
-              카드를 드래그하여 순서를 조절하거나, 클릭하여 해당 본문 위치로 즉시 이동할 수 있습니다.
+            <p className="text-[10px] text-neutral-400 font-semibold mb-3 leading-normal select-none normal-case">
+              클릭하면 본문 위치로 이동합니다. 순서는 카드를 끌거나 ▲▼로 옮기세요 —
+              <strong className="text-neutral-500"> Shift+▲▼는 맨 위/맨 아래로 한 번에</strong> 보냅니다.
             </p>
 
             <div className="flex-1 overflow-y-auto max-h-[610px] pr-1 custom-scrollbar-preview">
-              <DndContext 
-                id="sidebar-dnd-context" 
-                autoScroll={false} 
-                sensors={sidebarSensors} 
+              <DndContext
+                id="sidebar-dnd-context"
+                /* 블록이 많아지면 목록 끝까지 끌고 갈 수 없어서 자동 스크롤을 켠다 */
+                autoScroll={{ threshold: { x: 0, y: 0.25 } }}
+                sensors={sidebarSensors}
                 collisionDetection={closestCenter} 
                 onDragStart={() => setIsDraggingActive(true)}
                 onDragEnd={(event) => {
@@ -1503,7 +2213,7 @@ export default function EditorCanvas({ creatorName, sectionId, initialProject, i
                 }}
               >
                 <SortableContext items={widgets.map(w => w.id)} strategy={verticalListSortingStrategy}>
-                  <div className="flex flex-col gap-2.5 pb-4">
+                  <div className="flex flex-col gap-1.5 pb-4">
                     {widgets.map((w, idx) => (
                       <SidebarSortableItem
                         key={w.id}
@@ -1511,8 +2221,13 @@ export default function EditorCanvas({ creatorName, sectionId, initialProject, i
                         widget={w}
                         idx={idx}
                         onDelete={() => deleteWidget(w.id)}
+                        isActive={w.id === activeWidgetId}
+                        isFirst={idx === 0}
+                        isLast={idx === widgets.length - 1}
+                        onMove={(dir, toEdge) => moveWidget(w.id, dir, toEdge)}
                         onClick={() => {
                           if (isDraggingActive) return
+                          setActiveWidgetId(w.id)
                           const element = document.getElementById(`widget-card-${w.id}`)
                           if (element) {
                             element.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -1627,6 +2342,36 @@ export default function EditorCanvas({ creatorName, sectionId, initialProject, i
             }
             .guide-drawer-scope .click-faq-anim {
               animation: click-faq-anim-kf 4s infinite cubic-bezier(0.65, 0, 0.35, 1);
+            }
+            .guide-drawer-scope .draft-save-label-anim::after {
+              content: "초안으로 저장";
+              color: #d4d4d4; /* reduced-motion으로 애니메이션이 꺼져도 라벨이 보이도록 */
+              animation: draft-save-label-anim-kf 4s infinite steps(1);
+            }
+            .guide-drawer-scope .draft-badge-anim {
+              animation: draft-badge-anim-kf 4s infinite cubic-bezier(0.65, 0, 0.35, 1);
+            }
+            .guide-drawer-scope .draft-row-new-anim {
+              animation: draft-row-new-anim-kf 4s infinite cubic-bezier(0.65, 0, 0.35, 1);
+            }
+            .guide-drawer-scope .draft-row-old-anim {
+              animation: draft-row-old-anim-kf 4s infinite cubic-bezier(0.65, 0, 0.35, 1);
+            }
+            /* 미니맵 데모는 드래그→클릭 2페이즈라 6s (디자인 브리프 4~6s 범위 내) */
+            .guide-drawer-scope .minimap-canvas-a-anim {
+              animation: minimap-canvas-a-anim-kf 6s infinite cubic-bezier(0.65, 0, 0.35, 1);
+            }
+            .guide-drawer-scope .minimap-canvas-b-anim {
+              animation: minimap-canvas-b-anim-kf 6s infinite cubic-bezier(0.65, 0, 0.35, 1);
+            }
+            .guide-drawer-scope .minimap-card-a-anim {
+              animation: minimap-card-a-anim-kf 6s infinite cubic-bezier(0.65, 0, 0.35, 1);
+            }
+            .guide-drawer-scope .minimap-card-b-anim {
+              animation: minimap-card-b-anim-kf 6s infinite cubic-bezier(0.65, 0, 0.35, 1);
+            }
+            .guide-drawer-scope .minimap-cursor-anim {
+              animation: minimap-cursor-anim-kf 6s infinite cubic-bezier(0.65, 0, 0.35, 1);
             }
 
             /* Keyframes Declarations */
@@ -1805,7 +2550,63 @@ export default function EditorCanvas({ creatorName, sectionId, initialProject, i
               45%, 80% { transform: translate(90px, -20px); opacity: 1; }
               90%, 100% { transform: translate(140px, 45px); opacity: 0; }
             }
-            
+            @keyframes draft-save-label-anim-kf {
+              0%, 22% { content: "초안으로 저장"; color: #d4d4d4; }
+              28%, 46% { content: "저장 중..."; color: #a5b4fc; }
+              52%, 90% { content: "저장됨 ✓"; color: #6ee7b7; }
+              96%, 100% { content: "초안으로 저장"; color: #d4d4d4; }
+            }
+            @keyframes draft-badge-anim-kf {
+              0%, 50% { opacity: 0; transform: scale(0.8); }
+              58%, 90% { opacity: 1; transform: scale(1); }
+              96%, 100% { opacity: 0; transform: scale(0.8); }
+            }
+            @keyframes draft-row-new-anim-kf {
+              0%, 55% { opacity: 0; transform: translateY(-6px); }
+              64%, 90% { opacity: 1; transform: translateY(0); }
+              96%, 100% { opacity: 0; transform: translateY(-6px); }
+            }
+            @keyframes draft-row-old-anim-kf {
+              0%, 58% { opacity: 1; transform: translateX(0); }
+              70%, 90% { opacity: 0.15; transform: translateX(6px); }
+              96%, 100% { opacity: 1; transform: translateX(0); }
+            }
+            @keyframes minimap-canvas-a-anim-kf {
+              0%, 12% { transform: translateY(0); }
+              28%, 86% { transform: translateY(42px); }
+              94%, 100% { transform: translateY(0); }
+            }
+            @keyframes minimap-canvas-b-anim-kf {
+              0%, 12% { transform: translateY(0); box-shadow: none; border-color: #262626; }
+              28%, 48% { transform: translateY(-42px); box-shadow: none; border-color: #262626; }
+              54%, 76% { transform: translateY(-42px); box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.4); border-color: #6366f1; }
+              86% { transform: translateY(-42px); box-shadow: none; border-color: #262626; }
+              94%, 100% { transform: translateY(0); box-shadow: none; border-color: #262626; }
+            }
+            @keyframes minimap-card-a-anim-kf {
+              0%, 10% { transform: translateY(0); border-color: #262626; box-shadow: none; }
+              14% { transform: translateY(0); border-color: #4f46e5; box-shadow: 0 4px 10px rgba(79, 70, 229, 0.3); }
+              26%, 32% { transform: translateY(30px); border-color: #4f46e5; box-shadow: 0 4px 10px rgba(79, 70, 229, 0.3); }
+              40%, 86% { transform: translateY(30px); border-color: #262626; box-shadow: none; }
+              94%, 100% { transform: translateY(0); border-color: #262626; box-shadow: none; }
+            }
+            @keyframes minimap-card-b-anim-kf {
+              0%, 10% { transform: translateY(0); }
+              26%, 86% { transform: translateY(-30px); }
+              94%, 100% { transform: translateY(0); }
+            }
+            @keyframes minimap-cursor-anim-kf {
+              0% { transform: translate(110px, 50px); opacity: 0; }
+              8% { transform: translate(64px, -12px); opacity: 1; }
+              12% { transform: translate(64px, -12px) scale(0.85); }
+              26% { transform: translate(64px, 18px) scale(0.85); }
+              32% { transform: translate(64px, 18px) scale(1); }
+              46% { transform: translate(64px, -12px); }
+              52% { transform: translate(64px, -12px) scale(0.85); }
+              58%, 80% { transform: translate(64px, -12px) scale(1); opacity: 1; }
+              92%, 100% { transform: translate(110px, 50px); opacity: 0; }
+            }
+
             /* Custom scrollbar to keep drawer premium */
             .custom-scrollbar {
               scrollbar-width: thin;
@@ -1903,6 +2704,7 @@ export default function EditorCanvas({ creatorName, sectionId, initialProject, i
                   아래 항목을 펼치면 <span className="text-indigo-300 font-bold">움직이는 예시</span>로 기능을 보여드려요. 핵심은 두 가지 —
                   빈 줄 왼쪽의 <span className="text-indigo-300 font-bold">＋ 메뉴</span>로 이미지·버튼·마퀴·분할 등 블록을 추가하고,
                   글자를 <span className="text-indigo-300 font-bold">드래그</span>하면 뜨는 버블 메뉴로 굵게·색상·✨효과를 입힙니다.
+                  참, 입력을 멈추면 2초 뒤 <span className="text-indigo-300 font-bold">초안이 자동 저장</span>돼요(이 브라우저에 최대 5개 — 12번 항목 참고).
                 </p>
               </div>
 
@@ -2065,44 +2867,71 @@ export default function EditorCanvas({ creatorName, sectionId, initialProject, i
         </>
       )}
 
+      {/* 사진 → 블록 일괄 생성 진행 표시 */}
+      {bulkUpload && (
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[100000] bg-white border border-blue-200 shadow-[0_10px_40px_rgba(0,0,0,0.14)] rounded-2xl px-6 py-4 flex flex-col items-center gap-2 font-sans animate-in fade-in slide-in-from-top-2">
+          <div className="flex items-center gap-2.5">
+            <div className="w-4 h-4 border-2 border-blue-500 border-t-transparent rounded-full animate-spin" />
+            <span className="text-sm font-bold text-neutral-700">
+              사진을 블록으로 만드는 중… {bulkUpload.done}/{bulkUpload.total}
+            </span>
+          </div>
+          <div className="w-56 h-1.5 bg-neutral-100 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-blue-500 rounded-full transition-[width] duration-200"
+              style={{ width: `${Math.round((bulkUpload.done / Math.max(1, bulkUpload.total)) * 100)}%` }}
+            />
+          </div>
+        </div>
+      )}
+
       {/* Floating Bottom Command Bar */}
       {!isPublishOpen && !showPreview && (
-        <div className="fixed bottom-[20px] left-1/2 -translate-x-1/2 bg-white/95 backdrop-blur border border-neutral-200/80 px-4 py-2.5 rounded-full shadow-[0_8px_30px_rgb(0,0,0,0.12)] flex items-center gap-2.5 z-[99999] transition-all hover:shadow-[0_12px_40px_rgb(0,0,0,0.16)] sm:gap-4 font-sans select-none animate-in slide-in-from-bottom duration-300">
+        <div className="fixed bottom-[24px] left-1/2 -translate-x-1/2 bg-white/95 backdrop-blur border border-neutral-200/80 px-5 py-3 rounded-[28px] shadow-[0_8px_30px_rgb(0,0,0,0.12)] flex flex-col items-center gap-1.5 z-[99999] transition-all hover:shadow-[0_12px_40px_rgb(0,0,0,0.16)] font-sans select-none animate-in slide-in-from-bottom duration-300">
+          <div className="flex items-center gap-2 sm:gap-3">
           <button
+            {...paletteDragProps('text')}
             onClick={() => addWidget('text')}
-            className="text-xs font-bold text-neutral-600 hover:text-blue-600 transition-colors flex items-center gap-1.5 px-3 py-1.5 rounded-full hover:bg-neutral-50"
+            title="누르면 선택한 블록 아래에 · 끌어다 놓으면 그 자리에 추가됩니다"
+            className="cursor-grab active:cursor-grabbing text-sm font-bold text-neutral-600 hover:text-blue-600 hover:bg-blue-50/70 transition-colors flex items-center gap-2 px-4 py-2.5 rounded-2xl"
           >
-            <span>📝</span> <span className="hidden sm:inline">텍스트 서식</span><span className="sm:hidden">텍스트</span>
+            <span className="text-lg leading-none">📝</span> <span className="hidden sm:inline">텍스트 서식</span><span className="sm:hidden">텍스트</span>
           </button>
           <button
+            {...paletteDragProps('image_grid')}
             onClick={() => addWidget('image_grid')}
-            className="text-xs font-bold text-neutral-600 hover:text-blue-600 transition-colors flex items-center gap-1.5 px-3 py-1.5 rounded-full hover:bg-neutral-50"
+            title="누르면 선택한 블록 아래에 · 끌어다 놓으면 그 자리에 추가됩니다"
+            className="cursor-grab active:cursor-grabbing text-sm font-bold text-neutral-600 hover:text-blue-600 hover:bg-blue-50/70 transition-colors flex items-center gap-2 px-4 py-2.5 rounded-2xl"
           >
-            <span>🖼️</span> <span className="hidden sm:inline">포토 그리드</span><span className="sm:hidden">이미지</span>
+            <span className="text-lg leading-none">🖼️</span> <span className="hidden sm:inline">포토 그리드</span><span className="sm:hidden">이미지</span>
           </button>
           <button
+            {...paletteDragProps('video')}
             onClick={() => addWidget('video')}
-            className="text-xs font-bold text-neutral-600 hover:text-red-600 transition-colors flex items-center gap-1.5 px-3 py-1.5 rounded-full hover:bg-neutral-50"
+            title="누르면 선택한 블록 아래에 · 끌어다 놓으면 그 자리에 추가됩니다"
+            className="cursor-grab active:cursor-grabbing text-sm font-bold text-neutral-600 hover:text-red-600 hover:bg-red-50/70 transition-colors flex items-center gap-2 px-4 py-2.5 rounded-2xl"
           >
-            <span>▶</span> <span className="hidden sm:inline">비디오/오디오</span><span className="sm:hidden">미디어</span>
+            <span className="text-lg leading-none">▶</span> <span className="hidden sm:inline">비디오/오디오</span><span className="sm:hidden">미디어</span>
           </button>
           <button
+            {...paletteDragProps('embed')}
             onClick={() => addWidget('embed')}
-            className="text-xs font-bold text-neutral-600 hover:text-purple-600 transition-colors flex items-center gap-1.5 px-3 py-1.5 rounded-full hover:bg-neutral-50"
+            title="누르면 선택한 블록 아래에 · 끌어다 놓으면 그 자리에 추가됩니다"
+            className="cursor-grab active:cursor-grabbing text-sm font-bold text-neutral-600 hover:text-purple-600 hover:bg-purple-50/70 transition-colors flex items-center gap-2 px-4 py-2.5 rounded-2xl"
           >
-            <span>🔗</span> <span className="hidden sm:inline">외부 임베드</span><span className="sm:hidden">임베드</span>
+            <span className="text-lg leading-none">🔗</span> <span className="hidden sm:inline">외부 임베드</span><span className="sm:hidden">임베드</span>
           </button>
 
-          <span className="h-4 w-px bg-neutral-200" />
+          <span className="h-6 w-px bg-neutral-200" />
 
           <button
             onClick={() => {
               setShowPreview(true);
               setIsPreviewClosing(false);
             }}
-            className="text-xs font-bold text-neutral-600 hover:text-blue-600 bg-neutral-50 hover:bg-neutral-100 border border-neutral-200 transition-all flex items-center gap-1.5 px-3 py-1.5 rounded-full shadow-sm cursor-pointer active:scale-95 duration-200 transition-transform"
+            className="text-sm font-bold text-neutral-600 hover:text-blue-600 bg-neutral-50 hover:bg-neutral-100 border border-neutral-200 transition-all flex items-center gap-2 px-4 py-2.5 rounded-2xl shadow-sm cursor-pointer active:scale-95 duration-200 transition-transform"
           >
-            <span>👁️</span> <span>미리보기</span>
+            <span className="text-base leading-none">👁️</span> <span>미리보기</span>
           </button>
 
           <button
@@ -2115,10 +2944,18 @@ export default function EditorCanvas({ creatorName, sectionId, initialProject, i
                 setActiveAccordion(0);
               }
             }}
-            className={`text-xs font-bold px-3 py-1.5 rounded-full transition-all flex items-center gap-1.5 cursor-pointer active:scale-95 duration-200 transition-transform ${showGuide ? 'bg-indigo-600 text-white shadow-sm' : 'text-indigo-600 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100'}`}
+            className={`text-sm font-bold px-4 py-2.5 rounded-2xl transition-all flex items-center gap-2 cursor-pointer active:scale-95 duration-200 transition-transform ${showGuide ? 'bg-indigo-600 text-white shadow-sm' : 'text-indigo-600 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100'}`}
           >
-            <span>❓</span> <span>도움말</span>
+            <span className="text-base leading-none">❓</span> <span>도움말</span>
           </button>
+          </div>
+          <p className={`text-[10px] font-semibold select-none ${fileDragCount ? 'text-blue-600' : 'text-neutral-400'}`}>
+            {fileDragCount
+              ? `사진 ${fileDragCount}장 → 이미지 블록 ${fileDragCount}개로 만듭니다 · 한 그리드에 모으려면 이미지 블록 위에 놓으세요`
+              : paletteDrag
+                ? '원하는 블록 사이에 놓으세요 — 파란 선이 들어갈 자리입니다'
+                : '블록은 끌어다 놓을 수 있고, 사진 파일을 본문에 떨구면 장수만큼 이미지 블록이 만들어져요'}
+          </p>
         </div>
       )}
 
@@ -2130,7 +2967,7 @@ export default function EditorCanvas({ creatorName, sectionId, initialProject, i
             id: w.id,
             widget_type: w.type === 'image_grid' ? 'image' : w.type,
             content: w.type === 'text' ? { html: w.content }
-                   : w.type === 'image_grid' ? { urls: w.content }
+                   : w.type === 'image_grid' ? { urls: w.content, display: w.display || 'grid' }
                    : w.type === 'video' ? { url: w.content }
                    : w.type === 'embed' ? { html: w.content }
                    : null
@@ -2140,7 +2977,7 @@ export default function EditorCanvas({ creatorName, sectionId, initialProject, i
         // 2. Build mock/filled Project schema based on actual editor values
         const previewProject = {
           id: initialProject?.id || 'preview-project-id',
-          title: initialProject?.title || cleanProjectTitle(initialProject?.title) || '작품 제목 미리보기',
+          title: initialProject?.title || cleanProjectTitle(initialProject?.title || '') || '작품 제목 미리보기',
           description: initialProject?.description || '작품 상세 설명 미리보기',
           created_at: initialProject?.created_at || new Date().toISOString(),
           creator: {

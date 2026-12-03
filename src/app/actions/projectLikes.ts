@@ -1,8 +1,7 @@
 "use server";
 
-import { cookies } from "next/headers";
 import { prisma } from "@/lib/prisma";
-import { verifySession } from "@/lib/session";
+import { sessionProfile } from "@/lib/server-auth";
 
 /**
  * 프로젝트(전시 게시글) 좋아요 토글. 로그인 필요.
@@ -10,14 +9,8 @@ import { verifySession } from "@/lib/session";
  */
 export async function toggleProjectLike(projectId: string) {
   try {
-    const session = verifySession((await cookies()).get("session")?.value);
-    if (!session) return { success: false, error: "로그인이 필요합니다." };
-
-    const liker = await prisma.profile.findUnique({
-      where: { creator_name: session.toLowerCase() },
-      select: { id: true },
-    });
-    if (!liker) return { success: false, error: "프로필을 찾을 수 없습니다." };
+    const liker = await sessionProfile();
+    if (!liker) return { success: false, error: "로그인이 필요합니다." };
 
     const project = await prisma.project.findUnique({
       where: { id: projectId },

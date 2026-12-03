@@ -1,9 +1,10 @@
+import type { Project } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import { notFound } from 'next/navigation'
 import { cookies } from 'next/headers'
-import Link from 'next/link'
 import ProjectDetailsViewer from '@/components/creator/ProjectDetailsViewer'
 import { verifySession } from '@/lib/session'
+import { canManagePortfolio } from '@/lib/roles'
 import { cache } from 'react'
 import type { Metadata } from 'next'
 
@@ -62,7 +63,7 @@ export async function generateMetadata({ params }: { params: Promise<{ site: str
   const project = await getProject(project_id)
 
   if (!project) return {}
-  if (project.creator.role === 'user') return {}
+  if (!canManagePortfolio(project.creator.role)) return {}
   if (project.creator.creator_name.toLowerCase() !== normalizedName.toLowerCase()) return {}
 
   // 비공개 글/숨긴 섹션 글은 소유자에게만 메타 노출(외부 미리보기·임베드 차단)
@@ -114,7 +115,7 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
   const project = await getProject(project_id)
 
   if (!project) return notFound()
-  if (project.creator.role === 'user') return notFound()
+  if (!canManagePortfolio(project.creator.role)) return notFound()
   if (project.creator.creator_name.toLowerCase() !== normalizedName.toLowerCase()) return notFound()
 
   // 비공개 글/숨긴 섹션 글은 소유자만 직접 URL로 열람 가능
@@ -124,7 +125,7 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
   const widgets = project.widgets.map(w => {
     let parsedContent = {}
     if (w.content) {
-      try { parsedContent = JSON.parse(w.content) } catch(e) {}
+      try { parsedContent = JSON.parse(w.content) } catch {}
     }
     return { ...w, widget_type: w.type, content: parsedContent }
   })
@@ -136,7 +137,7 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
     if (portfolios.sns_settings) {
       try {
         snsSettings = typeof portfolios.sns_settings === 'string' ? JSON.parse(portfolios.sns_settings) : portfolios.sns_settings
-      } catch (e) {}
+      } catch {}
     }
     if (snsSettings.youtube === false) portfolios.youtube_url = null
     if (snsSettings.twitter === false) portfolios.twitter_url = null
@@ -144,7 +145,7 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
     if (snsSettings.patreon === false) portfolios.patreon_url = null
   }
 
-  let otherProjects: any[] = []
+  let otherProjects: Project[] = []
   let relatedType = 'creator'
 
   // 섹션 우선 그룹화: 같은 섹션에 속한 게시물만 "이 섹션의 다른 게시물"로 보여준다.
@@ -195,13 +196,14 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
   }
 
   return (
-    <ProjectDetailsViewer 
-      project={project} 
-      widgets={widgets} 
+    <ProjectDetailsViewer
+      project={project}
+      widgets={widgets}
       creatorName={creator_name}
       otherProjects={otherProjects}
       relatedType={relatedType}
       profileData={profileData}
+      isOwner={isOwner}
     />
   )
 }

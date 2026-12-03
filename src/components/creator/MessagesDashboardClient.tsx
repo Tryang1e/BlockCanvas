@@ -4,6 +4,7 @@ import React, { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { NotificationList, NotificationMessage } from '@/components/ui/notification-list'
 import { markMessageAsRead, markReplyAsRead, deleteContactMessage } from '@/app/actions/contact'
+import { canManagePortfolio } from '@/lib/roles'
 import { CheckCircle, Mail, Clock, MessageSquare, HelpCircle, ChevronDown, ChevronUp, AlertCircle, Trash2 } from 'lucide-react'
 
 interface SupportInquiry {
@@ -21,7 +22,7 @@ interface SupportInquiry {
 }
 
 interface Props {
-  initialMessages: NotificationMessage[];
+  initialMessages: (NotificationMessage & { content?: string })[];
   initialSupportInquiries: SupportInquiry[];
   creatorName: string;
   userRole?: string;
@@ -30,10 +31,9 @@ interface Props {
 export default function MessagesDashboardClient({ 
   initialMessages, 
   initialSupportInquiries,
-  creatorName, 
   userRole = 'creator' 
 }: Props) {
-  const isNormalUser = userRole === 'user'
+  const isNormalUser = !canManagePortfolio(userRole) // user + lite(라이트 구독) — 포트폴리오 수신함 없음
   const [activeTab, setActiveTab] = useState<'received' | 'support'>(isNormalUser ? 'support' : 'received')
   const [messages, setMessages] = useState(initialMessages)
   const [supportInquiries, setSupportInquiries] = useState<SupportInquiry[]>(initialSupportInquiries)
@@ -215,7 +215,7 @@ export default function MessagesDashboardClient({
                       </div>
                     </div>
                     <div className="bg-neutral-50 border border-neutral-200 rounded-xl p-4 text-sm text-neutral-700 whitespace-pre-wrap leading-relaxed">
-                      {(msg as any).content}
+                      {msg.content}
                     </div>
                   </div>
                 ))

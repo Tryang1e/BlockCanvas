@@ -7,6 +7,7 @@ import { Sparkles, EyeOff } from 'lucide-react'
 import ProjectActionButtons from './ProjectActionButtons'
 import ScrollReveal from '@/components/ui/ScrollReveal'
 import BlockImage from '@/components/ui/BlockImage'
+import type { PortfolioProject } from '@/types/portfolio'
 
 // Helper to extract first image from widgets or Tiptap JSON content
 const getFirstImageFromContent = (contentStr: string | null): string | null => {
@@ -33,7 +34,7 @@ const getFirstImageFromContent = (contentStr: string | null): string | null => {
         }
       }
     }
-  } catch (e) {
+  } catch {
     const imgRegex = /<img[^>]+src=["']([^"']+)["']/i
     const match = contentStr.match(imgRegex)
     if (match && match[1]) return match[1]
@@ -49,7 +50,7 @@ const premiumGradients = [
 ]
 
 interface ProjectCardProps {
-  project: any
+  project: Pick<PortfolioProject, 'id' | 'title' | 'thumbnail_url'> & Partial<PortfolioProject>
   creatorName: string
   isOwner?: boolean
   isOverlay?: boolean
@@ -112,16 +113,16 @@ function ProjectCard({ project, creatorName, isOwner, isOverlay, onOpenProject, 
     },
   })
 
-  const embedUrl = getYouTubeEmbedUrl(project.youtube_url)
-  const { displayTitle, w, h } = parseProjectTitleAndSize(project.title)
+  const embedUrl = getYouTubeEmbedUrl(project.youtube_url ?? null)
+  const { displayTitle, h } = parseProjectTitleAndSize(project.title)
 
   // 도록 캡션용 날짜(YYYY.MM, 월 제로패딩) — 기존 "2026 7 7" 구분자 누락 렌더 버그 수정
-  const createdAt = new Date(project.created_at)
-  const dateLabel = `${createdAt.getFullYear()}.${String(createdAt.getMonth() + 1).padStart(2, '0')}`
+  const createdAt = project.created_at ? new Date(project.created_at) : null
+  const dateLabel = createdAt ? `${createdAt.getFullYear()}.${String(createdAt.getMonth() + 1).padStart(2, '0')}` : ''
   // 도록 번호(№ 01) — index prop이 있을 때만 표기(0-base → 1-base, 2자리 제로패딩)
   const indexLabel = typeof index === 'number' && index >= 0 ? String(index + 1).padStart(2, '0') : null
   const fallbackGradient = premiumGradients[Math.abs(project.id.split('').reduce((acc: number, char: string) => acc + char.charCodeAt(0), 0)) % 4]
-  const projectThumbnail = project.thumbnail_url || getFirstImageFromContent(project.content)
+  const projectThumbnail = project.thumbnail_url || getFirstImageFromContent(project.content ?? null)
 
   // 100% 퍼센트 붕괴를 영원히 소멸시키는 궁극의 Container Query 단일 픽셀 수식!!!
   // 부모 그리드가 이미 컨테이너 실시간 가로 너비를 환산하여 완벽한 1칸 너비 var(--col-width)를 넘겨주므로,
@@ -146,8 +147,8 @@ function ProjectCard({ project, creatorName, isOwner, isOverlay, onOpenProject, 
     <div 
       ref={isOverlay ? undefined : setNodeRef} 
       style={style} 
-      {...(!isOverlay ? attributes : {})} 
-      {...(!isOverlay ? listeners : {})}
+      {...(!isOverlay && isOwner ? attributes : {})}
+      {...(!isOverlay && isOwner ? listeners : {})}
       className={`block group break-inside-avoid relative w-full ${isGridItem ? 'h-full' : ''} ${isOwner && !isOverlay ? 'cursor-grab active:cursor-grabbing touch-none select-none' : ''}`}
     >
       <ScrollReveal animationClass="opacity-0 translate-y-12 scale-95" className="w-full h-full" disableAnimation={globalIsDragging || isOverlay}>
@@ -182,7 +183,19 @@ function ProjectCard({ project, creatorName, isOwner, isOverlay, onOpenProject, 
             </div>
           ) : (
             // Standard Image Thumbnail (100% image-fill & object-cover)
-            <div onClick={() => onOpenProject?.(project.id)} className="absolute inset-0 z-10 block cursor-pointer w-full h-full">
+            <div
+              onClick={() => onOpenProject?.(project.id)}
+              role={onOpenProject ? 'link' : undefined}
+              tabIndex={onOpenProject ? 0 : undefined}
+              aria-label={onOpenProject ? `${displayTitle} 자세히 보기` : undefined}
+              onKeyDown={event => {
+                if (event.key !== 'Enter' || !onOpenProject) return
+                event.preventDefault()
+                event.stopPropagation()
+                onOpenProject(project.id)
+              }}
+              className="absolute inset-0 z-10 block cursor-pointer w-full h-full"
+            >
               {projectThumbnail ? (
                 <BlockImage
                   src={projectThumbnail}
@@ -230,14 +243,14 @@ function ProjectCard({ project, creatorName, isOwner, isOverlay, onOpenProject, 
                 </div>
 
                 {/* Tier 2 — 제목(기존 타이포 유지, 클릭 시 프로젝트 열기) */}
-                <div className="opacity-0 translate-y-3 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-500 ease-out delay-0 group-hover:delay-[60ms] [@media(hover:none)]:opacity-100 [@media(hover:none)]:translate-y-0">
+                <div className="opacity-0 translate-y-3 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-500 ease-out delay-0 group-hover:[transition-delay:60ms] [@media(hover:none)]:opacity-100 [@media(hover:none)]:translate-y-0">
                   <div onClick={() => onOpenProject?.(project.id)} className="pointer-events-auto inline-block hover:opacity-80 transition-opacity cursor-pointer">
                     <h3 className="text-white font-extrabold text-2xl tracking-tight leading-tight drop-shadow-md">{displayTitle}</h3>
                   </div>
                 </div>
 
                 {/* Tier 3 — 작가(크리에이터) 칩: 프로젝트 데이터에 카테고리명이 없어(category_id만 존재) 크리에이터명으로 표기 */}
-                <div className="mt-3 opacity-0 translate-y-3 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-500 ease-out delay-0 group-hover:delay-[120ms] [@media(hover:none)]:opacity-100 [@media(hover:none)]:translate-y-0">
+                <div className="mt-3 opacity-0 translate-y-3 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-500 ease-out delay-0 group-hover:[transition-delay:120ms] [@media(hover:none)]:opacity-100 [@media(hover:none)]:translate-y-0">
                   <span className="inline-flex items-center border border-white/30 rounded-full px-2.5 py-[3px] text-[9px] font-semibold uppercase tracking-[0.2em] text-neutral-200 drop-shadow-md backdrop-blur-[2px]">
                     {creatorName}
                   </span>

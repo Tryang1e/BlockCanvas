@@ -1,7 +1,7 @@
 import { prisma } from '@/lib/prisma'
 import { headers } from 'next/headers'
 import { notFound } from 'next/navigation'
-import Link from 'next/link'
+import Link from '@/components/dashboard/CreatorSiteLink'
 import { Boxes, ArrowRight } from 'lucide-react'
 import MinecraftIntegration from '@/components/dashboard/MinecraftIntegration'
 import DiscordIntegration from '@/components/dashboard/DiscordIntegration'
@@ -69,7 +69,7 @@ export default async function ConnectionsPage({
             <Boxes className="text-neutral-700" size={22} />
             <div>
               <div className="font-bold text-sm text-neutral-900">건축 서버 대시보드</div>
-              <div className="text-xs text-neutral-500 font-medium">영토(Plot)와 월드(클라우드)를 관리하세요.</div>
+              <div className="text-xs text-neutral-500 font-medium">플롯과 월드(클라우드)를 관리하세요.</div>
             </div>
           </div>
           <ArrowRight className="text-neutral-400 group-hover:text-neutral-900 group-hover:translate-x-0.5 transition-all" size={18} />

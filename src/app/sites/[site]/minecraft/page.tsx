@@ -1,12 +1,15 @@
 import { prisma } from '@/lib/prisma'
 import { notFound, redirect } from 'next/navigation'
 import { cookies } from 'next/headers'
-import Link from 'next/link'
+import Link from '@/components/dashboard/CreatorSiteLink'
 import { verifySession } from '@/lib/session'
 import { isAdminPanelAccess, canUseBuildDashboard } from '@/lib/roles'
 import { getModerationState } from '@/lib/moderation'
 import { Plug, ArrowRight, CheckCircle2, Circle } from 'lucide-react'
-import ServerDashboard from '@/components/dashboard/ServerDashboard'
+import ServerDashboard, { type ServerDashboardInitial } from '@/components/dashboard/ServerDashboard'
+import { getMyWorlds, getInvitedWorlds, getIncomingTransfers } from '@/app/actions/worlds'
+import { getMyPlots, getInvitedPlots } from '@/app/actions/minecraft'
+import { inGameName } from '@/lib/minecraftNick'
 
 // {creator}.craftopia.work/minecraft → /sites/[site]/minecraft (proxy.ts 리라이트)
 // 소유자(또는 admin) 전용 풀페이지 건축 클라우드. 크리에이터 대시보드와 독립.
@@ -51,7 +54,7 @@ export default async function MinecraftStudioPage({
         </div>
         <h1 className="text-2xl font-black text-neutral-900 mb-2">건축 대시보드 잠김</h1>
         <p className="text-neutral-500 font-medium mb-6 max-w-md">
-          건축 대시보드(월드 · 영토)는 <b className="text-neutral-700">디스코드 · 마인크래프트 · 웹 회원가입</b> 3종 인증을 모두 마쳐야 이용할 수 있습니다.
+          건축 대시보드(월드 · 플롯)는 <b className="text-neutral-700">디스코드 · 마인크래프트 · 웹 회원가입</b> 3종 인증을 모두 마쳐야 이용할 수 있습니다.
         </p>
         <div className="w-full max-w-sm space-y-2 mb-7 text-left">
           {steps.map((s) => (
@@ -84,18 +87,36 @@ export default async function MinecraftStudioPage({
     )
   }
 
+  // DB-only 5조회를 서버에서 병렬 프리페치 — 첫 HTML 에 목록이 실려 클라이언트 직렬 액션 큐
+  // 5왕복(터널 경유 지연 포함)이 사라진다. 코인/구매한도(마크 서버 HTTP)는 클라이언트가 지연 로딩.
+  const viewAs = isOwner ? undefined : creator_name
+  let initial: ServerDashboardInitial | null = null
+  try {
+    const [wRes, iRes, pRes, ipRes, tRes] = await Promise.all([
+      getMyWorlds(viewAs),
+      getInvitedWorlds(viewAs),
+      getMyPlots(viewAs),
+      getInvitedPlots(viewAs),
+      getIncomingTransfers(viewAs),
+    ])
+    initial = { wRes, iRes, pRes, ipRes, tRes }
+  } catch {
+    // 프리페치 실패 시 클라이언트 로딩 경로로 폴백(initial=null → 기존 마운트 로딩)
+  }
+
   return (
     <ServerDashboard
       userName={profile.display_name || creator_name}
       userHandle={creator_name}
       avatarUrl={profile.avatar_url || ''}
       userRole={profile.role}
-      minecraftUsername={profile.minecraft_username || creator_name}
+      minecraftUsername={inGameName(profile) || creator_name}
       minecraftUuid={profile.minecraft_uuid}
       blockInvites={profile.block_invites}
       // 비소유자(어드민/매니저)가 조회 중이면 대상 유저 핸들로 임퍼스네이트 + 읽기 전용.
-      viewAs={isOwner ? undefined : creator_name}
+      viewAs={viewAs}
       readOnly={!isOwner}
+      initial={initial}
     />
   )
 }

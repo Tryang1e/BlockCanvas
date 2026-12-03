@@ -14,12 +14,11 @@ export default async function CreatorActivityPage({
   let normalizedName = creator_name
   try {
      normalizedName = decodeURIComponent(creator_name)
-  } catch (e) {}
+  } catch {}
 
-  let authCreatorId: string
   try {
-    authCreatorId = await requireAuth(normalizedName)
-  } catch (e) {
+    await requireAuth(normalizedName)
+  } catch {
     return redirect('/login')
   }
 

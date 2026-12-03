@@ -1,9 +1,11 @@
 'use client'
 
 import { useState } from 'react'
+import { useRouter } from 'next/navigation'
 import { deleteAccountAction } from '@/app/actions/auth'
 
 export default function AccountDeletion({ creatorName, is2faEnabled = false }: { creatorName: string; is2faEnabled?: boolean }) {
+  const router = useRouter()
   const [isOpen, setIsOpen] = useState(false)
   const [confirmText, setConfirmText] = useState('')
   const [password, setPassword] = useState('')
@@ -30,9 +32,10 @@ export default function AccountDeletion({ creatorName, is2faEnabled = false }: {
         setError(res.error)
         setIsLoading(false)
       } else {
-        window.location.href = '/'
+        router.replace('/')
+        router.refresh()
       }
-    } catch (e) {
+    } catch {
       setError('서버 통신 중 에러가 발생했습니다.')
       setIsLoading(false)
     }

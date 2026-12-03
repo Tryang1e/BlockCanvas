@@ -1,6 +1,8 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
+import Image from 'next/image'
+import type { EditorWidget, EditorProject, EditorCategory } from '@/types/portfolio'
 import { publishProjectAction } from '@/app/actions/publish'
 import { trackSessionUpload, getSessionUploads, clearSessionUploads } from '@/lib/upload-tracker'
 
@@ -16,10 +18,10 @@ export default function PublishSettingsModal({
   onPublishStart 
 }: { 
   creatorName: string, 
-  widgets: any[], 
+  widgets: EditorWidget[], 
   sectionId?: string, 
-  initialProject?: any, 
-  categories?: any[], 
+  initialProject?: EditorProject | null, 
+  categories?: EditorCategory[], 
   isOpen?: boolean, 
   setIsOpen?: (open: boolean) => void, 
   onPublishStart?: () => void 
@@ -61,16 +63,11 @@ export default function PublishSettingsModal({
   const initDate = getInitialYearAndMonth()
   const [projectYear, setProjectYear] = useState<string>(initDate.year)
   const [projectMonth, setProjectMonth] = useState<string>(initDate.month)
-  const [projectDay, setProjectDay] = useState<string>(initDate.day)
+  const [chosenProjectDay, setProjectDay] = useState<string>(initDate.day)
   const [isDateChanged, setIsDateChanged] = useState<boolean>(false)
 
-  // 선택한 연도/월의 실제 총 일수를 구해 날짜 범위 초과 방어
-  useEffect(() => {
-    const maxDays = new Date(Number(projectYear), Number(projectMonth), 0).getDate()
-    if (Number(projectDay) > maxDays) {
-      setProjectDay(String(maxDays))
-    }
-  }, [projectYear, projectMonth, projectDay])
+  const maxDays = new Date(Number(projectYear), Number(projectMonth), 0).getDate()
+  const projectDay = String(Math.min(Number(chosenProjectDay), maxDays))
 
   // Extract all images uploaded inside the editor widgets
   const canvasImages = widgets
@@ -134,7 +131,7 @@ export default function PublishSettingsModal({
             {/* 섹션 보존: 생성 시엔 URL의 sectionId, 수정 시엔 기존 프로젝트의 섹션을 유지한다.
                 (수정은 /editor?project_id=… 로 들어와 sectionId가 없어 예전엔 섹션이 null로 풀리던 버그 수정) */}
             {(sectionId || initialProject?.section_id) && (
-              <input type="hidden" name="section_id" value={sectionId || initialProject?.section_id} />
+              <input type="hidden" name="section_id" value={sectionId || initialProject?.section_id || ''} />
             )}
             {finalCoverUrl && <input type="hidden" name="thumbnail_url" value={finalCoverUrl} />}
             {isDateChanged && (
@@ -158,8 +155,7 @@ export default function PublishSettingsModal({
 
                 <div className="bg-white border hover:border-blue-300 border-neutral-200 rounded-lg flex items-center justify-center text-neutral-500 transition-all duration-300 min-h-[220px] relative overflow-hidden shadow-sm group">
                   {finalCoverUrl ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img src={finalCoverUrl} alt="Cover" className="w-full h-full absolute inset-0 object-cover" />
+                    <Image unoptimized fill src={finalCoverUrl} alt="Cover" className="object-cover" />
                   ) : (
                     <p className="text-xs text-neutral-400 text-center px-4 leading-relaxed z-10">
                       표지 이미지가 없습니다.<br />캔버스에 이미지를 추가하거나<br />아래에서 업로드하세요.
@@ -180,8 +176,7 @@ export default function PublishSettingsModal({
                           onClick={() => setCoverUrl(url)}
                           className={`w-16 h-12 shrink-0 rounded cursor-pointer border-2 transition-all overflow-hidden ${finalCoverUrl === url ? 'border-blue-600 shadow-md ring-2 ring-blue-200' : 'border-transparent opacity-60 hover:opacity-100'}`}
                         >
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img src={url} alt={`Canvas img ${idx}`} className="w-full h-full object-cover" />
+                          <Image unoptimized width={64} height={48} src={url} alt={`Canvas img ${idx}`} className="w-full h-full object-cover" />
                         </div>
                       ))}
                     </div>
@@ -290,6 +285,7 @@ export default function PublishSettingsModal({
                             value={projectYear} 
                             onChange={e => {
                               setProjectYear(e.target.value)
+                              setProjectDay(String(Math.min(Number(projectDay), new Date(Number(e.target.value), Number(projectMonth), 0).getDate())))
                               setIsDateChanged(true)
                             }} 
                             className="w-full border border-neutral-300 rounded bg-white text-neutral-900 font-medium p-2.5 text-sm focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-shadow"
@@ -304,6 +300,7 @@ export default function PublishSettingsModal({
                             value={projectMonth} 
                             onChange={e => {
                               setProjectMonth(e.target.value)
+                              setProjectDay(String(Math.min(Number(projectDay), new Date(Number(projectYear), Number(e.target.value), 0).getDate())))
                               setIsDateChanged(true)
                             }} 
                             className="w-full border border-neutral-300 rounded bg-white text-neutral-900 font-medium p-2.5 text-sm focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-shadow"
@@ -337,7 +334,7 @@ export default function PublishSettingsModal({
                       <label className="block text-xs font-bold text-neutral-600 mb-2">카테고리 (선택)</label>
                       <select name="category_id" defaultValue={initialProject?.category_id || ''} className="w-full border border-neutral-300 rounded bg-white text-neutral-900 font-medium p-2.5 text-sm focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-shadow">
                         <option value="">카테고리 없음</option>
-                        {categories.map((c: any) => (
+                        {categories.map((c) => (
                           <option key={c.id} value={c.id}>{c.name}</option>
                         ))}
                       </select>

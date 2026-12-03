@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState } from 'react'
+import React, { useId, useState } from 'react'
 import { CheckCircle2, ChevronDown, ChevronUp, FileText, Info } from 'lucide-react'
 
 interface PrivacyConsentStatusProps {
@@ -13,6 +13,7 @@ export default function PrivacyConsentStatus({
   privacyConsentedAt,
 }: PrivacyConsentStatusProps) {
   const [isOpen, setIsOpen] = useState(false)
+  const detailsId = useId()
 
   // Format date to KST
   const formattedDate = privacyConsentedAt
@@ -64,8 +65,10 @@ export default function PrivacyConsentStatus({
         <div className="border border-neutral-200 rounded-2xl overflow-hidden bg-white">
           <button
             type="button"
+            aria-expanded={isOpen}
+            aria-controls={isOpen ? detailsId : undefined}
             onClick={() => setIsOpen(!isOpen)}
-            className="w-full flex items-center justify-between p-4 hover:bg-neutral-50/50 transition-colors text-left focus:outline-none"
+            className="w-full min-h-[44px] flex items-center justify-between gap-3 p-4 hover:bg-[#e8e9df] focus-visible:bg-[#e8e9df] hover:shadow-[inset_0_0_0_1px_#858d78] transition-colors text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#46563b] focus-visible:-outline-offset-4"
           >
             <div className="flex items-center gap-2.5 text-neutral-800">
               <FileText size={18} className="text-neutral-500" />
@@ -75,7 +78,7 @@ export default function PrivacyConsentStatus({
           </button>
 
           {isOpen && (
-            <div className="p-6 border-t border-neutral-100 bg-neutral-50/30 text-xs text-neutral-700 space-y-6 leading-relaxed animate-in slide-in-from-top-2 duration-200">
+            <div id={detailsId} className="p-4 sm:p-6 border-t border-neutral-100 bg-neutral-50/30 text-xs text-neutral-700 space-y-6 leading-relaxed animate-in slide-in-from-top-2 duration-200">
               {/* Collected List Table */}
               <div className="space-y-2.5">
                 <h4 className="font-bold text-neutral-900 text-sm">BlockCanvas 기능별 수집 및 이용 목적</h4>
@@ -122,7 +125,7 @@ export default function PrivacyConsentStatus({
                       <tr>
                         <td className="p-3 bg-neutral-50/20 font-bold text-neutral-800">월드 클라우드·플롯·경매</td>
                         <td className="p-3">월드 메타데이터(이름·버전·용량·보더·게임룰), 업로드 월드 .zip·백업 데이터, 초대 멤버 UUID·닉네임, 플롯 ID·좌표·소유/초대 멤버 UUID, 양도 대상 닉네임, 경매 가격, 보유 코인(CMI) 잔액, LuckPerms 그룹(역할 동기화)</td>
-                        <td className="p-3">영토(플롯)·개인 월드 클라우드 생성·백업·초대·양도·경매 기능 제공</td>
+                        <td className="p-3">플롯·개인 월드 클라우드 생성·백업·초대·양도·경매 기능 제공</td>
                       </tr>
                       <tr>
                         <td className="p-3 bg-neutral-50/20 font-bold text-neutral-800">계정 보안 (2FA)</td>
@@ -164,11 +167,11 @@ export default function PrivacyConsentStatus({
 
               {/* Legal Terms Text */}
               <div className="space-y-3 bg-white p-5 rounded-xl border border-neutral-200/60">
-                <h4 className="font-bold text-neutral-900 text-sm">개인정보 수집 및 이용 동의 약관 전문 (2026. 07. 10 개정, v4)</h4>
+                <h4 className="font-bold text-neutral-900 text-sm">개인정보 수집 및 이용 동의 약관 전문 (2026. 08. 01 개정, v5)</h4>
 
                 <div className="space-y-4 text-xs text-neutral-600 leading-relaxed font-medium">
                   <p>
-                    BlockCanvas는 이용자(크리에이터, 연동 이용자)의 개인정보를 소중히 취급하며, 개인정보 보호법 등 대한민국 법률을 준수합니다. 본 개정판(v4)은 공식 Discord 서버(커뮤니티) 가입 여부 확인을 통한 건축 이용 자격 부여·회수 처리를 반영하였으며, 직전 v3 은 Patreon 후원 연동(후원자 인증·구독 혜택 부여) 및 국외 이전(Patreon, Inc./미국) 사항을, v2 는 마인크래프트 서버 연동, Discord/Microsoft 계정 연동, 월드 클라우드·영토(플롯) 기능 도입에 따른 처리 항목과 국외 이전 사항을 반영하였습니다.
+                    BlockCanvas는 이용자(크리에이터, 연동 이용자)의 개인정보를 소중히 취급하며, 개인정보 보호법 등 대한민국 법률을 준수합니다. 본 개정판(v5)은 만 14세 미만 아동의 회원가입 제한(연령 확인) 및 미성년자 권리 사항을 명확화하였으며, 직전 v4 는 공식 Discord 서버(커뮤니티) 가입 여부 확인을 통한 건축 이용 자격 부여·회수 처리를, v3 은 Patreon 후원 연동(후원자 인증·구독 혜택 부여) 및 국외 이전(Patreon, Inc./미국) 사항을, v2 는 마인크래프트 서버 연동, Discord/Microsoft 계정 연동, 월드 클라우드·플롯 기능 도입에 따른 처리 항목과 국외 이전 사항을 반영하였습니다.
                   </p>
 
                   <div>
@@ -178,7 +181,7 @@ export default function PrivacyConsentStatus({
                       <li>개인별 크리에이터 포트폴리오 하위 도메인 개설 및 편집 권한 제공</li>
                       <li>Discord·마인크래프트 계정 연동 및 연동 신원(허브) 관리, 인게임-웹 권한·역할 동기화</li>
                       <li>공식 Discord 서버 가입 여부 확인을 통한 건축 서버 이용 자격 부여·회수(연동 시 및 주기적 확인, 서버 이탈 시 자동 회수·재가입 시 자동 복구)</li>
-                      <li>마인크래프트 영토(플롯)·개인 월드 클라우드 생성·백업·초대·양도·경매 등 영토 관리 기능 제공</li>
+                      <li>마인크래프트 플롯·개인 월드 클라우드 생성·백업·초대·양도·경매 등 플롯 관리 기능 제공</li>
                       <li>2단계 인증(2FA)을 통한 계정 보안 보호 및 보안 알림</li>
                       <li>외부 방문자 문의의 접수·전달 및 답변 회신</li>
                       <li>보안 침해사고 대응, 접속 이력 모니터링을 통한 비인가 접근 차단 및 분쟁 발생 시 증빙</li>

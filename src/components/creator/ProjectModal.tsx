@@ -1,7 +1,8 @@
 'use client'
 
 import { useRouter } from 'next/navigation'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useHydrated } from '@/lib/client-state'
 import { createPortal } from 'react-dom'
 import { useLenis } from 'lenis/react'
 import SmoothScroll from '@/components/ui/SmoothScroll'
@@ -12,15 +13,16 @@ export default function ProjectModal({ children, onClose, title, description, cr
   const router = useRouter()
   const lenis = useLenis()
 
-  const [mounted, setMounted] = useState(false)
+  const mounted = useHydrated()
   // 닫기 전환(#7): @modal 병렬 라우트는 router.back() 시 슬롯이 즉시 언마운트되어
   // 그냥 사라진다. 닫기 요청을 가로채 exit 애니메이션을 재생한 뒤 네비게이션해 부드럽게 닫는다.
   const [isClosing, setIsClosing] = useState(false)
   const isClosingRef = useRef(false)
+  const closeTimerRef = useRef<number | null>(null)
 
   const EXIT_MS = 220
 
-  const handleClose = () => {
+  const handleClose = useCallback(() => {
     if (isClosingRef.current) return
     isClosingRef.current = true
     if (lenis) lenis.start()
@@ -42,15 +44,17 @@ export default function ProjectModal({ children, onClose, title, description, cr
     }
 
     setIsClosing(true)
-    window.setTimeout(navigate, EXIT_MS)
-  }
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null
+      navigate()
+    }, EXIT_MS)
+  }, [lenis, onClose, router])
 
-  // 최신 handleClose를 가리키는 ref (Escape 핸들러의 stale closure 방지)
-  const handleCloseRef = useRef(handleClose)
-  handleCloseRef.current = handleClose
+  useEffect(() => () => {
+    if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current)
+  }, [])
 
   useEffect(() => {
-    setMounted(true)
     if (lenis) {
       lenis.stop()
     }
@@ -64,11 +68,11 @@ export default function ProjectModal({ children, onClose, title, description, cr
   // Handle escape key
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') handleCloseRef.current()
+      if (e.key === 'Escape') handleClose()
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [])
+  }, [handleClose])
 
   // Handle click outside
   const handleOverlayClick = (e: React.MouseEvent) => {

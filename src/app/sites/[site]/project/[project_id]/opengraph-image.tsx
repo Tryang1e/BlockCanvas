@@ -3,6 +3,7 @@
 // [ PROJECT ] 라벨 + 제목 + 크리에이터명. 비공개 글/숨긴 섹션/크리에이터 불일치는
 // page.tsx 의 generateMetadata 게이트와 동일하게 브랜드 카드로 폴백(임베드 누수 방지).
 import { prisma } from "@/lib/prisma";
+import { canManagePortfolio } from "@/lib/roles";
 import {
   ogResponse,
   BrandCard,
@@ -48,7 +49,7 @@ export default async function Image({
     // page.tsx generateMetadata 와 동일 게이트 — 비공개/숨김/불일치 글은 브랜드 카드.
     if (
       !project ||
-      project.creator.role === "user" ||
+      !canManagePortfolio(project.creator.role) ||
       project.creator.creator_name.toLowerCase() !== creatorName.toLowerCase() ||
       project.is_published !== true ||
       project.section?.is_visible === false
@@ -76,7 +77,8 @@ export default async function Image({
         }}
       >
         {thumb && (
-          <img
+          // eslint-disable-next-line @next/next/no-img-element -- Satori raster renderer requires native image elements.
+          <img alt=""
             src={thumb}
             width={1200}
             height={630}

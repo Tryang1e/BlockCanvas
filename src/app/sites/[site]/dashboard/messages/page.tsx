@@ -1,5 +1,6 @@
 import { prisma } from '@/lib/prisma'
 import { notFound } from 'next/navigation'
+import { canManagePortfolio } from '@/lib/roles'
 import MessagesDashboardClient from '@/components/creator/MessagesDashboardClient'
 import InboxNotifications from '@/components/dashboard/InboxNotifications'
 import { formatDistanceToNow } from 'date-fns'
@@ -63,8 +64,8 @@ export default async function DashboardMessagesPage({
     orderBy: { created_at: 'desc' }
   })
 
-  // Format incoming received messages (only for creators/admins, not for normal users)
-  const initialMessages = profile.role === 'user' ? [] : profile.messages.map(msg => ({
+  // Format incoming received messages (only for creators/admins — 포트폴리오 없는 user/lite 는 수신함 없음)
+  const initialMessages = !canManagePortfolio(profile.role) ? [] : profile.messages.map(msg => ({
     id: msg.id,
     title: msg.name,
     subtitle: msg.email,
@@ -105,10 +106,10 @@ export default async function DashboardMessagesPage({
     <div className="animate-in fade-in zoom-in-95 duration-500 pb-20">
       <div className="mb-8">
         <h1 className="text-3xl font-black text-neutral-900 tracking-tight mb-2">
-          {profile.role === 'user' ? '문의 및 답변 보관함' : '메시지 및 문의 관리'}
+          {!canManagePortfolio(profile.role) ? '문의 및 답변 보관함' : '메시지 및 문의 관리'}
         </h1>
         <p className="text-neutral-500 font-medium">
-          {profile.role === 'user'
+          {!canManagePortfolio(profile.role)
             ? '관리자에게 보낸 1:1 문의와 피드백 답변 내역을 확인하세요.'
             : '팬이나 클라이언트로부터 도착한 메시지 및 플랫폼 문의 내역을 확인하세요.'}
         </p>

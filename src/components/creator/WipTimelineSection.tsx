@@ -1,20 +1,32 @@
 'use client'
 
 import React, { useState, useEffect, useRef } from 'react'
+import Image from 'next/image'
+import { useHydrated } from '@/lib/client-state'
+import type { PortfolioProject, PortfolioWipLog, PublicPortfolioSection } from '@/types/portfolio'
 import { createPortal } from 'react-dom'
-import { Plus, Trash2, Edit2, Calendar, Link2, X, ChevronDown, ChevronLeft, ChevronRight, LayoutGrid, List } from 'lucide-react'
-import { createWipLogAction, deleteWipLogAction, updateWipLogAction } from '@/app/actions/wip'
+import { Plus, Trash2, Edit2, X, ChevronDown, ChevronLeft, ChevronRight, LayoutGrid, List } from 'lucide-react'
+import { createWipLogAction, deleteWipLogAction, updateWipLogAction, reorderWipLogsAction } from '@/app/actions/wip'
 import { updateSectionContentAction } from '@/app/actions/section'
-import Tooltip from '@/components/ui/Tooltip'
+import { handleSessionExpired } from '@/components/ui/session-expired'
+import AtlasWipTimeline from './AtlasWipTimeline'
+import ShowcaseWipTimeline from '@/app/sites/[site]/_templates/showcase/ShowcaseWipTimeline'
+import WipDialogFrame from './WipDialogFrame'
 
 interface WipTimelineSectionProps {
-  section: any
-  wipLogs: any[]
-  projects: any[]
+  section: Pick<PublicPortfolioSection, 'id' | 'name'> & Partial<PublicPortfolioSection>
+  wipLogs: PortfolioWipLog[]
+  projects: (Pick<PortfolioProject, 'id' | 'title' | 'thumbnail_url'> & Partial<PortfolioProject>)[]
   isOwner?: boolean
   creatorName: string
   onOpenProject?: (projectId: string) => void
+  variant?: 'default' | 'atlas'
+  /** Use the editorial journal while retaining the shared log actions and editor. */
+  showcase?: boolean
 }
+
+// Optimistic entries have no persisted creator/update metadata until the action returns.
+type TimelineLog = Omit<PortfolioWipLog, 'creator_id' | 'updated_at'>
 
 // [SIZE:WxH] 또는 [SIZE:W] 제거용 클렌저 (Connected Project 옵션용)
 const cleanProjectTitle = (title: string) => {
@@ -22,31 +34,43 @@ const cleanProjectTitle = (title: string) => {
   return title.replace(/\[SIZE:[1-3](?:x[1-3])?\]/, '').trim()
 }
 
-// 섹션 content 복합 설정 파서 (accordion 과 layout 복합 보관)
-const parseSectionConfig = (content: string) => {
-  let accordion = false
-  let layout: 'horizontal' | 'vertical' = 'horizontal'
+// 섹션 content 복합 설정 파서 — layout | dir | title 을 한 문자열에 보관한다.
+// ⚠ 구분자가 '|' 와 ':' 라 제목은 반드시 encodeURIComponent 로 감싼다(제목에 |,: 가 들어가면 파서가 깨짐).
+// ⚠ 예전 값에 남아 있는 accordion:* 은 무시한다(아코디언 기능 제거됨). 파싱만 조용히 흘려보낸다.
+type WipDir = 'asc' | 'desc'
+type WipLayout = 'horizontal' | 'vertical'
+
+// Match the existing page query after edits, including manually ordered records.
+const orderAtlasLogs = <T extends { sort_order?: number; created_at: string | Date }>(items: T[]) =>
+  [...items].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0)
+    || new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
+
+const parseSectionConfig = (content?: string | null) => {
+  let layout: WipLayout = 'horizontal'
+  let dir: WipDir = 'desc'
+  let title = ''
 
   if (content) {
-    const parts = content.split('|')
-    parts.forEach(part => {
-      if (part.startsWith('accordion:')) {
-        accordion = part.replace('accordion:', '') === 'true'
-      }
+    content.split('|').forEach(part => {
       if (part.startsWith('layout:')) {
-        const val = part.replace('layout:', '')
-        if (val === 'horizontal' || val === 'vertical') {
-          layout = val
-        }
+        const val = part.slice('layout:'.length)
+        if (val === 'horizontal' || val === 'vertical') layout = val
+      }
+      if (part.startsWith('dir:')) {
+        const val = part.slice('dir:'.length)
+        if (val === 'asc' || val === 'desc') dir = val
+      }
+      if (part.startsWith('title:')) {
+        try { title = decodeURIComponent(part.slice('title:'.length)) } catch { /* 깨진 값은 무시 */ }
       }
     })
   }
 
-  return { accordion, layout }
+  return { layout, dir, title }
 }
 
-const serializeSectionConfig = (accordion: boolean, layout: 'horizontal' | 'vertical') => {
-  return `accordion:${accordion}|layout:${layout}`
+const serializeSectionConfig = (layout: WipLayout, dir: WipDir, title: string) => {
+  return `layout:${layout}|dir:${dir}|title:${encodeURIComponent(title || '')}`
 }
 
 export default function WipTimelineSection({
@@ -55,28 +79,44 @@ export default function WipTimelineSection({
   projects = [],
   isOwner = false,
   creatorName,
-  onOpenProject
+  onOpenProject,
+  variant = 'default',
+  showcase = false,
 }: WipTimelineSectionProps) {
-  const [logs, setLogs] = useState<any[]>(wipLogs)
+  const isAtlas = variant === 'atlas'
+  const isShowcase = showcase && !isAtlas
+  const designedTimeline = isAtlas || isShowcase
+  const rootRef = useRef<HTMLDivElement>(null)
+  const [modalTheme, setModalTheme] = useState<React.CSSProperties>({})
+  const [logs, setLogs] = useState<TimelineLog[]>(wipLogs)
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
-  const [mounted, setMounted] = useState(false)
+  const mounted = useHydrated()
   const [editingLogId, setEditingLogId] = useState<string | null>(null)
+  const [isReordering, setIsReordering] = useState(false)
+
+  const openModal = () => {
+    if (isAtlas && rootRef.current) {
+      const theme = getComputedStyle(rootRef.current)
+      const variables = ['--at-paper', '--at-ink', '--at-muted', '--at-line', '--at-accent', '--card-corner-radius']
+      setModalTheme(Object.fromEntries(variables.map(key => [key, theme.getPropertyValue(key)])) as React.CSSProperties)
+    }
+    setIsModalOpen(true)
+  }
+  const closeModal = () => { setIsModalOpen(false); setEditingLogId(null) }
 
   // 레이아웃 모드 상태 ('horizontal' = 가로형 슬라이더, 'vertical' = 세로형 미니멀 리스트)
-  const [layoutMode, setLayoutMode] = useState<'horizontal' | 'vertical'>('horizontal')
+  const [layoutMode, setLayoutMode] = useState<WipLayout>(() => parseSectionConfig(section.content).layout)
+  // 표시 방향 — 직접 정한 순서를 그대로 볼지(asc) 뒤집어 볼지(desc)
+  const [sortDir, setSortDir] = useState<WipDir>(() => parseSectionConfig(section.content).dir)
+  // 섹션 이름과 분리된 타임라인 전용 제목
+  const [headingTitle, setHeadingTitle] = useState(() => parseSectionConfig(section.content).title)
+  const [isEditingHeading, setIsEditingHeading] = useState(false)
+  const [headingDraft, setHeadingDraft] = useState('')
 
-  // 아코디언 접기/열기 모드 및 개별 노드 확장 상태
-  const [isAccordionMode, setIsAccordionMode] = useState<boolean>(false)
-  const [expandedLogIds, setExpandedLogIds] = useState<Record<string, boolean>>({})
-
-  const toggleExpandLog = (logId: string) => {
-    if (!isAccordionMode) return
-    setExpandedLogIds(prev => ({
-      ...prev,
-      [logId]: !prev[logId]
-    }))
-  }
+  // 카드 끌어 순서 바꾸기
+  const [dragId, setDragId] = useState<string | null>(null)
+  const [dragOverId, setDragOverId] = useState<string | null>(null)
 
   // 물리 슬라이더 터치/드래그 인터랙션 제어 Refs
   const sliderRef = useRef<HTMLDivElement>(null)
@@ -146,28 +186,85 @@ export default function WipTimelineSection({
     })
   }
 
-  useEffect(() => {
-    setMounted(true)
-    
-    // DB에 고정 저장되어 넘어온 아코디언 및 레이아웃 설정값 파싱 후 동기화
+  const [previousConfig, setPreviousConfig] = useState({ id: section.id, content: section.content })
+  if (previousConfig.id !== section.id || previousConfig.content !== section.content) {
+    setPreviousConfig({ id: section.id, content: section.content })
     const config = parseSectionConfig(section.content)
-    setIsAccordionMode(config.accordion)
     setLayoutMode(config.layout)
-    
+    setSortDir(config.dir)
+    setHeadingTitle(config.title)
+  }
+
+  useEffect(() => {
     return () => {
       if (rafId.current) cancelAnimationFrame(rafId.current)
     }
   }, [section.id, section.content])
 
-  const handleLayoutModeChange = async (mode: 'horizontal' | 'vertical') => {
+  // 설정 3종은 한 문자열에 같이 들어가므로 저장은 언제나 셋 다 실어 보낸다
+  const persistConfig = async (next: { layout?: WipLayout, dir?: WipDir, title?: string }) => {
+    if (!isOwner) return
+    try {
+      const serialized = serializeSectionConfig(
+        next.layout ?? layoutMode,
+        next.dir ?? sortDir,
+        next.title ?? headingTitle,
+      )
+      handleSessionExpired(await updateSectionContentAction(section.id, serialized, creatorName))
+    } catch (e) {
+      console.error('Failed to persist WIP section config:', e)
+    }
+  }
+
+  const handleLayoutModeChange = (mode: WipLayout) => {
     setLayoutMode(mode)
-    if (isOwner) {
-      try {
-        const serialized = serializeSectionConfig(isAccordionMode, mode)
-        await updateSectionContentAction(section.id, serialized, creatorName)
-      } catch (e) {
-        console.error('Failed to persist layout mode:', e)
-      }
+    persistConfig({ layout: mode })
+  }
+
+  const handleSortDirChange = (dir: WipDir) => {
+    setSortDir(dir)
+    persistConfig({ dir })
+  }
+
+  const saveHeading = () => {
+    const next = headingDraft.trim().slice(0, 60)
+    setHeadingTitle(next)
+    setIsEditingHeading(false)
+    persistConfig({ title: next })
+  }
+
+  // 화면 순서. logs 는 서버가 '정방향(오래된→최신)'으로 준 배열이고, 내림차순이면 뒤집어 보여 준다.
+  // 기본값이 desc 라 아무 설정도 안 한 포트폴리오는 예전과 같은 최신순으로 보인다.
+  const orderedLogs = sortDir === 'desc' ? [...logs].reverse() : logs
+
+  // 끌어 놓기로 순서 바꾸기 — 화면 순서를 그대로 저장한다(내림차순이면 되돌려서 저장)
+  const handleCardDrop = async (targetId: string, sourceId = dragId) => {
+    if (!isOwner || !sourceId || sourceId === targetId || isReordering) { setDragId(null); setDragOverId(null); return }
+
+    const view = [...orderedLogs]
+    const from = view.findIndex(l => l.id === sourceId)
+    const to = view.findIndex(l => l.id === targetId)
+    setDragId(null)
+    setDragOverId(null)
+    if (from < 0 || to < 0) return
+
+    const [moved] = view.splice(from, 1)
+    view.splice(to, 0, moved)
+
+    // 저장은 언제나 '정방향(asc)' 기준 — 화면이 뒤집힌 상태면 되돌려서 보낸다
+    const stored = sortDir === 'desc' ? [...view].reverse() : view
+    const previousLogs = logs
+    setLogs(designedTimeline ? stored.map((log, index) => ({ ...log, sort_order: index })) : stored)
+    setIsReordering(true)
+
+    try {
+      await reorderWipLogsAction(creatorName, stored.map(l => l.id))
+    } catch (e) {
+      console.error('Failed to save WIP order:', e)
+      setLogs(previousLogs)
+      alert('순서 저장에 실패했습니다.')
+    } finally {
+      setIsReordering(false)
     }
   }
 
@@ -187,7 +284,7 @@ export default function WipTimelineSection({
 
   // 설명 및 기간 메타 데이터 파서 [RANGE:YYYY-MM-DD][FONT:sans]본문내용...
   const parseDescriptionAndMeta = (desc: string | null) => {
-    const result = { text: '', fontClass: 'font-sans', style: undefined as any, endDate: '' }
+    const result: { text: string; fontClass: string; style?: React.CSSProperties; endDate: string } = { text: '', fontClass: 'font-sans', endDate: '' }
     if (!desc) return result
 
     let currentStr = desc
@@ -225,7 +322,7 @@ export default function WipTimelineSection({
     return result
   }
 
-  const handleEditClick = (log: any) => {
+  const handleEditClick = (log: TimelineLog) => {
     setEditingLogId(log.id)
     setTitle(log.title)
     const metaConfig = parseDescriptionAndMeta(log.description)
@@ -235,7 +332,8 @@ export default function WipTimelineSection({
     if (log.description && log.description.includes('[FONT:')) {
       const match = log.description.match(/\[FONT:(sans|serif|mono)\]/)
       if (match) {
-        setFontStyle(match[1] as any)
+        const font = match[1]
+        setFontStyle(font === 'serif' || font === 'mono' ? font : 'sans')
       } else {
         setFontStyle('sans')
       }
@@ -250,7 +348,7 @@ export default function WipTimelineSection({
     } else {
       setCustomDate(new Date().toISOString().split('T')[0])
     }
-    setIsModalOpen(true)
+    openModal()
   }
 
   const handleCreateLog = async (e: React.FormEvent) => {
@@ -268,15 +366,18 @@ export default function WipTimelineSection({
     if (editingLogId) {
       const linkedProject = projects.find(p => p.id === selectedProjectId)
       const previousLogs = [...logs]
-      setLogs(prev => prev.map(log => log.id === editingLogId ? {
-        ...log,
-        title: title.trim(),
-        description: encodedDescription,
-        media_url: mediaUrl.trim() || null,
-        project_id: selectedProjectId || null,
-        project: linkedProject || null,
-        created_at: targetDate
-      } : log))
+      setLogs(prev => {
+        const next = prev.map(log => log.id === editingLogId ? {
+          ...log,
+          title: title.trim(),
+          description: encodedDescription,
+          media_url: mediaUrl.trim() || null,
+          project_id: selectedProjectId || null,
+          project: linkedProject ? { ...linkedProject, category_id: linkedProject.category_id ?? null } : null,
+          created_at: targetDate
+        } : log)
+        return designedTimeline ? orderAtlasLogs(next) : next
+      })
       setIsModalOpen(false)
 
       try {
@@ -289,7 +390,10 @@ export default function WipTimelineSection({
           selectedProjectId || undefined,
           customDate || undefined
         )
-        setLogs(prev => prev.map(log => log.id === editingLogId ? updated : log))
+        setLogs(prev => {
+          const next = prev.map(log => log.id === editingLogId ? updated : log)
+          return designedTimeline ? orderAtlasLogs(next) : next
+        })
       } catch (error) {
         console.error('Failed to update WIP log:', error)
         alert('로그 수정 중 오류가 발생했습니다.')
@@ -307,10 +411,11 @@ export default function WipTimelineSection({
         description: encodedDescription,
         media_url: mediaUrl.trim() || null,
         project_id: selectedProjectId || null,
-        project: linkedProject || null,
-        created_at: targetDate
+        project: linkedProject ? { ...linkedProject, category_id: linkedProject.category_id ?? null } : null,
+        created_at: targetDate,
+        sort_order: 0
       }
-      setLogs(prev => [optimisticLog, ...prev])
+      setLogs(prev => designedTimeline ? orderAtlasLogs([...prev, optimisticLog]) : [optimisticLog, ...prev])
       setIsModalOpen(false)
 
       try {
@@ -322,7 +427,10 @@ export default function WipTimelineSection({
           optimisticLog.project_id || undefined,
           customDate || undefined
         )
-        setLogs(prev => prev.map(log => log.id === tempId ? realLog : log))
+        setLogs(prev => {
+          const next = prev.map(log => log.id === tempId ? realLog : log)
+          return designedTimeline ? orderAtlasLogs(next) : next
+        })
       } catch (error) {
         console.error('Failed to create WIP log:', error)
         alert('로그 저장 중 오류가 발생했습니다.')
@@ -356,8 +464,8 @@ export default function WipTimelineSection({
   }
 
   // 날짜 포맷터 (단일 날짜 혹은 기간 지원)
-  const formatPeriod = (startDateInput: any, endDateStr?: string) => {
-    const formatSingle = (dateInput: any) => {
+  const formatPeriod = (startDateInput: string | Date, endDateStr?: string) => {
+    const formatSingle = (dateInput: string | Date) => {
       const d = new Date(dateInput)
       return `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`
     }
@@ -371,18 +479,81 @@ export default function WipTimelineSection({
     return startFormatted
   }
 
+  const TimelinePresentation = isShowcase ? ShowcaseWipTimeline : AtlasWipTimeline
+
+  // data-wip-timeline 은 순수 표식이다(스타일·동작 없음). 레이아웃 템플릿이 어두운 지면에서
+  // 이 영역만 정확히 되칠할 수 있도록 두는 것으로, 클래스 토큰(text-neutral-950 등)으로
+  // 더듬어 찾으면 같은 토큰을 쓰는 카드 내부·툴팁까지 휩쓸려 흰 글씨가 흰 카드에 얹힌다.
   return (
-    <div className="w-full max-w-6xl mx-auto px-6 py-20 relative bg-transparent">
+    <div ref={rootRef} data-wip-timeline={designedTimeline ? undefined : true} data-wip-theme={isAtlas ? 'atlas' : undefined} data-sc-journal-host={isShowcase ? true : undefined} className={isShowcase ? 'sc-journal-host w-full min-w-0' : isAtlas ? 'at-wip-host w-full min-w-0' : 'w-full max-w-6xl mx-auto px-6 py-20 relative bg-transparent'}>
+      {designedTimeline ? <TimelinePresentation
+        showHeading={section.show_title !== false || isOwner}
+        entries={orderedLogs.map(log => {
+          const meta = parseDescriptionAndMeta(log.description)
+          return { id: log.id, title: log.title, period: formatPeriod(log.created_at, meta.endDate),
+            description: meta.text, fontClass: meta.fontClass, fontStyle: meta.style,
+            mediaUrl: log.media_url, projectId: log.project ? log.project_id : undefined,
+            projectTitle: log.project ? cleanProjectTitle(log.project.title) : undefined }
+        })}
+        heading={headingTitle}
+        layout={layoutMode}
+        direction={sortDir}
+        isOwner={isOwner}
+        busy={isSubmitting || isReordering}
+        onLayoutChange={handleLayoutModeChange}
+        onDirectionChange={handleSortDirChange}
+        onHeadingChange={next => { setHeadingTitle(next); void persistConfig({ title: next }) }}
+        onAdd={() => {
+          setEditingLogId(null); setTitle(''); setDescription(''); setMediaUrl(''); setSelectedProjectId('')
+          setCustomDate(new Date().toISOString().split('T')[0]); setEndDate(''); setFontStyle('sans'); openModal()
+        }}
+        onEdit={id => { const log = logs.find(item => item.id === id); if (log) handleEditClick(log) }}
+        onDelete={id => { void handleDeleteLog(id) }}
+        onMove={(id, targetId) => { void handleCardDrop(targetId, id) }}
+        onOpenProject={onOpenProject}
+      /> : <>
       {/* 절제된 미니멀리즘 헤더 */}
       <div className="relative flex flex-col md:flex-row md:items-end justify-between gap-6 mb-16 pb-6 border-b-2 border-[color:var(--bc-theme-border,#b3b3b3)] dark:border-neutral-700 z-10">
-        <div>
-          {/* 모노 텔레메트리 서브라벨 — 크리에이터 테마 진한색 액센트 */}
-          <span className="text-[10px] font-mono tracking-[0.25em] text-[color:var(--bc-theme-strong,#737373)] dark:text-neutral-400 uppercase font-black">
-            PROCESS & REASONING ARCHIVE
-          </span>
-          <h2 className="text-3xl font-bold tracking-tight text-neutral-950 dark:text-neutral-5 mt-2 font-sans">
-            {section.name || 'Wip Timeline'}
-          </h2>
+        <div className="min-w-0">
+          {/* 제목은 섹션 이름과 분리 — 비워 두면 '작업 타임라인' */}
+          {isEditingHeading ? (
+            <div className="flex items-center gap-2">
+              <input
+                autoFocus
+                value={headingDraft}
+                onChange={e => setHeadingDraft(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') { e.preventDefault(); saveHeading() }
+                  if (e.key === 'Escape') setIsEditingHeading(false)
+                }}
+                maxLength={60}
+                placeholder="작업 타임라인"
+                className="text-3xl font-bold tracking-tight bg-transparent border-b-2 border-neutral-400 dark:border-neutral-600 focus:border-neutral-950 dark:focus:border-neutral-100 outline-none text-neutral-950 dark:text-neutral-50 w-full max-w-md"
+              />
+              <button type="button" onClick={saveHeading} className="text-[11px] font-black px-3 py-1.5 rounded-md bg-neutral-950 dark:bg-neutral-100 text-white dark:text-neutral-950 shrink-0">
+                저장
+              </button>
+              <button type="button" onClick={() => setIsEditingHeading(false)} className="text-[11px] font-bold px-2 py-1.5 text-neutral-500 shrink-0">
+                취소
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 group/heading">
+              <h2 className="text-3xl font-bold tracking-tight text-neutral-950 dark:text-neutral-5 font-sans">
+                {headingTitle || '작업 타임라인'}
+              </h2>
+              {isOwner && (
+                <button
+                  type="button"
+                  title="타임라인 제목 바꾸기"
+                  onClick={() => { setHeadingDraft(headingTitle); setIsEditingHeading(true) }}
+                  className="opacity-0 group-hover/heading:opacity-100 transition-opacity p-1.5 rounded-md text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
+                >
+                  <Edit2 size={14} />
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-4">
@@ -390,6 +561,7 @@ export default function WipTimelineSection({
           <div className="flex bg-neutral-200 dark:bg-neutral-800 p-0.5 rounded-lg border border-neutral-300 dark:border-neutral-700">
             <button
               type="button"
+              title="가로 카드 보기"
               onClick={() => handleLayoutModeChange('horizontal')}
               className={`p-1.5 rounded-md transition-all flex items-center justify-center cursor-pointer border-0 ${
                 layoutMode === 'horizontal'
@@ -401,6 +573,7 @@ export default function WipTimelineSection({
             </button>
             <button
               type="button"
+              title="세로 목록 보기"
               onClick={() => handleLayoutModeChange('vertical')}
               className={`p-1.5 rounded-md transition-all flex items-center justify-center cursor-pointer border-0 ${
                 layoutMode === 'vertical'
@@ -412,77 +585,72 @@ export default function WipTimelineSection({
             </button>
           </div>
 
-          {/* 세그먼티드 고대비 아코디언 스위처 (피그마 럭셔리 슬레이트 스타일) */}
-          <div className="flex items-center bg-neutral-100 dark:bg-[#151515] p-0.5 rounded-lg border border-neutral-250 dark:border-neutral-800 shrink-0 h-[34px]">
-            <span className="hidden sm:inline text-[9.5px] font-black tracking-wider font-mono text-neutral-500 dark:text-neutral-400 uppercase pl-2 pr-1.5 select-none">
-              ACCORDION
-            </span>
-            <div className="flex bg-neutral-200/80 dark:bg-neutral-850 p-0.5 rounded-md border border-neutral-300 dark:border-neutral-750">
-              <button
-                type="button"
-                onClick={async () => {
-                  if (isAccordionMode) return
-                  setIsAccordionMode(true)
-                  setExpandedLogIds({})
-                  if (isOwner) {
-                    try {
-                      const serialized = serializeSectionConfig(true, layoutMode)
-                      await updateSectionContentAction(section.id, serialized, creatorName)
-                    } catch (e) {
-                      console.error('Failed to update accordion mode to true:', e)
-                    }
-                  }
-                }}
-                className={`px-3.5 py-1 text-[9.5px] font-mono tracking-wider uppercase rounded-sm transition-all cursor-pointer border-0 font-black flex items-center justify-center ${
-                  isAccordionMode
-                    ? 'bg-neutral-950 dark:bg-neutral-100 text-white dark:text-neutral-950 shadow-md scale-102 font-black'
-                    : 'text-neutral-450 hover:text-neutral-800 dark:text-neutral-500 hover:dark:text-white bg-transparent'
-                }`}
-              >
-                ON
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  if (!isAccordionMode) return
-                  setIsAccordionMode(false)
-                  if (isOwner) {
-                    try {
-                      const serialized = serializeSectionConfig(false, layoutMode)
-                      await updateSectionContentAction(section.id, serialized, creatorName)
-                    } catch (e) {
-                      console.error('Failed to update accordion mode to false:', e)
-                    }
-                  }
-                }}
-                className={`px-3.5 py-1 text-[9.5px] font-mono tracking-wider uppercase rounded-sm transition-all cursor-pointer border-0 font-black flex items-center justify-center ${
-                  !isAccordionMode
-                    ? 'bg-neutral-950 dark:bg-neutral-100 text-white dark:text-neutral-950 shadow-md scale-102 font-black'
-                    : 'text-neutral-450 hover:text-neutral-800 dark:text-neutral-500 hover:dark:text-white bg-transparent'
-                }`}
-              >
-                OFF
-              </button>
-            </div>
+          {/* 표시 순서 — 직접 정한 순서를 정방향/역방향 중 어느 쪽으로 볼지 */}
+          <div title="카드를 보여줄 방향입니다. 순서 자체는 카드를 끌어서 바꿉니다." className="flex bg-neutral-200 dark:bg-neutral-800 p-0.5 rounded-lg border border-neutral-300 dark:border-neutral-700">
+            <button
+              type="button"
+              onClick={() => handleSortDirChange('asc')}
+              className={`px-3 py-1.5 text-[10px] font-black tracking-wide rounded-md transition-all cursor-pointer border-0 ${
+                sortDir === 'asc'
+                  ? 'bg-neutral-950 dark:bg-neutral-100 text-white dark:text-neutral-950 shadow-md'
+                  : 'text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 bg-transparent'
+              }`}
+            >
+              오름차순 ↑
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSortDirChange('desc')}
+              className={`px-3 py-1.5 text-[10px] font-black tracking-wide rounded-md transition-all cursor-pointer border-0 ${
+                sortDir === 'desc'
+                  ? 'bg-neutral-950 dark:bg-neutral-100 text-white dark:text-neutral-950 shadow-md'
+                  : 'text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 bg-transparent'
+              }`}
+            >
+              내림차순 ↓
+            </button>
           </div>
 
           {isOwner && (
             <button
               type="button"
+              title="새 작업 기록 추가"
               onClick={() => setIsModalOpen(true)}
-              className="flex items-center gap-2 px-7 py-3 text-[11px] font-mono font-black tracking-[0.15em] uppercase border-2 border-neutral-950 dark:border-neutral-100 bg-neutral-950 dark:bg-neutral-100 hover:bg-neutral-850 dark:hover:bg-white text-white dark:text-neutral-950 rounded-lg transition-all cursor-pointer shadow-[0_4px_16px_rgba(0,0,0,0.15)] active:scale-95"
+              className="flex items-center gap-2 px-6 py-3 text-[13px] font-bold border-2 border-neutral-950 dark:border-neutral-100 bg-neutral-950 dark:bg-neutral-100 hover:bg-neutral-850 dark:hover:bg-white text-white dark:text-neutral-950 rounded-lg transition-all cursor-pointer shadow-[0_4px_16px_rgba(0,0,0,0.15)] active:scale-95"
             >
-              <Plus size={13} strokeWidth={3.5} />
-              Add Log
+              <Plus size={15} strokeWidth={3} />
+              기록 추가
             </button>
           )}
         </div>
       </div>
 
       {logs.length === 0 ? (
-        <div className="text-center py-20 border-2 border-dashed border-neutral-300 dark:border-neutral-850 rounded-xl bg-white dark:bg-neutral-900/10 z-10 shadow-sm">
-          <p className="text-xs font-mono text-neutral-500 dark:text-neutral-400 uppercase tracking-widest font-extrabold">No logs recorded</p>
-        </div>
+        isOwner ? (
+          /* 처음 쓰는 사용자를 위한 안내형 빈 상태 — 이 기능이 무엇이고 어떻게 시작하는지 알려준다. */
+          <div className="text-center py-16 px-6 border-2 border-dashed border-neutral-300 dark:border-neutral-800 rounded-2xl bg-white dark:bg-neutral-900/10 z-10 shadow-sm max-w-2xl mx-auto">
+            <div className="w-12 h-12 mx-auto mb-4 rounded-2xl bg-neutral-100 dark:bg-neutral-800 flex items-center justify-center">
+              <List size={22} className="text-neutral-500" />
+            </div>
+            <h3 className="text-lg font-bold text-neutral-900 dark:text-neutral-100">작업 과정을 기록해보세요</h3>
+            <p className="mt-2 text-sm text-neutral-500 dark:text-neutral-400 leading-relaxed">
+              스케치 → 시행착오 → 완성까지, 작업 과정을 시간순으로 남기면<br className="hidden sm:inline" />
+              방문자가 결과물뿐 아니라 &lsquo;어떻게 만들었는지&rsquo;까지 볼 수 있어요.
+            </p>
+            <button
+              type="button"
+              onClick={() => setIsModalOpen(true)}
+              className="mt-5 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-neutral-950 dark:bg-neutral-100 text-white dark:text-neutral-950 text-sm font-bold hover:bg-neutral-800 dark:hover:bg-white transition-colors"
+            >
+              <Plus size={16} strokeWidth={3} /> 첫 기록 추가하기
+            </button>
+            <p className="mt-4 text-[11px] text-neutral-400">예) &ldquo;7/12 렌더링 60fps로 최적화&rdquo; · &ldquo;성벽 구조 스케치&rdquo;</p>
+          </div>
+        ) : (
+          <div className="text-center py-16 border-2 border-dashed border-neutral-300 dark:border-neutral-850 rounded-xl bg-white dark:bg-neutral-900/10 z-10">
+            <p className="text-sm text-neutral-400">아직 기록된 작업 과정이 없습니다.</p>
+          </div>
+        )
       ) : (
         <div className="w-full relative z-10">
           {layoutMode === 'horizontal' ? (
@@ -500,56 +668,66 @@ export default function WipTimelineSection({
                   scrollBehavior: 'smooth'
                 }}
               >
-                {logs.map((log, index) => {
+                {orderedLogs.map((log) => {
                   const metaConfig = parseDescriptionAndMeta(log.description)
-                  const stepNumber = String(logs.length - index).padStart(2, '0')
-                  const isExpanded = !isAccordionMode || expandedLogIds[log.id]
                   return (
-                    <div 
-                      key={log.id} 
-                      onClick={() => {
-                        if (isAccordionMode) {
-                          toggleExpandLog(log.id)
-                        }
-                      }}
-                      className={`w-[290px] md:w-[340px] shrink-0 relative flex flex-col bg-white dark:bg-[#0e0e0e] border-2 border-neutral-350 dark:border-neutral-800 shadow-[0_4px_20px_rgba(0,0,0,0.04)] hover:shadow-[0_8px_30px_rgba(0,0,0,0.08)] rounded-2xl p-6 transition-all duration-300 hover:border-neutral-950 dark:hover:border-neutral-100 group/card ${
-                        isExpanded ? 'justify-between' : 'justify-start'
-                      } ${
-                        isAccordionMode ? 'cursor-pointer select-none hover:bg-neutral-50/30 dark:hover:bg-neutral-900/10' : ''
-                      }`}
+                    <div
+                      key={log.id}
+                      onDragOver={e => { if (dragId) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; setDragOverId(log.id) } }}
+                      onDrop={e => { if (dragId) { e.preventDefault(); handleCardDrop(log.id) } }}
+                      className={`w-[290px] md:w-[340px] shrink-0 relative flex flex-col justify-between bg-white dark:bg-[#0e0e0e] border-2 border-neutral-350 dark:border-neutral-800 shadow-[0_4px_20px_rgba(0,0,0,0.04)] hover:shadow-[0_8px_30px_rgba(0,0,0,0.08)] rounded-2xl p-6 transition-all duration-300 hover:border-neutral-950 dark:hover:border-neutral-100 group/card ${
+                        dragOverId === log.id && dragId !== log.id ? 'ring-2 ring-blue-500 ring-offset-2' : ''
+                      } ${dragId === log.id ? 'opacity-40' : ''}`}
                     >
                       {/* 선명하게 눈에 띄는 탑 바 */}
                       <div className="flex items-center justify-between mb-4 border-b border-neutral-100 dark:border-neutral-900 pb-2 shrink-0">
                         <span className="text-[12.5px] font-mono tracking-wider text-neutral-600 dark:text-neutral-350 font-extrabold">
                           {formatPeriod(log.created_at, metaConfig.endDate)}
                         </span>
-                        <span className="text-[12.5px] font-mono text-neutral-850 dark:text-neutral-250 font-black">
-                          NO. {stepNumber}
-                        </span>
+                        {isOwner && (
+                          <div className="flex items-center gap-1" onClick={e => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              title="수정"
+                              onClick={() => handleEditClick(log)}
+                              className="opacity-0 group-hover/card:opacity-100 transition-opacity text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white p-1 cursor-pointer rounded"
+                            >
+                              <Edit2 size={11} />
+                            </button>
+                            <button
+                              type="button"
+                              title="삭제"
+                              onClick={() => handleDeleteLog(log.id)}
+                              className="opacity-0 group-hover/card:opacity-100 transition-opacity text-neutral-500 hover:text-red-600 p-1 cursor-pointer rounded"
+                            >
+                              <Trash2 size={11} />
+                            </button>
+                            <span
+                              draggable
+                              title="끌어서 순서 바꾸기"
+                              onDragStart={e => {
+                                setDragId(log.id)
+                                e.dataTransfer.effectAllowed = 'move'
+                                e.dataTransfer.setData('text/plain', log.id)
+                                isDown.current = false // 슬라이더 관성 스크롤과 겹치지 않게
+                              }}
+                              onDragEnd={() => { setDragId(null); setDragOverId(null) }}
+                              className="cursor-grab active:cursor-grabbing text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 text-sm font-black px-1 select-none transition-colors"
+                            >
+                              ⣿
+                            </span>
+                          </div>
+                        )}
                       </div>
 
                       <div className="relative shrink-0">
-                        <div className="flex items-start justify-between gap-2">
-                          <h3 className="text-[17px] sm:text-[18px] font-black text-neutral-950 dark:text-white leading-snug tracking-tight">
-                            {log.title}
-                          </h3>
-                          {isAccordionMode && (
-                            <ChevronDown 
-                              size={16} 
-                              className={`text-neutral-400 dark:text-neutral-500 shrink-0 transition-transform duration-300 ${
-                                isExpanded ? 'rotate-180 text-neutral-900 dark:text-neutral-200' : ''
-                              }`}
-                            />
-                          )}
-                        </div>
+                        <h3 className="text-[17px] sm:text-[18px] font-black text-neutral-950 dark:text-white leading-snug tracking-tight">
+                          {log.title}
+                        </h3>
                       </div>
 
-                      {/* 아코디언 확장 영역 (Transition 효과 적용) */}
-                      <div className={`overflow-hidden transition-all duration-300 ${
-                        isExpanded 
-                          ? 'max-h-[1000px] opacity-100 mt-3.5' 
-                          : 'max-h-0 opacity-0 pointer-events-none mt-0'
-                      }`}>
+                      {/* 내용은 항상 함께 보여 준다(아코디언 제거) */}
+                      <div className="mt-3.5">
                         {metaConfig.text && (
                           <p
                             className={`text-[13.5px] md:text-[15px] text-neutral-800 dark:text-neutral-200 leading-relaxed whitespace-pre-wrap ${metaConfig.fontClass}`}
@@ -563,7 +741,7 @@ export default function WipTimelineSection({
                           <div 
                             className="mt-4 overflow-hidden border border-neutral-200 dark:border-neutral-800 max-h-[140px] w-full bg-neutral-100 dark:bg-neutral-900/80 rounded-xl"
                           >
-                            <img
+                            <Image width={480} height={300} unoptimized
                               src={log.media_url}
                               alt="WIP Attachment"
                               className="w-full h-full object-cover max-h-[140px] transition-transform duration-500 group-hover/card:scale-[1.02]"
@@ -575,41 +753,19 @@ export default function WipTimelineSection({
                           </div>
                         )}
 
-                        {/* 미니멀 카드 풋터 */}
-                        <div className="mt-5 pt-4 border-t border-neutral-100 dark:border-neutral-900 flex items-center justify-between" onClick={e => e.stopPropagation()}>
-                          {log.project ? (
+                        {/* 연결된 작품이 있을 때만 풋터를 만든다 — 예전엔 '기록' 글자 하나 때문에
+                            빈 줄과 구분선이 항상 붙어 카드 아래가 떠 보였다(수정·삭제는 상단 바로 이동) */}
+                        {log.project && (
+                          <div className="mt-4 pt-3 border-t border-neutral-100 dark:border-neutral-900" onClick={e => e.stopPropagation()}>
                             <button
                               type="button"
-                              onClick={() => onOpenProject && onOpenProject(log.project_id)}
+                              onClick={() => log.project && onOpenProject?.(log.project.id)}
                               className="inline-flex items-center gap-1 text-[11.5px] font-mono tracking-wider text-neutral-950 hover:text-blue-600 dark:text-neutral-50 dark:hover:text-blue-400 transition-colors cursor-pointer uppercase font-black bg-transparent border-0 underline decoration-2"
                             >
-                              View Work
+                              작품 보기
                             </button>
-                          ) : (
-                            <span className="text-[10px] font-mono tracking-widest text-neutral-450 dark:text-neutral-550 uppercase font-black">
-                              Archived
-                            </span>
-                          )}
-
-                          {isOwner && (
-                            <div className="flex items-center gap-1.5 opacity-0 group-hover/card:opacity-100 transition-opacity duration-200">
-                              <button
-                                type="button"
-                                onClick={() => handleEditClick(log)}
-                                className="text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white transition-colors p-1 cursor-pointer bg-neutral-100 dark:bg-neutral-900 rounded"
-                              >
-                                <Edit2 size={11} />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteLog(log.id)}
-                                className="text-neutral-500 hover:text-red-650 transition-colors p-1 cursor-pointer bg-neutral-100 dark:bg-neutral-900 rounded"
-                              >
-                                <Trash2 size={11} />
-                              </button>
-                            </div>
-                          )}
-                        </div>
+                          </div>
+                        )}
                       </div>
                     </div>
                   )
@@ -638,29 +794,27 @@ export default function WipTimelineSection({
             
             /* 세로형 리스트 모드 - 칼처럼 뚜렷하고 선명한 타임라인 */
             <div className="relative border-l-2 border-[color:var(--bc-theme-border,#a3a3a3)] dark:border-neutral-700 ml-4 md:ml-6 space-y-10 py-2">
-              {logs.map((log, index) => {
+              {orderedLogs.map((log) => {
                 const metaConfig = parseDescriptionAndMeta(log.description)
-                const stepNumber = String(logs.length - index).padStart(2, '0')
-                const isExpanded = !isAccordionMode || expandedLogIds[log.id]
                 return (
-                  <div key={log.id} className="relative pl-6 md:pl-10 group/item">
+                  <div
+                    key={log.id}
+                    onDragOver={e => { if (dragId) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; setDragOverId(log.id) } }}
+                    onDrop={e => { if (dragId) { e.preventDefault(); handleCardDrop(log.id) } }}
+                    className={`relative pl-6 md:pl-10 group/item ${dragId === log.id ? 'opacity-40' : ''}`}
+                  >
                     {/* 단정하고 얇으며 고대비인 노드 포인트 */}
                     <div
                       className="absolute -left-[7px] top-4.5 w-3 h-3 rounded-full bg-[color:var(--bc-theme-strong,#0a0a0a)] dark:bg-neutral-100 border-2 border-white dark:border-[#0a0a0a] transition-all duration-300 group-hover/item:scale-110 shadow-sm"
                     />
 
                     {/* 세로형 미니멀리스트 갤러리 카드 */}
-                    <div 
-                      onClick={() => {
-                        if (isAccordionMode) {
-                          toggleExpandLog(log.id)
-                        }
-                      }}
+                    <div
                       className={`relative bg-white dark:bg-[#0e0e0e] border-2 border-neutral-350 dark:border-neutral-800 shadow-[0_4px_20px_rgba(0,0,0,0.03)] rounded-2xl p-6 transition-all duration-300 hover:border-neutral-950 dark:hover:border-neutral-100 ${
-                        isAccordionMode ? 'cursor-pointer select-none hover:bg-neutral-50/30 dark:hover:bg-neutral-900/10' : ''
+                        dragOverId === log.id && dragId !== log.id ? 'ring-2 ring-blue-500 ring-offset-2' : ''
                       }`}
                     >
-                      
+
                       <div className="flex items-center justify-between mb-4 border-b border-neutral-100 dark:border-neutral-900 pb-2 shrink-0">
                         <div className="flex items-center gap-3">
                           <span className="text-[12.5px] font-mono tracking-wider text-neutral-600 dark:text-neutral-350 font-extrabold">
@@ -668,36 +822,52 @@ export default function WipTimelineSection({
                           </span>
                           <span className="text-[10px] font-mono text-neutral-300 dark:text-neutral-700">|</span>
                           <span className="text-[11px] font-mono text-neutral-600 dark:text-neutral-400 uppercase font-black tracking-wider">
-                            Process log
+                            작업 기록
                           </span>
                         </div>
-                        <span className="text-[12.5px] font-mono text-neutral-850 dark:text-neutral-250 font-black">
-                          NO. {stepNumber}
-                        </span>
+                        {isOwner && (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              title="수정"
+                              onClick={() => handleEditClick(log)}
+                              className="opacity-0 group-hover/item:opacity-100 transition-opacity text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white p-1 cursor-pointer rounded"
+                            >
+                              <Edit2 size={11} />
+                            </button>
+                            <button
+                              type="button"
+                              title="삭제"
+                              onClick={() => handleDeleteLog(log.id)}
+                              className="opacity-0 group-hover/item:opacity-100 transition-opacity text-neutral-500 hover:text-red-600 p-1 cursor-pointer rounded"
+                            >
+                              <Trash2 size={11} />
+                            </button>
+                            <span
+                              draggable
+                              title="끌어서 순서 바꾸기"
+                              onDragStart={e => {
+                                setDragId(log.id)
+                                e.dataTransfer.effectAllowed = 'move'
+                                e.dataTransfer.setData('text/plain', log.id)
+                              }}
+                              onDragEnd={() => { setDragId(null); setDragOverId(null) }}
+                              className="cursor-grab active:cursor-grabbing text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 text-sm font-black px-1 select-none transition-colors"
+                            >
+                              ⣿
+                            </span>
+                          </div>
+                        )}
                       </div>
 
                       <div className="relative shrink-0">
-                        <div className="flex items-start justify-between gap-2">
-                          <h3 className="text-[16px] md:text-[18px] font-black text-neutral-950 dark:text-white leading-snug tracking-tight">
-                            {log.title}
-                          </h3>
-                          {isAccordionMode && (
-                            <ChevronDown 
-                              size={16} 
-                              className={`text-neutral-400 dark:text-neutral-500 shrink-0 transition-transform duration-300 ${
-                                isExpanded ? 'rotate-180 text-neutral-900 dark:text-neutral-200' : ''
-                              }`}
-                            />
-                          )}
-                        </div>
+                        <h3 className="text-[16px] md:text-[18px] font-black text-neutral-950 dark:text-white leading-snug tracking-tight">
+                          {log.title}
+                        </h3>
                       </div>
 
-                      {/* 아코디언 확장 영역 (Transition 효과 적용) */}
-                      <div className={`overflow-hidden transition-all duration-300 ${
-                        isExpanded 
-                          ? 'max-h-[1000px] opacity-100 mt-3.5' 
-                          : 'max-h-0 opacity-0 pointer-events-none mt-0'
-                      }`}>
+                      {/* 내용은 항상 함께 보여 준다(아코디언 제거) */}
+                      <div className="mt-3.5">
                         {metaConfig.text && (
                           <p
                             className={`text-[13.5px] md:text-[15px] text-neutral-800 dark:text-neutral-200 leading-relaxed whitespace-pre-wrap ${metaConfig.fontClass}`}
@@ -711,7 +881,7 @@ export default function WipTimelineSection({
                           <div 
                             className="mt-4 overflow-hidden border border-neutral-200 dark:border-neutral-855 max-h-[300px] max-w-[480px] bg-neutral-50 dark:bg-neutral-900/40 rounded-xl"
                           >
-                            <img
+                            <Image width={480} height={300} unoptimized
                               src={log.media_url}
                               alt="WIP Attachment"
                               className="w-full h-full object-cover max-h-[300px] transition-transform duration-500 hover:scale-[1.01]"
@@ -723,40 +893,18 @@ export default function WipTimelineSection({
                           </div>
                         )}
 
-                        <div className="mt-5 pt-4 border-t border-neutral-100 dark:border-neutral-900 flex items-center justify-between" onClick={e => e.stopPropagation()}>
-                          {log.project ? (
+                        {/* 연결된 작품이 있을 때만 풋터 (수정·삭제는 상단 바로 이동) */}
+                        {log.project && (
+                          <div className="mt-4 pt-3 border-t border-neutral-100 dark:border-neutral-900" onClick={e => e.stopPropagation()}>
                             <button
                               type="button"
-                              onClick={() => onOpenProject && onOpenProject(log.project_id)}
+                              onClick={() => log.project && onOpenProject?.(log.project.id)}
                               className="inline-flex items-center gap-1.5 text-[11.5px] font-mono tracking-wider text-neutral-950 hover:text-blue-600 dark:text-neutral-50 dark:hover:text-blue-400 transition-colors cursor-pointer uppercase font-black bg-transparent border-0 underline decoration-2"
                             >
-                              View Work
+                              작품 보기
                             </button>
-                          ) : (
-                            <span className="text-[10px] font-mono tracking-widest text-neutral-450 dark:text-neutral-550 uppercase font-black">
-                              Archived
-                            </span>
-                          )}
-
-                          {isOwner && (
-                            <div className="flex items-center gap-1.5 opacity-0 group-hover/item:opacity-100 transition-opacity duration-200">
-                              <button
-                                type="button"
-                                onClick={() => handleEditClick(log)}
-                                className="text-neutral-550 hover:text-black dark:text-neutral-400 dark:hover:text-white transition-colors p-1 cursor-pointer bg-neutral-100 dark:bg-neutral-900 rounded"
-                              >
-                                <Edit2 size={11} />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteLog(log.id)}
-                                className="text-neutral-550 hover:text-red-655 transition-colors p-1 cursor-pointer bg-neutral-100 dark:bg-neutral-900 rounded"
-                              >
-                                <Trash2 size={11} />
-                              </button>
-                            </div>
-                          )}
-                        </div>
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -767,19 +915,20 @@ export default function WipTimelineSection({
         </div>
       )}
 
-      {/* 작성/수정 팝업 모달 (Figma 슬레이트 다크 미니멀리스트 디자인) */}
+      </>}
+      {/* Reuse existing fields and actions; Atlas provides its own dialog surface. */}
       {isModalOpen && mounted && typeof window !== 'undefined' && createPortal(
-        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/75 backdrop-blur-sm pointer-events-auto" data-lenis-prevent="true">
-          <div className="bg-[#181818] border border-neutral-800 rounded-xl max-w-md w-full mx-4 shadow-2xl overflow-hidden max-h-[90vh] flex flex-col animate-in fade-in zoom-in-95 duration-200 font-sans text-left">
-            <div className="flex items-center justify-between border-b border-neutral-850 px-5 py-3.5 shrink-0 bg-[#181818]">
+        <WipDialogFrame atlas={isAtlas} theme={modalTheme} onClose={closeModal} labelledBy={`wip-dialog-title-${section.id}`}>
+            <div className="at-wip-modal-header flex items-center justify-between border-b border-neutral-850 px-5 py-3.5 shrink-0 bg-[#181818]">
               <div className="flex items-center gap-2">
                 <span className="w-2.5 h-2.5 rounded-full bg-neutral-400" />
-                <h3 className="text-xs font-black text-neutral-200 uppercase tracking-widest font-mono">
-                  {editingLogId ? 'Edit Process Log' : 'New Process Log'}
+                <h3 id={`wip-dialog-title-${section.id}`} className="text-sm font-black text-neutral-100 tracking-tight">
+                  {editingLogId ? '작업 기록 수정' : '새 작업 기록'}
                 </h3>
               </div>
               <button
                 type="button"
+                aria-label="작업 기록 창 닫기"
                 onClick={() => {
                   setIsModalOpen(false)
                   setEditingLogId(null)
@@ -790,30 +939,38 @@ export default function WipTimelineSection({
               </button>
             </div>
 
-            <form onSubmit={handleCreateLog} className="flex-1 overflow-y-auto p-5 space-y-4 bg-[#181818] no-scrollbar">
+            <form onSubmit={handleCreateLog} className="at-wip-form flex-1 overflow-y-auto p-5 space-y-4 bg-[#181818] no-scrollbar">
+              {/* 처음 쓰는 사용자를 위한 한 줄 안내 — 무엇을·어떻게 채우는지 */}
+              <p className="text-[12px] text-neutral-400 leading-relaxed -mt-1">
+                작업 과정을 한 건씩 기록하는 카드예요. <span className="text-neutral-200 font-bold">제목만 있으면 저장</span>되고, 나머지는 모두 선택이에요.
+              </p>
               <div>
-                <label className="block text-[11px] font-mono font-black text-neutral-200 uppercase tracking-widest mb-2">
-                  Title (Max 50 characters)
+                <label className="block text-[12px] font-bold text-neutral-200 tracking-tight mb-2">
+                  제목 (최대 50자)
                 </label>
                 <input
                   type="text"
+                  aria-label="기록 제목"
+                  data-wip-autofocus={isAtlas ? true : undefined}
+                  autoFocus={isAtlas}
                   required
                   maxLength={50}
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  placeholder="e.g. Optimized rendering process to 60fps"
+                  placeholder="예) 렌더링을 60fps로 최적화"
                   className="w-full px-3 py-2.5 bg-[#222] border border-neutral-800 rounded-lg text-xs focus:outline-none focus:border-neutral-600 transition-colors text-neutral-200 placeholder-neutral-600 font-sans font-medium"
                 />
               </div>
 
               <div>
-                <label className="block text-[11px] font-mono font-black text-neutral-200 uppercase tracking-widest mb-2">
-                  Detailed Log (Optional)
+                <label className="block text-[12px] font-bold text-neutral-200 tracking-tight mb-2">
+                  상세 내용 (선택)
                 </label>
                 <textarea
+                  aria-label="상세 내용"
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Record sketches, struggles, or breakthroughs..."
+                  placeholder="스케치, 시행착오, 돌파구 등을 자유롭게 적어보세요…"
                   className="w-full px-3 py-2.5 bg-[#222] border border-neutral-800 rounded-lg text-xs focus:outline-none focus:border-neutral-600 transition-colors text-neutral-200 h-24 resize-none placeholder-neutral-600 font-sans leading-relaxed font-medium"
                 />
               </div>
@@ -821,11 +978,12 @@ export default function WipTimelineSection({
               {/* 시작 날짜 & 종료 날짜 기간 설정 그리드 */}
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-[11px] font-mono font-black text-neutral-200 uppercase tracking-widest mb-2">
-                    Start Date
+                  <label className="block text-[12px] font-bold text-neutral-200 tracking-tight mb-2">
+                    시작 날짜
                   </label>
                   <input
                     type="date"
+                    aria-label="시작 날짜"
                     required
                     value={customDate}
                     onChange={(e) => setCustomDate(e.target.value)}
@@ -834,11 +992,12 @@ export default function WipTimelineSection({
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-mono font-black text-neutral-200 uppercase tracking-widest mb-2">
-                    End Date (Optional)
+                  <label className="block text-[12px] font-bold text-neutral-200 tracking-tight mb-2">
+                    종료 날짜 (선택)
                   </label>
                   <input
                     type="date"
+                    aria-label="종료 날짜"
                     value={endDate}
                     onChange={(e) => setEndDate(e.target.value)}
                     className="w-full px-3 py-2 bg-[#222] border border-neutral-800 rounded-lg text-xs focus:outline-none focus:border-neutral-600 text-neutral-200 font-mono font-bold"
@@ -848,27 +1007,29 @@ export default function WipTimelineSection({
 
               <div className="grid grid-cols-1 gap-4">
                 <div>
-                  <label className="block text-[11px] font-mono font-black text-neutral-200 uppercase tracking-widest mb-2">
-                    Font Style
+                  <label className="block text-[12px] font-bold text-neutral-200 tracking-tight mb-2">
+                    글꼴
                   </label>
                   <select
+                    aria-label="글꼴"
                     value={fontStyle}
-                    onChange={(e) => setFontStyle(e.target.value as any)}
-                    className="w-full px-3 py-2 bg-[#222] border border-neutral-800 rounded-lg text-xs focus:outline-none focus:border-neutral-600 text-neutral-200 font-mono cursor-pointer font-bold"
+                    onChange={(e) => { const font = e.target.value; setFontStyle(font === 'serif' || font === 'mono' ? font : 'sans') }}
+                    className="w-full px-3 py-2 bg-[#222] border border-neutral-800 rounded-lg text-xs focus:outline-none focus:border-neutral-600 text-neutral-200 cursor-pointer font-bold"
                   >
-                    <option value="sans">Modern Sans</option>
-                    <option value="serif">Classic Serif</option>
-                    <option value="mono">Technical Mono</option>
+                    <option value="sans">고딕 (Sans)</option>
+                    <option value="serif">명조 (Serif)</option>
+                    <option value="mono">모노 (Mono)</option>
                   </select>
                 </div>
               </div>
 
               <div>
-                <label className="block text-[11px] font-mono font-black text-neutral-200 uppercase tracking-widest mb-2">
-                  Media Attachment Link (Optional)
+                <label className="block text-[12px] font-bold text-neutral-200 tracking-tight mb-2">
+                  이미지 링크 (선택)
                 </label>
                 <input
                   type="url"
+                  aria-label="이미지 링크"
                   value={mediaUrl}
                   onChange={(e) => setMediaUrl(e.target.value)}
                   placeholder="https://example.com/sketch.png"
@@ -877,16 +1038,17 @@ export default function WipTimelineSection({
               </div>
 
               <div>
-                <label className="block text-[11px] font-mono font-black text-neutral-200 uppercase tracking-widest mb-2">
-                  Connected Project (Optional)
+                <label className="block text-[12px] font-bold text-neutral-200 tracking-tight mb-2">
+                  연결할 프로젝트 (선택)
                 </label>
                 <div className="relative w-full">
                   <select
+                    aria-label="연결할 프로젝트"
                     value={selectedProjectId}
                     onChange={(e) => setSelectedProjectId(e.target.value)}
                     className="w-full px-3 py-2.5 pr-10 bg-[#222] border border-neutral-800 rounded-lg text-xs focus:outline-none focus:border-neutral-600 text-neutral-200 cursor-pointer font-sans appearance-none font-medium"
                   >
-                    <option value="" className="bg-[#181818] text-neutral-400">None</option>
+                    <option value="" className="bg-[#181818] text-neutral-400">없음</option>
                     {projects.map((p) => (
                       <option key={p.id} value={p.id} className="bg-[#181818] text-neutral-200">
                         {cleanProjectTitle(p.title)}
@@ -897,28 +1059,27 @@ export default function WipTimelineSection({
                 </div>
               </div>
 
-              <div className="flex justify-end gap-2.5 pt-4 border-t border-neutral-855 bg-[#181818]">
+              <div className="at-wip-modal-footer flex justify-end gap-2.5 pt-4 border-t border-neutral-855 bg-[#181818]">
                 <button
                   type="button"
                   onClick={() => {
                     setIsModalOpen(false)
                     setEditingLogId(null)
                   }}
-                  className="px-4 py-2 text-[10px] font-mono font-bold text-neutral-400 hover:text-neutral-250 transition-colors uppercase tracking-widest"
+                  className="px-4 py-2 text-[12px] font-bold text-neutral-400 hover:text-neutral-250 transition-colors"
                 >
-                  Cancel
+                  취소
                 </button>
                 <button
                   type="submit"
                   disabled={isSubmitting}
-                  className="px-5 py-2.5 text-[10px] font-mono font-bold bg-neutral-200 hover:bg-white text-neutral-900 rounded-lg transition-colors disabled:opacity-50 uppercase tracking-widest"
+                  className="px-5 py-2.5 text-[12px] font-bold bg-neutral-200 hover:bg-white text-neutral-900 rounded-lg transition-colors disabled:opacity-50"
                 >
-                  {isSubmitting ? 'Saving...' : 'Save Log'}
+                  {isSubmitting ? '저장 중…' : '저장'}
                 </button>
               </div>
             </form>
-          </div>
-        </div>,
+        </WipDialogFrame>,
         document.body
       )}
     </div>

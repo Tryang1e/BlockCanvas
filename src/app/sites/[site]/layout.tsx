@@ -1,3 +1,4 @@
+import Link from 'next/link'
 import { prisma } from '@/lib/prisma'
 import { notFound } from 'next/navigation'
 import { cookies } from 'next/headers'
@@ -65,9 +66,9 @@ export default async function CreatorLayout({
             현재 이 포트폴리오는 크리에이터에 의해 비공개로 설정되어 있습니다. <br/>
             준비가 완료되면 다시 방문해 주세요!
           </p>
-          <a href="/" className="inline-block px-6 py-3 bg-white text-black font-bold rounded-full hover:bg-neutral-200 transition-colors">
+          <Link href="/" className="inline-block px-6 py-3 bg-white text-black font-bold rounded-full hover:bg-neutral-200 transition-colors">
             메인으로 돌아가기
-          </a>
+          </Link>
         </div>
       </div>
     )

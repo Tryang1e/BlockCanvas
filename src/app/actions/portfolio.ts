@@ -45,7 +45,7 @@ export async function deletePortfolioAction(creatorName: string) {
     revalidatePath(`/sites/${creatorName}/dashboard`)
     revalidatePath(`/sites/${creatorName}/dashboard/portfolio`)
     return { success: true }
-  } catch (error: any) {
+  } catch (error) {
     console.error(`[Delete Action] Error deleting portfolio:`, error)
     throw error
   }

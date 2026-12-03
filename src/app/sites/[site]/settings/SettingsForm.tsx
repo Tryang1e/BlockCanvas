@@ -1,10 +1,12 @@
 'use client'
 
+import Image from 'next/image'
 import { useState } from 'react'
+import { parseSnsSettings, type ProfileData, type PublicProfile, type SnsSettings } from '@/types/portfolio'
 import { updateProfileAction } from '@/app/actions/profile'
 import { useRouter } from 'next/navigation'
 
-export default function SettingsForm({ profile, allCreators = [] }: { profile: any, allCreators?: any[] }) {
+export default function SettingsForm({ profile, allCreators = [] }: { profile: ProfileData, allCreators?: PublicProfile[] }) {
   const [isLoading, setIsLoading] = useState(false)
   const router = useRouter()
 
@@ -16,16 +18,12 @@ export default function SettingsForm({ profile, allCreators = [] }: { profile: a
     patreon: false,
   }
 
-  const [snsSettings, setSnsSettings] = useState<Record<string, any>>(
-    profile.sns_settings && Object.keys(profile.sns_settings).length > 0 
-      ? profile.sns_settings 
-      : defaultSns
-  )
+  const [snsSettings, setSnsSettings] = useState<SnsSettings>(() => parseSnsSettings(profile.sns_settings, defaultSns))
 
   const [searchQuery, setSearchQuery] = useState('')
   const recommendedCreators: string[] = snsSettings.recommended_creators || []
 
-  const peerCandidates = allCreators.filter((c: any) => 
+  const peerCandidates = allCreators.filter((c) => 
     !recommendedCreators.includes(c.creator_name) &&
     (searchQuery === '' || 
       c.display_name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -72,7 +70,8 @@ export default function SettingsForm({ profile, allCreators = [] }: { profile: a
       
       await updateProfileAction(formData)
       alert('설정이 성공적으로 저장되었습니다.')
-      window.location.href = `/`
+      router.push('/')
+      router.refresh()
     } catch (err) {
       alert('프로필 업데이트 중 오류가 발생했습니다.')
       console.error(err)
@@ -87,7 +86,7 @@ export default function SettingsForm({ profile, allCreators = [] }: { profile: a
       await togglePortfolioPublishAction(profile.creator_name, newStatus)
       alert(`포트폴리오가 ${newStatus ? '공개' : '비공개'} 상태로 변경되었습니다.`)
       window.location.reload()
-    } catch (e) {
+    } catch {
       alert('상태 변경 실패')
     }
   }
@@ -126,7 +125,7 @@ export default function SettingsForm({ profile, allCreators = [] }: { profile: a
         <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
           <div>
             <label className="block text-xs font-bold mb-2 text-neutral-500 uppercase tracking-wide">표시 이름 (Display Name)</label>
-            <input name="display_name" defaultValue={profile.display_name} required className="w-full border border-neutral-300 p-4 rounded-lg bg-neutral-50 focus:bg-white focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all font-medium text-sm" />
+            <input name="display_name" defaultValue={profile.display_name || ''} required className="w-full border border-neutral-300 p-4 rounded-lg bg-neutral-50 focus:bg-white focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all font-medium text-sm" />
           </div>
           <div>
             <label className="block text-xs font-bold mb-2 text-neutral-500 uppercase tracking-wide">직업 / 한 줄 소개 (Headline)</label>
@@ -263,7 +262,7 @@ export default function SettingsForm({ profile, allCreators = [] }: { profile: a
           ) : (
             <div className="flex flex-wrap gap-3">
               {recommendedCreators.map(username => {
-                const creator = allCreators.find((c: any) => c.creator_name === username) || {
+                const creator = allCreators.find((c) => c.creator_name === username) || {
                   creator_name: username,
                   display_name: username,
                   avatar_url: ''
@@ -271,7 +270,7 @@ export default function SettingsForm({ profile, allCreators = [] }: { profile: a
                 return (
                   <div key={username} className="flex items-center gap-2 bg-white border border-neutral-200 hover:border-neutral-300 px-3.5 py-2 rounded-full shadow-sm animate-in zoom-in-95 duration-200 group">
                     <div className="relative w-6 h-6 rounded-full overflow-hidden bg-neutral-200 flex-shrink-0">
-                      <img src={creator.avatar_url || '/default_avatar.png'} alt={creator.display_name} className="object-cover w-full h-full" />
+                      <Image unoptimized width={24} height={24} src={creator.avatar_url || '/default_avatar.png'} alt={creator.display_name || creator.creator_name} className="object-cover w-full h-full" />
                     </div>
                     <div className="flex flex-col text-left">
                       <span className="text-xs font-bold text-neutral-800 leading-tight">{creator.display_name}</span>
@@ -314,16 +313,16 @@ export default function SettingsForm({ profile, allCreators = [] }: { profile: a
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-                {peerCandidates.map((creator: any) => (
+                {peerCandidates.map((creator) => (
                   <div
                     key={creator.creator_name}
                     className="flex items-center justify-between p-3.5 bg-white border border-neutral-200 hover:border-neutral-300 hover:shadow-sm rounded-xl transition-all duration-200 group"
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       <div className="relative w-9 h-9 rounded-full overflow-hidden bg-neutral-100 border border-neutral-200 flex-shrink-0">
-                        <img
+                        <Image unoptimized width={36} height={36}
                           src={creator.avatar_url || '/default_avatar.png'}
-                          alt={creator.display_name}
+                          alt={creator.display_name || creator.creator_name}
                           className="object-cover w-full h-full transition-transform duration-300 group-hover:scale-110"
                         />
                       </div>

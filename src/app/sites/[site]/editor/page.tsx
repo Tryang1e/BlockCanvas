@@ -1,8 +1,10 @@
+import { parseEditorWidget, type EditorWidget } from '@/types/portfolio'
 import EditorCanvas from '@/components/editor/EditorCanvas'
 import { prisma } from '@/lib/prisma'
 import { cookies } from 'next/headers'
 import { notFound, redirect } from 'next/navigation'
 import { verifySession } from '@/lib/session'
+import { canManagePortfolio } from '@/lib/roles'
 import { logger } from '@/lib/logger'
 
 export default async function ProjectEditorPage({
@@ -28,7 +30,7 @@ export default async function ProjectEditorPage({
     where: { creator_name }
   })
 
-  if (!profile || profile.role === 'user') {
+  if (!profile || !canManagePortfolio(profile.role)) {
     notFound()
   }
 
@@ -57,52 +59,7 @@ export default async function ProjectEditorPage({
     if (project) {
       initialProject = project
       
-      initialWidgets = project.widgets.map((w) => {
-        let content: any = ''
-        const rawContent = w.content
-        
-        try {
-          if (!rawContent) {
-            content = ''
-          } else if (typeof rawContent === 'string') {
-            // Try to parse if it looks like JSON, otherwise use as-is
-            if (rawContent.trim().startsWith('{') || rawContent.trim().startsWith('[')) {
-              const parsed = JSON.parse(rawContent)
-              
-              // Handle specific widget types based on parsed object structure
-              if (w.type === 'image' || w.type === 'image_grid') {
-                content = parsed.urls || (Array.isArray(parsed) ? parsed : [parsed])
-              } else if (w.type === 'video') {
-                content = parsed.url || parsed
-              } else if (w.type === 'text' || w.type === 'embed') {
-                content = parsed.html || parsed
-              } else {
-                content = parsed.payload || parsed || rawContent
-              }
-            } else {
-              // Not JSON, use raw string (Legacy support)
-              content = rawContent
-            }
-          } else {
-            // Already an object or other type
-            content = rawContent
-          }
-        } catch (e) {
-          console.error(`[Editor] Parsing failed for widget ${w.id}:`, e)
-          content = rawContent || ''
-        }
-        
-        // Final normalization to ensure content is in the format EditorCanvas expects
-        if ((w.type === 'image' || w.type === 'image_grid') && !Array.isArray(content)) {
-          content = content ? [content] : []
-        }
-        
-        return {
-          id: w.id,
-          type: w.type === 'image' ? 'image_grid' : w.type as any,
-          content
-        }
-      })
+      initialWidgets = project.widgets.map(parseEditorWidget).filter((widget): widget is EditorWidget => widget !== null)
       logger.debug(`[Editor] Mapped ${initialWidgets.length} Widgets successfully.`)
     } else {
       logger.debug(`[Editor] Project NOT FOUND: ID=${project_id}`)

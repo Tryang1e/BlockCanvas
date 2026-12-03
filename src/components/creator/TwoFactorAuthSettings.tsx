@@ -1,6 +1,9 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { X } from 'lucide-react'
+import AccountDialog from '@/components/dashboard/WorldActionDialog'
+import styles from './TwoFactorAuthSettings.module.css'
 import { generate2faSetupAction, enable2faAction, disable2faAction } from '@/app/actions/auth'
 
 interface TwoFactorAuthSettingsProps {
@@ -9,6 +12,10 @@ interface TwoFactorAuthSettingsProps {
 }
 
 export default function TwoFactorAuthSettings({ creatorName, is2faEnabled }: TwoFactorAuthSettingsProps) {
+  const id = useId()
+  const requestRef = useRef(false)
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [enabled, setEnabled] = useState(is2faEnabled)
   const [isSetupOpen, setIsSetupOpen] = useState(false)
   const [isDisableOpen, setIsDisableOpen] = useState(false)
@@ -25,18 +32,53 @@ export default function TwoFactorAuthSettings({ creatorName, is2faEnabled }: Two
   const [password, setPassword] = useState('')
   const [disableCode, setDisableCode] = useState('')
   const [disableError, setDisableError] = useState('')
+  const [statusMessage, setStatusMessage] = useState('')
+
+  useEffect(() => () => {
+    if (closeTimer.current) clearTimeout(closeTimer.current)
+    if (copyTimer.current) clearTimeout(copyTimer.current)
+  }, [])
+
+  const closeSetup = () => {
+    if (requestRef.current) return
+    if (closeTimer.current) clearTimeout(closeTimer.current)
+    if (copyTimer.current) clearTimeout(copyTimer.current)
+    setIsSetupOpen(false)
+    setSetupError('')
+    setSetupSuccess('')
+    setCode('')
+    setSecret('')
+    setOtpauthUrl('')
+    setCopied(false)
+  }
+  const closeDisable = () => {
+    if (requestRef.current) return
+    setIsDisableOpen(false)
+    setDisableError('')
+    setPassword('')
+    setDisableCode('')
+  }
 
   // Copy secret helper
   const [copied, setCopied] = useState(false)
-  const handleCopy = () => {
-    navigator.clipboard.writeText(secret)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(secret)
+      setCopied(true)
+      if (copyTimer.current) clearTimeout(copyTimer.current)
+      copyTimer.current = setTimeout(() => setCopied(false), 2000)
+    } catch {
+      setCopied(false)
+      setSetupError('등록 키를 복사하지 못했습니다. 키를 직접 선택해 복사해 주세요.')
+    }
   }
 
   // Handle open setup modal
   const handleStartSetup = async () => {
+    if (requestRef.current || enabled) return
+    requestRef.current = true
     setIsLoading(true)
+    setStatusMessage('')
     setSetupError('')
     setSetupSuccess('')
     setCode('')
@@ -48,20 +90,24 @@ export default function TwoFactorAuthSettings({ creatorName, is2faEnabled }: Two
         setSecret(res.secret)
         setOtpauthUrl(res.otpauthUrl)
         setIsSetupOpen(true)
-      }
-    } catch (e) {
-      setSetupError('2FA 정보를 불러오는 데 실패했습니다.')
+      } else setSetupError('2FA 설정 정보를 준비하지 못했습니다. 다시 시도해 주세요.')
+    } catch {
+      setSetupError('2FA 정보를 불러오지 못했습니다. 연결을 확인하고 다시 시도해 주세요.')
+    } finally {
+      requestRef.current = false
+      setIsLoading(false)
     }
-    setIsLoading(false)
   }
 
   // Handle verify & enable
-  const handleEnable = async (e: React.FormEvent) => {
+  const handleEnable = async (e: FormEvent) => {
     e.preventDefault()
+    if (requestRef.current || !isSetupOpen || enabled) return
     if (code.length !== 6 || isNaN(Number(code))) {
       setSetupError('6자리 숫자 코드를 정확히 입력하세요.')
       return
     }
+    requestRef.current = true
     setIsLoading(true)
     setSetupError('')
     try {
@@ -69,25 +115,28 @@ export default function TwoFactorAuthSettings({ creatorName, is2faEnabled }: Two
       if (res.error) {
         setSetupError(res.error)
       } else {
-        setSetupSuccess('Google Authenticator 2FA 보안 설정이 완벽하게 활성화되었습니다.')
+        setSetupSuccess('2단계 인증을 설정했습니다. 다음 로그인부터 인증 코드를 입력해 주세요.')
+        setStatusMessage('2단계 인증이 활성화되었습니다.')
         setEnabled(true)
-        setTimeout(() => {
-          setIsSetupOpen(false)
-          setSetupSuccess('')
-          setCode('')
-          setSecret('')
-          setOtpauthUrl('')
-        }, 1500)
+        closeTimer.current = setTimeout(closeSetup, 1500)
       }
-    } catch (e) {
-      setSetupError('인증 과정 중 서버 통신 에러가 발생했습니다.')
+    } catch {
+      setSetupError('인증 결과를 확인하지 못했습니다. 연결을 확인한 뒤 계정 상태를 새로고침해 주세요.')
+    } finally {
+      requestRef.current = false
+      setIsLoading(false)
     }
-    setIsLoading(false)
   }
 
   // Handle verify & disable
-  const handleDisable = async (e: React.FormEvent) => {
+  const handleDisable = async (e: FormEvent) => {
     e.preventDefault()
+    if (requestRef.current || !isDisableOpen || !enabled) return
+    if (!password || disableCode.length !== 6) {
+      setDisableError('현재 비밀번호와 6자리 인증 코드를 입력해 주세요.')
+      return
+    }
+    requestRef.current = true
     setIsLoading(true)
     setDisableError('')
     try {
@@ -99,20 +148,22 @@ export default function TwoFactorAuthSettings({ creatorName, is2faEnabled }: Two
         setIsDisableOpen(false)
         setPassword('')
         setDisableCode('')
-        alert('2FA 보안 설정이 성공적으로 비활성화되었습니다.')
+        setStatusMessage('2단계 인증이 해제되었습니다.')
       }
-    } catch (e) {
-      setDisableError('처리 중 서버 통신 에러가 발생했습니다.')
+    } catch {
+      setDisableError('해제 결과를 확인하지 못했습니다. 연결을 확인한 뒤 계정 상태를 새로고침해 주세요.')
+    } finally {
+      requestRef.current = false
+      setIsLoading(false)
     }
-    setIsLoading(false)
   }
 
   return (
-    <section className="pt-6 border-t border-neutral-100">
+    <section className={styles.section}>
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
         <div>
-          <h2 className="text-lg font-bold text-neutral-900 flex items-center gap-2">
-            <span>Google Authenticator (2차 OTP 보안 인증)</span>
+          <h2 className={styles.title}>
+            <span>2단계 인증</span>
             {enabled ? (
               <span className="text-[10px] bg-emerald-50 text-emerald-600 border border-emerald-200/50 px-2 py-0.5 rounded-full font-bold select-none">
                 보안 활성화 중
@@ -124,23 +175,26 @@ export default function TwoFactorAuthSettings({ creatorName, is2faEnabled }: Two
             )}
           </h2>
           <p className="text-sm text-neutral-500 mt-1 max-w-xl leading-relaxed">
-            로그인 시 스마트폰의 Google Authenticator 앱에서 제공하는 6자리 일회용 비밀번호(TOTP)를 필수로 요구하여 계정 무단 점유 및 탈취 시도를 완전히 무력화합니다.
+            Google Authenticator 앱의 6자리 인증 코드를 로그인할 때 추가로 확인합니다.
           </p>
         </div>
 
         <div>
           {!enabled ? (
             <button
+              type="button"
               onClick={handleStartSetup}
               disabled={isLoading}
-              className="text-sm font-bold text-white bg-neutral-900 hover:bg-black px-4 py-2.5 rounded-lg shadow-sm transition-colors whitespace-nowrap disabled:opacity-50"
+              className={`${styles.button} ${styles.primary}`}
             >
               {isLoading ? '준비 중...' : '2FA 인증 설정'}
             </button>
           ) : (
             <button
-              onClick={() => setIsDisableOpen(true)}
-              className="text-sm font-bold text-red-600 bg-red-50 hover:bg-red-100 px-4 py-2.5 rounded-lg transition-colors whitespace-nowrap"
+              type="button"
+              onClick={() => { setStatusMessage(''); setDisableError(''); setIsDisableOpen(true) }}
+              disabled={isLoading}
+              className={`${styles.button} ${styles.dangerOutline}`}
             >
               2FA 보안 해제
             </button>
@@ -148,35 +202,39 @@ export default function TwoFactorAuthSettings({ creatorName, is2faEnabled }: Two
         </div>
       </div>
 
+      {setupError && !isSetupOpen && <p role="alert" className={styles.error}>{setupError}</p>}
+      {statusMessage && !isSetupOpen && <p role="status" className={styles.success}>{statusMessage}</p>}
+
       {/* 🔮 2FA 활성화 설정 모달 (Modal) */}
       {isSetupOpen && (
-        <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-300">
-          <div className="w-full max-w-[480px] bg-white rounded-3xl p-6 sm:p-8 border border-neutral-200 shadow-2xl animate-in zoom-in-95 duration-200 max-h-[90vh] overflow-y-auto">
-            <div className="flex justify-between items-center mb-6">
-              <h3 className="text-lg font-black text-neutral-900 flex items-center gap-2">
+        <AccountDialog title="2단계 인증 설정" onClose={closeSetup} busy={isLoading} wide>
+          <div className={styles.dialogBody}>
+            <div className={styles.dialogHeader}>
+              <h3 tabIndex={-1} data-dialog-autofocus>
                 <svg className="w-5 h-5 text-neutral-800" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
                 </svg>
-                2단계 OTP 설정하기
+                2단계 인증 설정
               </h3>
-              <button 
-                onClick={() => setIsSetupOpen(false)}
-                className="text-neutral-400 hover:text-neutral-600 p-1.5 hover:bg-neutral-100 rounded-full transition-colors"
+              <button
+                type="button"
+                aria-label="2단계 인증 설정 닫기"
+                onClick={closeSetup}
+                disabled={isLoading}
+                className={styles.closeButton}
               >
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2.5" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                </svg>
+                <X size={20} aria-hidden="true" />
               </button>
             </div>
 
             {setupError && (
-              <div className="p-3 mb-4 text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-100 rounded-xl text-center">
+              <div role="alert" className={styles.error}>
                 {setupError}
               </div>
             )}
 
             {setupSuccess && (
-              <div className="p-3 mb-4 text-xs font-semibold text-emerald-600 bg-emerald-50 border border-emerald-100 rounded-xl text-center">
+              <div role="status" className={styles.success}>
                 {setupSuccess}
               </div>
             )}
@@ -206,20 +264,21 @@ export default function TwoFactorAuthSettings({ creatorName, is2faEnabled }: Two
 
               {/* Step 3: Key display */}
               <div>
-                <label className="block text-[10px] font-bold text-neutral-400 uppercase tracking-wider mb-1">
+                <label htmlFor={`${id}-secret`} className={styles.label}>
                   또는 직접 등록 키 (Secret Key)
                 </label>
-                <div className="flex gap-2">
+                <div className={styles.inputRow}>
                   <input
+                    id={`${id}-secret`}
                     type="text"
                     value={secret}
                     readOnly
-                    className="flex-1 bg-neutral-50 border border-neutral-200 text-xs px-3 py-2.5 rounded-xl select-all outline-none font-mono text-neutral-700"
+                    className={`${styles.input} ${styles.secret}`}
                   />
                   <button
                     type="button"
                     onClick={handleCopy}
-                    className="text-xs font-bold text-neutral-700 bg-neutral-100 border border-neutral-200 hover:bg-neutral-200 px-3.5 rounded-xl transition-all"
+                    className={styles.button}
                   >
                     {copied ? '복사 완료!' : '복사'}
                   </button>
@@ -227,54 +286,59 @@ export default function TwoFactorAuthSettings({ creatorName, is2faEnabled }: Two
               </div>
 
               {/* Step 4: Verification Code Input */}
-              <form onSubmit={handleEnable} className="border-t border-neutral-100 pt-5">
-                <label className="block text-xs font-bold text-neutral-700 mb-2">
+              <form onSubmit={handleEnable} className={styles.form} aria-busy={isLoading}>
+                <label htmlFor={`${id}-setup-code`} className={styles.label}>
                   구글 OTP의 6자리 인증 번호 대조
                 </label>
-                <div className="flex gap-2">
+                <div className={styles.inputRow}>
                   <input
+                    id={`${id}-setup-code`}
                     type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
                     value={code}
                     onChange={(e) => setCode(e.target.value.replace(/[^0-9]/g, '').slice(0, 6))}
                     placeholder="000000"
                     maxLength={6}
                     required
-                    className="flex-1 border border-neutral-200 p-3 rounded-xl bg-neutral-50 focus:bg-white focus:outline-none focus:border-black focus:ring-1 focus:ring-black text-center text-lg font-bold tracking-widest"
+                    disabled={isLoading || enabled}
+                    className={`${styles.input} ${styles.otp}`}
                   />
                   <button
                     type="submit"
-                    disabled={isLoading || code.length !== 6}
-                    className="bg-neutral-900 hover:bg-black text-white text-xs font-bold px-6 rounded-xl transition-colors disabled:opacity-50"
+                    disabled={isLoading || enabled || code.length !== 6}
+                    className={`${styles.button} ${styles.primary}`}
                   >
-                    {isLoading ? '검증 중...' : '검증 및 등록'}
+                    {isLoading ? '검증 중...' : enabled ? '설정 완료' : '검증 및 등록'}
                   </button>
                 </div>
               </form>
             </div>
           </div>
-        </div>
+        </AccountDialog>
       )}
 
       {/* ⚠️ 2FA 비활성화 해제 모달 (Disable Modal) */}
       {isDisableOpen && (
-        <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-300">
-          <div className="w-full max-w-[420px] bg-white rounded-3xl p-6 sm:p-8 border border-neutral-200 shadow-2xl animate-in zoom-in-95 duration-200">
-            <div className="flex justify-between items-center mb-5">
-              <h3 className="text-lg font-bold text-red-600 flex items-center gap-2">
-                ⚠️ 2차 보안인증 해제 요청
+        <AccountDialog title="2단계 인증 해제" onClose={closeDisable} busy={isLoading} wide>
+          <div className={styles.dialogBody}>
+            <div className={styles.dialogHeader}>
+              <h3 tabIndex={-1} data-dialog-autofocus>
+                2단계 인증 해제
               </h3>
-              <button 
-                onClick={() => { setIsDisableOpen(false); setDisableError(''); setPassword(''); setDisableCode(''); }}
-                className="text-neutral-400 hover:text-neutral-600 p-1.5 hover:bg-neutral-100 rounded-full transition-colors"
+              <button
+                type="button"
+                aria-label="2단계 인증 해제 닫기"
+                onClick={closeDisable}
+                disabled={isLoading}
+                className={styles.closeButton}
               >
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2.5" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                </svg>
+                <X size={20} aria-hidden="true" />
               </button>
             </div>
 
             {disableError && (
-              <div className="p-3 mb-4 text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-100 rounded-xl text-center">
+              <div role="alert" className={styles.error}>
                 {disableError}
               </div>
             )}
@@ -283,55 +347,63 @@ export default function TwoFactorAuthSettings({ creatorName, is2faEnabled }: Two
               안전한 해제를 위해 크리에이터 <strong>본인 비밀번호</strong>와 <strong>구글 OTP 6자리 코드</strong>를 모두 검증해야 비활성화가 완료됩니다.
             </p>
 
-            <form onSubmit={handleDisable} className="space-y-4">
+            <form onSubmit={handleDisable} className="space-y-4" aria-busy={isLoading}>
               <div>
-                <label className="block text-[10px] font-bold text-neutral-400 uppercase tracking-wider mb-1">
+                <label htmlFor={`${id}-password`} className={styles.label}>
                   계정 비밀번호
                 </label>
                 <input
+                  id={`${id}-password`}
                   type="password"
+                  autoComplete="current-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="현재 비밀번호를 입력해 주세요"
                   required
-                  className="w-full border border-neutral-200 p-3 rounded-xl bg-neutral-50 focus:bg-white focus:outline-none focus:border-black focus:ring-1 focus:ring-black text-sm font-medium"
+                  disabled={isLoading}
+                  className={styles.input}
                 />
               </div>
 
               <div>
-                <label className="block text-[10px] font-bold text-neutral-400 uppercase tracking-wider mb-1">
+                <label htmlFor={`${id}-disable-code`} className={styles.label}>
                   구글 OTP 6자리 번호
                 </label>
                 <input
+                  id={`${id}-disable-code`}
                   type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
                   value={disableCode}
                   onChange={(e) => setDisableCode(e.target.value.replace(/[^0-9]/g, '').slice(0, 6))}
                   placeholder="000000"
                   maxLength={6}
                   required
-                  className="w-full border border-neutral-200 p-3 rounded-xl bg-neutral-50 focus:bg-white focus:outline-none focus:border-black focus:ring-1 focus:ring-black text-center text-base font-bold tracking-widest"
+                  disabled={isLoading}
+                  className={`${styles.input} ${styles.otp}`}
                 />
               </div>
 
-              <div className="flex gap-2.5 pt-2">
+              <div className={styles.actions}>
                 <button
                   type="submit"
                   disabled={isLoading || !password || disableCode.length !== 6}
-                  className="flex-1 bg-red-600 hover:bg-red-700 text-white text-xs font-bold py-3.5 rounded-xl transition-colors disabled:opacity-50"
+                  className={`${styles.button} ${styles.danger}`}
                 >
                   {isLoading ? '검증 해제 중...' : '보안 해제 실행'}
                 </button>
                 <button
                   type="button"
-                  onClick={() => { setIsDisableOpen(false); setDisableError(''); setPassword(''); setDisableCode(''); }}
-                  className="flex-1 bg-white border border-neutral-200 text-neutral-600 hover:bg-neutral-50 text-xs font-bold py-3.5 rounded-xl transition-colors"
+                  onClick={closeDisable}
+                  disabled={isLoading}
+                  className={styles.button}
                 >
                   취소
                 </button>
               </div>
             </form>
           </div>
-        </div>
+        </AccountDialog>
       )}
     </section>
   )

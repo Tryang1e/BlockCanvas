@@ -1,16 +1,105 @@
-import { cookies } from 'next/headers'
+import { headers } from 'next/headers'
 import { redirect } from 'next/navigation'
 import Link from 'next/link'
-import { LayoutDashboard, FolderKanban, Settings, UserCircle, Link as LinkIcon, Globe, Activity, Mail, Boxes, ShoppingBag } from 'lucide-react'
+import CreatorSiteLink from '@/components/dashboard/CreatorSiteLink'
+import { LayoutDashboard, FolderKanban, Settings, UserCircle, Link as LinkIcon, Globe, Activity, Mail, Boxes, ShoppingBag, Crown, ArrowUpRight } from 'lucide-react'
 import Image from 'next/image'
 
 import UserSidebar from '@/components/layout/UserSidebar'
+import DashboardNavLink from '@/components/dashboard/DashboardNavLink'
+import DashboardMobileNav from '@/components/dashboard/DashboardMobileNav'
+import styles from '@/components/dashboard/DashboardShell.module.css'
 import { prisma } from '@/lib/prisma'
-import { verifySession } from '@/lib/session'
-import { isAdminPanelAccess } from '@/lib/roles'
+import { sessionProfile as currentSessionProfile } from '@/lib/server-auth'
+import { isAdminPanelAccess, canManagePortfolio } from '@/lib/roles'
 import { getModerationState } from '@/lib/moderation'
 import PrivacyConsentModal from '@/components/dashboard/PrivacyConsentModal'
 import { PRIVACY_POLICY_VERSION } from '@/lib/privacy-policy'
+import SubscriptionExpiryModal from '@/components/dashboard/SubscriptionExpiryModal'
+import { subscriptionDaysLeft } from '@/lib/subscription'
+import { isPatreonOAuthConfigured } from '@/lib/patreonOAuth'
+
+/**
+ * OAuth 중앙화(dashboard/page.tsx·connections 와 동일 규칙): auth.<base> 기준 절대경로.
+ * 만료 임박 모달의 'Patreon 지금 반영'(재연결) 시작 URL 을 만드는 데 쓴다.
+ */
+async function authHostUrl(path: string): Promise<string> {
+  const h = await headers()
+  const host = h.get('x-forwarded-host') || h.get('host') || 'craftopia.work'
+  const isLocal = host.includes('localhost') || host.includes('127.0.0.1')
+  const proto = !isLocal || h.get('x-forwarded-proto') === 'https' ? 'https' : 'http'
+  const base = isLocal ? host : host.split('.').slice(-2).join('.')
+  const authHost = isLocal ? host : `auth.${base}`
+  return `${proto}://${authHost}${path}`
+}
+
+function UnreadDot() {
+  return <span className={styles.unreadDot}><span className="sr-only">읽지 않은 알림 있음</span></span>
+}
+
+function PortfolioLink() {
+  return (
+    <CreatorSiteLink href="/" portfolioRoot className={styles.portfolioLink}>
+      <span>내 포트폴리오 보기</span>
+      <ArrowUpRight size={16} aria-hidden="true" />
+    </CreatorSiteLink>
+  )
+}
+
+// 같은 서버 메뉴를 데스크톱과 모바일에 전달해 역할별 항목이 누락되지 않게 한다.
+function DashboardMenu({ portfolioEnabled, adminAccess, hasUnread }: {
+  portfolioEnabled: boolean
+  adminAccess: boolean
+  hasUnread: boolean
+}) {
+  const groups = [
+    {
+      label: portfolioEnabled ? '작업 공간' : '내 활동',
+      items: [
+        { href: '/dashboard', label: '대시보드 홈', icon: LayoutDashboard },
+        ...(portfolioEnabled ? [
+          { href: '/dashboard/projects', label: '게시물 관리', icon: FolderKanban },
+          { href: '/dashboard/portfolio', label: '포트폴리오 관리', icon: Globe },
+        ] : []),
+        { href: '/dashboard/messages', label: '메시지 보관함', icon: Mail },
+        { href: '/dashboard/activity', label: '내 활동 로그', icon: Activity },
+      ],
+    },
+    {
+      label: '계정 및 서비스',
+      items: [
+        ...(portfolioEnabled ? [{ href: '/dashboard/settings', label: '프로필 및 설정', icon: UserCircle }] : []),
+        { href: '/dashboard/account', label: '계정 및 보안', icon: Settings },
+        { href: '/dashboard/connections', label: '외부 계정 연동', icon: LinkIcon },
+        { href: '/dashboard/shop', label: '상점', icon: ShoppingBag },
+        { href: '/minecraft', label: '건축 서버 대시보드', icon: Boxes },
+      ],
+    },
+    ...(adminAccess ? [{
+      label: '운영',
+      items: [{ href: '/adminpage', label: '어드민 페이지', icon: Crown }],
+    }] : []),
+  ]
+
+  return (
+    <>
+      {groups.map((group) => (
+        <div key={group.label} className={styles.navGroup}>
+          <h2 className={styles.groupLabel}>{group.label}</h2>
+          <div className={styles.navItems}>
+            {group.items.map(({ href, label, icon: Icon }) => (
+              <DashboardNavLink key={href} href={href} exact={href === '/dashboard'} className={styles.navLink} activeClassName={styles.navActive} inactiveClassName={styles.navIdle}>
+                <Icon size={18} aria-hidden="true" />
+                <span>{label}</span>
+                {href === '/dashboard/messages' && hasUnread && <UnreadDot />}
+              </DashboardNavLink>
+            ))}
+          </div>
+        </div>
+      ))}
+    </>
+  )
+}
 
 export default async function DashboardLayout({
   children,
@@ -22,9 +111,8 @@ export default async function DashboardLayout({
   const { site } = await params
   const creator_name = site.toLowerCase()
   
-  const cookieStore = await cookies()
-  const sessionToken = cookieStore.get('session')?.value
-  const session = verifySession(sessionToken)
+  const authenticatedProfile = await currentSessionProfile()
+  const session = authenticatedProfile?.creator_name ?? null
 
   let isAuthorized = false
   let sessionProfile = null
@@ -32,9 +120,7 @@ export default async function DashboardLayout({
   if (session === creator_name) {
     isAuthorized = true
   } else if (session) {
-    sessionProfile = await prisma.profile.findUnique({
-      where: { creator_name: session }
-    })
+    sessionProfile = authenticatedProfile
     if (isAdminPanelAccess(sessionProfile?.role)) {
       isAuthorized = true
     }
@@ -44,13 +130,23 @@ export default async function DashboardLayout({
     redirect(`/`)
   }
 
-  const profile = await prisma.profile.findUnique({
+  const isOwner = session === creator_name
+  const profile = isOwner ? authenticatedProfile : await prisma.profile.findUnique({
     where: { creator_name }
   })
 
-  const isOwner = session === creator_name
-
   const currentUser = isOwner ? profile : sessionProfile
+
+  // 구독 만료 임박(≤3일) 고지 — 본인 대시보드에서만, 모든 구독자(코인·Patreon) 대상.
+  //   개인정보 재동의 모달(하드 게이트)이 떠 있는 동안엔 겹치지 않게 보류한다.
+  const subDaysLeft = subscriptionDaysLeft(profile?.subscription_until)
+  const consentOk = profile?.privacy_consent_version === PRIVACY_POLICY_VERSION
+  const showExpiry = isOwner && consentOk && subDaysLeft >= 1 && subDaysLeft <= 3
+  // Patreon 연동자면 '지금 반영'(재연결) 시작 URL 을 함께 넘긴다(OAuth 미설정이면 링크 없이 안내만).
+  const patreonReflectUrl =
+    showExpiry && profile?.patreon_user_id && isPatreonOAuthConfigured()
+      ? await authHostUrl('/api/auth/patreon/start')
+      : null
 
   // 제재 게이트: 로그인한 본인(세션 유저)이 이용정지/차단 상태면 안내 페이지로.
   if (currentUser && getModerationState(currentUser).isBlocked) {
@@ -60,274 +156,121 @@ export default async function DashboardLayout({
   let hasUnread = false
 
   if (currentUser) {
-    const unreadReceivedCount = currentUser.role === 'user' ? 0 : await prisma.contactMessage.count({
-      where: {
-        creator_id: currentUser.id,
-        is_read: false,
-        NOT: [
-          { message: { startsWith: '[고객센터]' } },
-          { message: { startsWith: '[의견 보내기]' } }
-        ]
-      }
-    })
+    const [unreadReceivedCount, unreadRepliesCount, unreadNotifications] = await Promise.all([
+      !canManagePortfolio(currentUser.role) ? 0 : prisma.contactMessage.count({
+        where: {
+          creator_id: currentUser.id,
+          is_read: false,
+          NOT: [
+            { message: { startsWith: '[고객센터]' } },
+            { message: { startsWith: '[의견 보내기]' } }
+          ]
+        }
+      }),
 
-    const unreadRepliesCount = await prisma.contactMessage.count({
-      where: {
-        creator: { role: 'admin' },
-        reply: { not: null },
-        reply_read: false,
-        OR: [
-          { sender_name: currentUser.creator_name },
-          ...(currentUser.email ? [{ email: currentUser.email }] : [])
-        ]
-      }
-    })
+      prisma.contactMessage.count({
+        where: {
+          creator: { role: 'admin' },
+          reply: { not: null },
+          reply_read: false,
+          OR: [
+            { sender_name: currentUser.creator_name },
+            ...(currentUser.email ? [{ email: currentUser.email }] : [])
+          ]
+        }
+      }),
 
-    // 관리자 공지/DM 등 개인 알림함 미읽음
-    const unreadNotifications = await prisma.notification.count({
-      where: { recipient_id: currentUser.id, is_read: false }
-    })
+      // 관리자 공지/DM 등 개인 알림함 미읽음
+      prisma.notification.count({
+        where: { recipient_id: currentUser.id, is_read: false }
+      }),
+    ])
 
     hasUnread = unreadReceivedCount > 0 || unreadRepliesCount > 0 || unreadNotifications > 0
   }
 
+  const portfolioEnabled = canManagePortfolio(profile?.role)
+  const menuProps = {
+    portfolioEnabled,
+    adminAccess: isAdminPanelAccess(currentUser?.role),
+    hasUnread: isOwner && hasUnread,
+  }
+  const shortcuts = [
+    { href: '/dashboard', label: '홈', icon: LayoutDashboard },
+    portfolioEnabled
+      ? { href: '/dashboard/projects', label: '게시물', icon: FolderKanban }
+      : { href: '/dashboard/account', label: '계정', icon: Settings },
+    { href: '/dashboard/messages', label: '메시지', icon: Mail },
+  ]
+
   return (
-    <div className="flex min-h-screen bg-neutral-50 font-sans text-neutral-900 pb-16 md:pb-0">
+    <div className={`${styles.shell} font-sans`}>
+      <a href="#dashboard-content" className={styles.skipLink}>본문으로 건너뛰기</a>
       {isOwner && profile?.privacy_consent_version !== PRIVACY_POLICY_VERSION && (
         <PrivacyConsentModal
           creatorName={creator_name}
           previouslyConsented={!!profile?.privacy_consented}
         />
       )}
-      {/* Desktop Sidebar */}
-      <aside className="hidden md:flex w-64 bg-white border-r border-neutral-200 flex-col shadow-sm fixed inset-y-0 z-10">
-        <div className="h-16 flex items-center px-6 border-b border-neutral-200">
-          <Link href="/" className="flex items-center gap-2">
-            <Image src="/logo_icon.png" alt="Logo" width={24} height={24} className="object-contain w-auto h-auto" />
-            {/* 타이핑 워드마크 → 브랜드 로고 이미지 */}
-            <Image src="/logo_text.png" alt="BLOCK CANVAS" width={133} height={16} className="h-4 w-auto object-contain" />
-          </Link>
-        </div>
-
-        <nav className="flex-1 py-6 px-4 space-y-1">
-          {profile?.role === 'user' ? (
-            <>
-              <Link 
-                href={`/dashboard`} 
-                className="flex items-center gap-3 px-3 py-2.5 rounded-lg text-neutral-600 hover:text-black hover:bg-neutral-100 font-medium text-sm transition-colors"
-              >
-                <LayoutDashboard size={18} />
-                <span>대시보드 홈</span>
-              </Link>
-              <Link 
-                href={`/dashboard/messages`} 
-                className="flex items-center gap-3 px-3 py-2.5 rounded-lg text-neutral-600 hover:text-black hover:bg-neutral-100 font-medium text-sm transition-colors relative"
-              >
-                <Mail size={18} />
-                <span>메시지 보관함</span>
-                {hasUnread && (
-                  <span className="absolute right-3 top-1/2 -translate-y-1/2 w-2.5 h-2.5 bg-red-500 rounded-full animate-pulse" />
-                )}
-              </Link>
-              <Link 
-                href={`/dashboard/activity`} 
-                className="flex items-center gap-3 px-3 py-2.5 rounded-lg text-neutral-600 hover:text-black hover:bg-neutral-100 font-medium text-sm transition-colors"
-              >
-                <Activity size={18} />
-                <span>내 활동 로그</span>
-              </Link>
-              <Link 
-                href={`/dashboard/account`} 
-                className="flex items-center gap-3 px-3 py-2.5 rounded-lg text-neutral-600 hover:text-black hover:bg-neutral-100 font-medium text-sm transition-colors"
-              >
-                <Settings size={18} />
-                <span>계정 및 보안 관리</span>
-              </Link>
-            </>
-          ) : (
-            <>
-              <Link 
-                href={`/dashboard`} 
-                className="flex items-center gap-3 px-3 py-2.5 rounded-lg text-neutral-600 hover:text-black hover:bg-neutral-100 font-medium text-sm transition-colors"
-              >
-                <LayoutDashboard size={18} />
-                <span>오버뷰 (통계)</span>
-              </Link>
-              <Link 
-                href={`/dashboard/projects`} 
-                className="flex items-center gap-3 px-3 py-2.5 rounded-lg text-neutral-600 hover:text-black hover:bg-neutral-100 font-medium text-sm transition-colors"
-              >
-                <FolderKanban size={18} />
-                <span>게시물 관리</span>
-              </Link>
-              <Link 
-                href={`/dashboard/portfolio`} 
-                className="flex items-center gap-3 px-3 py-2.5 rounded-lg text-neutral-600 hover:text-black hover:bg-neutral-100 font-medium text-sm transition-colors"
-              >
-                <Globe size={18} />
-                <span>포트폴리오 관리</span>
-              </Link>
-              <Link 
-                href={`/dashboard/messages`} 
-                className="flex items-center gap-3 px-3 py-2.5 rounded-lg text-neutral-600 hover:text-black hover:bg-neutral-100 font-medium text-sm transition-colors relative"
-              >
-                <Mail size={18} />
-                <span>메시지 보관함</span>
-                {hasUnread && (
-                  <span className="absolute right-3 top-1/2 -translate-y-1/2 w-2.5 h-2.5 bg-red-500 rounded-full animate-pulse" />
-                )}
-              </Link>
-              <Link 
-                href={`/dashboard/activity`} 
-                className="flex items-center gap-3 px-3 py-2.5 rounded-lg text-neutral-600 hover:text-black hover:bg-neutral-100 font-medium text-sm transition-colors"
-              >
-                <Activity size={18} />
-                <span>내 활동 로그</span>
-              </Link>
-              <Link 
-                href={`/dashboard/settings`} 
-                className="flex items-center gap-3 px-3 py-2.5 rounded-lg text-neutral-600 hover:text-black hover:bg-neutral-100 font-medium text-sm transition-colors"
-              >
-                <UserCircle size={18} />
-                <span>프로필 및 설정</span>
-              </Link>
-              <Link 
-                href={`/dashboard/account`} 
-                className="flex items-center gap-3 px-3 py-2.5 rounded-lg text-neutral-600 hover:text-black hover:bg-neutral-100 font-medium text-sm transition-colors"
-              >
-                <Settings size={18} />
-                <span>계정 및 보안 관리</span>
-              </Link>
-            </>
-          )}
-          {isAdminPanelAccess(currentUser?.role) && (
-            <div className="pt-4 mt-4 border-t border-neutral-200">
-              <Link
-                href="/adminpage"
-                className="flex items-center gap-3 px-3 py-2.5 rounded-lg text-purple-700 bg-purple-50 hover:bg-purple-100 font-bold text-sm transition-colors"
-              >
-                <span>👑 어드민 페이지 이동</span>
-              </Link>
-            </div>
-          )}
-          <Link
-            href={`/dashboard/shop`}
-            className="flex items-center gap-3 px-3 py-2.5 rounded-lg text-neutral-600 hover:text-black hover:bg-neutral-100 font-medium text-sm transition-colors"
-          >
-            <ShoppingBag size={18} />
-            <span>상점</span>
-          </Link>
-          <div className="pt-4 mt-4 border-t border-neutral-200">
-            <div className="px-3 mb-2 text-xs font-bold text-neutral-400 uppercase tracking-wider">외부 연동</div>
-            <Link
-              href={`/dashboard/connections`}
-              className="flex items-center gap-3 w-full px-3 py-2.5 rounded-lg text-neutral-600 hover:text-black hover:bg-neutral-100 font-medium text-sm transition-colors"
-            >
-              <LinkIcon size={18} />
-              <span className="flex-1 text-left">외부 계정 연동</span>
-            </Link>
-            <Link
-              href={`/minecraft`}
-              className="flex items-center gap-3 w-full px-3 py-2.5 rounded-lg text-neutral-600 hover:text-black hover:bg-neutral-100 font-medium text-sm transition-colors"
-            >
-              <Boxes size={18} />
-              <span className="flex-1 text-left">건축 서버 대시보드</span>
-            </Link>
-          </div>
+      {showExpiry && profile?.subscription_until && (
+        <SubscriptionExpiryModal
+          creatorName={creator_name}
+          daysLeft={subDaysLeft}
+          untilIso={profile.subscription_until.toISOString()}
+          hasPatreon={!!profile.patreon_user_id}
+          patreonReflectUrl={patreonReflectUrl}
+        />
+      )}
+      <aside className={styles.sidebar} aria-label="대시보드 사이드바">
+        <Link href="/" className={styles.brand} aria-label="BlockCanvas 홈">
+          <Image src="/logo_icon.png" alt="" width={24} height={24} className="object-contain" />
+          <Image src="/logo_text.png" alt="BLOCK CANVAS" width={133} height={16} className="h-4 w-auto object-contain" />
+        </Link>
+        <nav className={styles.sidebarNavigation} aria-label="대시보드 메뉴">
+          <DashboardMenu {...menuProps} />
         </nav>
-
-        {profile?.role !== 'user' && (
-          <div className="p-4 border-t border-neutral-200">
-            <Link 
-              href={`/`} 
-              className="flex items-center justify-center gap-2 w-full px-4 py-2 bg-black text-white rounded-lg hover:bg-neutral-800 transition-colors text-sm font-bold shadow-sm"
-            >
-              <span>내 포트폴리오 보기</span>
-            </Link>
-          </div>
-        )}
+        {portfolioEnabled && <div className={styles.portfolioFooter}><PortfolioLink /></div>}
       </aside>
 
-      {/* Main Content Area */}
-      <main className="flex-1 bg-neutral-50/50 md:ml-64 min-h-screen flex flex-col w-full">
-        {/* Top Header */}
-        <header className="h-16 border-b border-neutral-200 bg-white flex items-center justify-between md:justify-end px-4 md:px-8 sticky top-0 z-[60]">
-          <div className="flex items-center gap-2 md:hidden">
-            <Image src="/logo_icon.png" alt="Logo" width={24} height={24} className="object-contain w-auto h-auto" />
-            {/* 타이핑 워드마크 → 브랜드 로고 이미지 */}
-            <Image src="/logo_text.png" alt="BLOCK CANVAS" width={133} height={16} className="h-4 w-auto object-contain" />
+      <main className={styles.main}>
+        <header className={styles.header}>
+          <Link href="/" className={styles.mobileBrand} aria-label="BlockCanvas 홈">
+            <Image src="/logo_icon.png" alt="" width={22} height={22} className="object-contain" />
+            <Image src="/logo_text.png" alt="BLOCK CANVAS" width={116} height={14} className="h-3.5 w-auto object-contain" />
+          </Link>
+          <div className={styles.workspace}>
+            <span className={styles.workspaceLabel}>대시보드</span>
+            <span className={styles.workspaceName}>@{creator_name}</span>
+            {!isOwner && <span className={styles.contextBadge}>다른 사용자 화면</span>}
           </div>
-          <UserSidebar 
-            userName={profile?.display_name || creator_name} 
-            userHandle={creator_name}
-            avatarUrl={profile?.avatar_url || ''}
-            isOwner={true}
-            userRole={profile?.role || 'creator'}
+          <UserSidebar
+            userName={currentUser?.display_name || currentUser?.creator_name || creator_name}
+            userHandle={currentUser?.creator_name || creator_name}
+            avatarUrl={currentUser?.avatar_url || ''}
+            isOwner={isOwner}
+            userRole={currentUser?.role || 'user'}
           />
         </header>
 
-        {/* Page Content */}
-        <div className="max-w-6xl mx-auto p-4 md:p-8 w-full flex-1">
+        <div id="dashboard-content" tabIndex={-1} className={styles.content}>
           {children}
         </div>
       </main>
 
-      {/* Mobile Bottom Navigation */}
-      <nav className="md:hidden fixed bottom-0 left-0 w-full h-16 bg-white border-t border-neutral-200 flex justify-around items-center z-50 px-2 shadow-[0_-2px_10px_rgba(0,0,0,0.05)]">
-        {profile?.role === 'user' ? (
-          <>
-            <Link href={`/dashboard`} className="flex flex-col items-center gap-1 text-neutral-500 hover:text-black">
-              <LayoutDashboard size={20} />
-              <span className="text-[10px] font-bold">홈</span>
-            </Link>
-            <Link href={`/dashboard/messages`} className="flex flex-col items-center gap-1 text-neutral-500 hover:text-black relative">
-              <div className="relative">
-                <Mail size={20} />
-                {hasUnread && (
-                  <span className="absolute -top-0.5 -right-0.5 w-2 h-2 bg-red-500 rounded-full animate-pulse" />
-                )}
-              </div>
-              <span className="text-[10px] font-bold">메시지</span>
-            </Link>
-            <Link href={`/dashboard/activity`} className="flex flex-col items-center gap-1 text-neutral-500 hover:text-black">
-              <Activity size={20} />
-              <span className="text-[10px] font-bold">활동 로그</span>
-            </Link>
-            <Link href={`/dashboard/account`} className="flex flex-col items-center gap-1 text-neutral-500 hover:text-black">
-              <Settings size={20} />
-              <span className="text-[10px] font-bold">계정/보안</span>
-            </Link>
-          </>
-        ) : (
-          <>
-            <Link href={`/dashboard`} className="flex flex-col items-center gap-1 text-neutral-500 hover:text-black">
-              <LayoutDashboard size={20} />
-              <span className="text-[10px] font-bold">통계</span>
-            </Link>
-            <Link href={`/dashboard/projects`} className="flex flex-col items-center gap-1 text-neutral-500 hover:text-black">
-              <FolderKanban size={20} />
-              <span className="text-[10px] font-bold">게시물</span>
-            </Link>
-            <Link href={`/dashboard/portfolio`} className="flex flex-col items-center gap-1 text-neutral-500 hover:text-black">
-              <Globe size={20} />
-              <span className="text-[10px] font-bold">포트폴리오</span>
-            </Link>
-            <Link href={`/dashboard/settings`} className="flex flex-col items-center gap-1 text-neutral-500 hover:text-black">
-              <UserCircle size={20} />
-              <span className="text-[10px] font-bold">설정</span>
-            </Link>
-            <Link href={`/dashboard/messages`} className="flex flex-col items-center gap-1 text-neutral-500 hover:text-black relative">
-              <div className="relative">
-                <Mail size={20} />
-                {hasUnread && (
-                  <span className="absolute -top-0.5 -right-0.5 w-2 h-2 bg-red-500 rounded-full animate-pulse" />
-                )}
-              </div>
-              <span className="text-[10px] font-bold">메시지</span>
-            </Link>
-          </>
-        )}
-      </nav>
+      <DashboardMobileNav
+        workspaceName={`@${creator_name}${!isOwner ? ' · 다른 사용자 화면' : ''}`}
+        shortcutHrefs={shortcuts.map(({ href }) => href)}
+        shortcuts={shortcuts.map(({ href, label, icon: Icon }) => (
+          <DashboardNavLink key={href} href={href} exact={href === '/dashboard'} className={styles.mobileLink} activeClassName={styles.mobileActive} inactiveClassName={styles.mobileIdle}>
+            <Icon size={20} aria-hidden="true" />
+            <span>{label}</span>
+            {href === '/dashboard/messages' && menuProps.hasUnread && <UnreadDot />}
+          </DashboardNavLink>
+        ))}
+      >
+        <DashboardMenu {...menuProps} />
+        {portfolioEnabled && <PortfolioLink />}
+      </DashboardMobileNav>
     </div>
   )
 }

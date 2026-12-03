@@ -2,7 +2,7 @@
 
 import { useState, useRef } from 'react'
 import { updateAvatarAction } from '@/app/actions/avatar'
-import { useRouter } from 'next/navigation'
+import Image from 'next/image'
 import ImageCropperModal from '@/components/ui/ImageCropperModal'
 
 export default function AvatarUploadButton({ creatorName, currentAvatar }: { creatorName: string, currentAvatar: string | null }) {
@@ -10,7 +10,6 @@ export default function AvatarUploadButton({ creatorName, currentAvatar }: { cre
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
   const [isCropperOpen, setIsCropperOpen] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const router = useRouter()
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
@@ -39,8 +38,8 @@ export default function AvatarUploadButton({ creatorName, currentAvatar }: { cre
         await updateAvatarAction(creatorName, url)
         window.location.reload()
       }
-    } catch (err: any) {
-      alert(err?.message || '프로필 사진 업로드 실패')
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : '프로필 사진 업로드 실패')
       console.error(err)
     }
     setIsUploading(false)
@@ -52,7 +51,7 @@ export default function AvatarUploadButton({ creatorName, currentAvatar }: { cre
         className="w-32 h-32 md:w-40 md:h-40 rounded-full border-4 border-neutral-800 bg-neutral-900 overflow-hidden flex items-center justify-center shadow-2xl relative"
         onClick={() => fileInputRef.current?.click()}
       >
-        <img src={currentAvatar || '/default_avatar.png'} alt="Profile" className="w-full h-full object-cover" />
+        <Image src={currentAvatar || '/default_avatar.png'} alt="Profile" fill sizes="160px" unoptimized className="object-cover" />
         
         {/* Hover Overlay */}
         <div className={`absolute inset-0 bg-black/60 flex items-center justify-center transition-opacity ${isUploading ? 'opacity-100' : 'opacity-0 group-hover/avatar:opacity-100'}`}>

@@ -13,12 +13,12 @@ export async function publishProjectAction(formData: FormData) {
   let normalizedName = creatorName
   try {
      normalizedName = decodeURIComponent(creatorName)
-  } catch (e) {}
+  } catch {}
 
   let authCreatorId: string
   try {
     authCreatorId = await requireAuth(normalizedName)
-  } catch (e) {
+  } catch {
     return redirect('/login')
   }
 
@@ -39,7 +39,14 @@ export async function publishProjectAction(formData: FormData) {
   let thumbnailUrl = formData.get('thumbnail_url')?.toString() || null
   if (thumbnailUrl === '') thumbnailUrl = null
   
-  const widgets = JSON.parse(widgetsStr || '[]')
+  const parsedWidgets: unknown = JSON.parse(widgetsStr || '[]')
+  if (!Array.isArray(parsedWidgets)) throw new Error('Invalid widget list')
+  const widgets = parsedWidgets.map((value: unknown) => {
+    if (!value || typeof value !== 'object' || !('type' in value) || typeof value.type !== 'string') {
+      throw new Error('Invalid widget')
+    }
+    return { type: value.type, content: 'content' in value ? value.content : undefined, display: 'display' in value ? value.display : undefined }
+  })
 
   // 2. Transact Project
   let targetProjectId = ''
@@ -114,10 +121,10 @@ export async function publishProjectAction(formData: FormData) {
 
   // 3. Transact Project Widgets
   if (widgets.length > 0) {
-    const widgetInserts = widgets.map((w: any, index: number) => ({
+    const widgetInserts = widgets.map((w, index) => ({
       project_id: targetProjectId,
       type: w.type === 'image_grid' ? 'image' : w.type, // Map 'image_grid' -> 'image', 'video' -> 'video', 'embed' -> 'embed'
-      content: JSON.stringify(w.type === 'text' || w.type === 'embed' ? { html: w.content } : w.type === 'image_grid' ? { urls: w.content } : w.type === 'video' ? { url: w.content } : { payload: w.content }),
+      content: JSON.stringify(w.type === 'text' || w.type === 'embed' ? { html: w.content } : w.type === 'image_grid' ? { urls: w.content, display: w.display === 'slider' ? 'slider' : 'grid' } : w.type === 'video' ? { url: w.content } : { payload: w.content }),
       sort_order: index
     }))
 
@@ -131,11 +138,11 @@ export async function publishProjectAction(formData: FormData) {
   const sessionUploadsRaw = formData.get('session_uploads') as string | null
   if (sessionUploadsRaw) {
     try {
-      const sessionUploads = JSON.parse(sessionUploadsRaw)
+      const sessionUploads: unknown = JSON.parse(sessionUploadsRaw)
       if (Array.isArray(sessionUploads) && sessionUploads.length > 0) {
         const keptText = `${widgetsStr || ''} ${thumbnailUrl || ''} ${description || ''}`
         const surplus = sessionUploads.filter(
-          (u: any) => typeof u === 'string' && u.startsWith('/uploads/') && !keptText.includes(u)
+          (u: unknown): u is string => typeof u === 'string' && u.startsWith('/uploads/') && !keptText.includes(u)
         )
         if (surplus.length > 0) {
           const { deleteUploadUrls } = await import('@/lib/file-delete')

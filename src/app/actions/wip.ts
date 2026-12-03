@@ -67,6 +67,35 @@ export async function deleteWipLogAction(creatorName: string, logId: string) {
 }
 
 /**
+ * 타임라인에서 끌어 정한 순서를 저장. orderedIds 는 화면에 보이는 순서 그대로.
+ * 남의 로그 id 가 섞여 들어와도 소유자 것만 갱신한다(권한 우회 방지).
+ */
+export async function reorderWipLogsAction(creatorName: string, orderedIds: string[]) {
+  const authCreatorId = await requireAuth(creatorName)
+
+  if (!Array.isArray(orderedIds) || orderedIds.length === 0) {
+    return { success: true, updated: 0 }
+  }
+
+  const owned = await prisma.wipLog.findMany({
+    where: { id: { in: orderedIds }, creator_id: authCreatorId },
+    select: { id: true },
+  })
+  const ownedIds = new Set(owned.map(l => l.id))
+
+  const updates = orderedIds
+    .filter(id => ownedIds.has(id))
+    .map((id, index) =>
+      prisma.wipLog.update({ where: { id }, data: { sort_order: index } })
+    )
+
+  if (updates.length > 0) await prisma.$transaction(updates)
+
+  revalidatePath(`/sites/${creatorName}`)
+  return { success: true, updated: updates.length }
+}
+
+/**
  * 기존 WIP 작업 로그 수정 (날짜, 서체 테마 포함)
  */
 export async function updateWipLogAction(

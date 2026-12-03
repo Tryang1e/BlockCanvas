@@ -6,6 +6,7 @@
 import { ImageResponse } from 'next/og'
 import { prisma } from '@/lib/prisma'
 import { loadOgFonts } from '@/lib/ogCard'
+import { canManagePortfolio } from '@/lib/roles'
 
 export const runtime = 'nodejs'
 export const size = { width: 32, height: 32 }
@@ -120,7 +121,7 @@ export default async function Icon({
     const isPublished = profile?.portfolios ? (profile.portfolios.is_published ?? true) : false
     const fonts = await loadOgFonts().catch(() => [])
     const fontOpt = fonts.length ? { fonts } : {}
-    if (!profile || profile.role === 'user' || profile.creator_name === 'root' || !isPublished) {
+    if (!profile || !canManagePortfolio(profile.role) || profile.creator_name === 'root' || !isPublished) {
       return new ImageResponse(blockTile(RED, 'B'), { ...size, ...fontOpt })
     }
 
@@ -131,7 +132,7 @@ export default async function Icon({
         return new ImageResponse(
           (
             // eslint-disable-next-line @next/next/no-img-element
-            <img src={head} width={32} height={32} style={{ width: 32, height: 32, borderRadius: 4 }} />
+            <img alt="" src={head} width={32} height={32} style={{ width: 32, height: 32, borderRadius: 4 }} />
           ),
           { ...size }
         )
