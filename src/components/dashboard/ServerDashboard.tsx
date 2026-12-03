@@ -5,6 +5,7 @@ import { useGSAP } from "@gsap/react";
 import gsap from "gsap";
 import Image from "next/image";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import CreatorSiteLink from "./CreatorSiteLink";
 import {
   Plus,
@@ -79,6 +80,12 @@ import { readWorldDrafts, writeWorldDrafts, type WorldDraft } from "@/lib/worldD
 import { readWorldDownloadResume, worldDownloadResumeStorageKey, type WorldDownloadResume } from "@/lib/worldDownloadResume";
 
 gsap.registerPlugin(useGSAP);
+
+// 새 타일 지도(BLOCKCANVAS_MAP_TILES=1)의 월드 지도. 꺼져 있으면 불러오지 않는다(렌더러 코드가 번들에 실리지 않음).
+const TileWorldMap = dynamic(() => import("./TileWorldMap"), {
+  ssr: false,
+  loading: () => <div className="overflow-hidden rounded-2xl border border-neutral-200 bg-white"><div className={`flex items-center justify-center bg-neutral-100 text-sm text-neutral-500 ${worldDetailStyles.mapFrame}`}>지도를 불러오는 중…</div></div>,
+});
 
 // 온보딩 카드의 "서버 주소 복사" — 미설정이면 복사 버튼 대신 위키(접속 가이드) 링크를 보여준다.
 const MC_ADDRESS = process.env.NEXT_PUBLIC_MINECRAFT_SERVER_ADDRESS || "";
@@ -1475,6 +1482,7 @@ export default function ServerDashboard({
               onExploreShare={(shared) => (shared ? openWorldRequest("explore", selected) : handleExploreShare(selected, false))}
               onTeleport={() => handleTeleport(selected)}
               teleportBusy={teleportBusy}
+              mapTiles={mapTiles}
             />
           ) : (loadError || invitedLoadError) && allWorlds.length === 0 ? (
             /* 오류 상태 — 세션 만료/일시 오류를 빈 화면으로 위장하지 않고 재시도를 유도 */
@@ -1773,6 +1781,7 @@ function WorldDetail({
   onExploreShare,
   onTeleport,
   teleportBusy = false,
+  mapTiles = false,
 }: {
   world: World;
   workspaceActive: boolean;
@@ -1808,6 +1817,8 @@ function WorldDetail({
   onExploreShare?: (shared: boolean) => void;
   onTeleport?: () => void;
   teleportBusy?: boolean;
+  /** 월드 지도를 새 타일 지도로(서버 BLOCKCANVAS_MAP_TILES=1). 타일이 아직 없는 월드는 기존 Dynmap 지도. */
+  mapTiles?: boolean;
 }) {
   const flagEntries = FLAGS.map((f) => ({ ...f, v: world.flags?.[f.key] }));
   const archived = world.status === "archived";
@@ -1992,6 +2003,18 @@ function WorldDetail({
     return (isMember ? [kick, invite] : [invite, kick]).filter((a): a is MapPlayerAction => a !== null);
   };
   const backupReason = busy ? "진행 중인 작업이 끝나면 사용할 수 있습니다." : !active ? "활성 상태인 월드만 백업할 수 있습니다." : locked ? "용량 초과 잠금을 해제한 뒤 백업할 수 있습니다." : backupCoolMs > 0 ? `${fmtCooldown(backupCoolMs)} 후 다시 백업할 수 있습니다.` : "현재 월드를 ZIP으로 보관 · 24시간에 한 번";
+
+  const dynmapWorldMap = world.mvWorld ? (
+    <EmbeddedWorldMap
+      active={workspaceActive && detailTab === "map"}
+      world={world.mvWorld}
+      x={world.borderCenterX}
+      z={world.borderCenterZ}
+      title={`월드 ${world.name}`}
+      className={worldDetailStyles.mapFrame}
+      playerActions={buildWorldMapActions}
+    />
+  ) : null;
 
   return (
     <div className={`space-y-5 ${worldDetailStyles.detail}`}>
@@ -2835,15 +2858,17 @@ function WorldDetail({
         </div>
         <div className={worldDetailStyles.mapViewport}>
         {world.mvWorld && active && (detailTab === "map" || visitedMapWorld === world.mvWorld) ? (
-          <EmbeddedWorldMap
-            active={workspaceActive && detailTab === "map"}
-            world={world.mvWorld}
-            x={world.borderCenterX}
-            z={world.borderCenterZ}
-            title={`월드 ${world.name}`}
-            className={worldDetailStyles.mapFrame}
-            playerActions={buildWorldMapActions}
-          />
+          mapTiles ? (
+            <TileWorldMap
+              active={workspaceActive && detailTab === "map"}
+              world={world.mvWorld}
+              x={world.borderCenterX}
+              z={world.borderCenterZ}
+              title={`월드 ${world.name}`}
+              className={worldDetailStyles.mapFrame}
+              fallback={dynmapWorldMap}
+            />
+          ) : dynmapWorldMap
         ) : (
           <div className="rounded-xl border border-dashed border-neutral-200 bg-neutral-50 h-72 flex flex-col items-center justify-center text-neutral-400">
             <MapIcon size={28} className="mb-2" />

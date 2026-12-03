@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import ts from "typescript";
 import React, { act, type ComponentType } from "react";
+import type { Root } from "react-dom/client";
 import { JSDOM } from "jsdom";
 import * as plotsModule from "../../src/lib/map-tiles/client/plots.ts";
 import * as plotMapModule from "../../src/lib/map-tiles/client/plot-map.ts";
@@ -66,40 +67,48 @@ const TILE_WORLDS = [
   { name: "w_private", title: "my world", center: { x: 0, y: 64, z: 0 }, minY: -64, height: 384, bounds: null, tiles: 5 },
 ];
 
-// Loads the component with its renderer, plot feed and menu replaced; plot geometry and gesture rules are the real modules.
-function loadComponent() {
-  const source = readFileSync(new URL("../../src/components/dashboard/TilePlotMap.tsx", import.meta.url), "utf8");
-  const output = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  const loaded = { exports: {} as { default: ComponentType<Record<string, unknown>> } };
-  const modules: Record<string, unknown> = {
-    "@/app/map/useNativeMapPlots": { useNativeMapPlots },
-    "@/lib/map-tiles/client/plots": plotsModule,
-    "@/lib/map-tiles/client/plot-map": plotMapModule,
-    "@/lib/map-tiles/client/renderer": { TileMapRenderer: FakeRenderer },
-    "@/lib/map-tiles/client/retry": { fetchWithRetry: async () => ({ ok: true, json: async () => ({ worlds: TILE_WORLDS }) }) },
-    "@/lib/plotWorlds": plotWorldsModule,
-    "./MapPlotContextMenu": { default: FakeMenu },
+// The modules a dashboard map imports, replaced: its renderer, plot feed and menu. Plot geometry and gesture rules are the real modules.
+const MODULES: Record<string, unknown> = {
+  "@/app/map/useNativeMapPlots": { useNativeMapPlots },
+  "@/lib/map-tiles/client/plots": plotsModule,
+  "@/lib/map-tiles/client/plot-map": plotMapModule,
+  "@/lib/map-tiles/client/renderer": { TileMapRenderer: FakeRenderer },
+  "@/lib/map-tiles/client/retry": { fetchWithRetry: async () => ({ ok: true, json: async () => ({ worlds: TILE_WORLDS }) }) },
+  "@/lib/plotWorlds": plotWorldsModule,
+  "./MapPlotContextMenu": { default: FakeMenu },
+};
+
+/** Loads a dashboard component (src/components/dashboard/<name>.tsx); its own modules there (./tileMapShell) load the same way. */
+function loadComponent(name: string) {
+  const loaded = new Map<string, Record<string, unknown>>();
+  const load = (file: string): Record<string, unknown> => {
+    const cached = loaded.get(file);
+    if (cached) return cached;
+    const source = readFileSync(new URL(`../../src/components/dashboard/${file}.tsx`, import.meta.url), "utf8");
+    const output = ts.transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    const cjs = { exports: {} as Record<string, unknown> };
+    loaded.set(file, cjs.exports);
+    const localRequire = (specifier: string) => {
+      if (specifier in MODULES) return MODULES[specifier];
+      if (specifier.startsWith("./")) return load(specifier.slice(2));
+      if (["react", "react/jsx-runtime", "lucide-react"].includes(specifier)) return require(specifier);
+      throw new Error(`Unexpected dependency: ${specifier}`);
+    };
+    new Function("require", "module", "exports", output)(localRequire, cjs, cjs.exports);
+    return cjs.exports;
   };
-  const localRequire = (name: string) => {
-    if (name in modules) return modules[name];
-    if (["react", "react/jsx-runtime", "lucide-react"].includes(name)) return require(name);
-    throw new Error(`Unexpected dependency: ${name}`);
-  };
-  new Function("require", "module", "exports", output)(localRequire, loaded, loaded.exports);
-  return loaded.exports.default;
+  return load(name).default as ComponentType<Record<string, unknown>>;
 }
 
-const plot = (id: string, status: Status, minX: number, minZ: number, size = 300, world = "plot_300"): MapPlotOverlay =>
-  ({ id, world, status, owner: status === "empty" ? "" : "someone", price: status === "owned" ? 0 : 500, minX, minZ, maxX: minX + size, maxZ: minZ + size });
-// plot_300 in client coordinates (FakeRenderer.worldAt): 0;0 owned at 0..300, 1;0 for sale at 300..600, 2;0 auctioned at 600..900.
-const PLOT_300 = [plot("0;0", "owned", 0, 0), plot("1;0", "empty", 300, 0), plot("2;0", "auction", 600, 0)];
-
-test("tile plot map: deep link centring, picking by click / right click / long press / Enter, drags ignored, purchase flow", async () => {
+/**
+ * Runs `body` against a JSDOM page with a React root. Canvases sit at (0, 0), 800 x 500 CSS px, and their 2D
+ * context records strokes (width and colour) into the array `body` gets.
+ */
+async function withDom(body: (window: JSDOM["window"], root: Root, strokes: { width: number; color: string }[]) => Promise<void>) {
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: "http://localhost", pretendToBeVisual: true });
   const window = dom.window;
-  // The overlay's 2D context records strokes; the map canvas sits at (0, 0), 800 x 500 CSS px.
   const strokes: { width: number; color: string }[] = [];
   window.HTMLCanvasElement.prototype.getContext = function () {
     const context = { lineWidth: 1, strokeStyle: "", fillStyle: "", font: "", textBaseline: "",
@@ -116,8 +125,27 @@ test("tile plot map: deep link centring, picking by click / right click / long p
   for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
   const { createRoot } = await import("react-dom/client");
   const root = createRoot(window.document.getElementById("root")!);
+  FakeRenderer.instances.length = 0;
   try {
-    const TilePlotMap = loadComponent();
+    await body(window, root, strokes);
+  } finally {
+    await act(async () => root.unmount());
+    dom.window.close();
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+}
+
+const plot = (id: string, status: Status, minX: number, minZ: number, size = 300, world = "plot_300"): MapPlotOverlay =>
+  ({ id, world, status, owner: status === "empty" ? "" : "someone", price: status === "owned" ? 0 : 500, minX, minZ, maxX: minX + size, maxZ: minZ + size });
+// plot_300 in client coordinates (FakeRenderer.worldAt): 0;0 owned at 0..300, 1;0 for sale at 300..600, 2;0 auctioned at 600..900.
+const PLOT_300 = [plot("0;0", "owned", 0, 0), plot("1;0", "empty", 300, 0), plot("2;0", "auction", 600, 0)];
+
+test("tile plot map: deep link centring, picking by click / right click / long press / Enter, drags ignored, purchase flow", async () => {
+  await withDom(async (window, root, strokes) => {
+    const TilePlotMap = loadComponent("TilePlotMap");
     const purchases: string[][] = [];
     const markets: (number | null)[] = [];
     let claimResult = { success: true };
@@ -275,12 +303,66 @@ test("tile plot map: deep link centring, picking by click / right click / long p
     await render({ world: "plot_1000", plotId: "0;0", x: 500, z: 500, focusKey: "plot_1000:0;0:0:3" });
     assert.equal(FakeRenderer.instances.length, count, "no renderer without tiles");
     assert.match(window.document.body.textContent!, /1000×1000 플롯 지도는 아직 준비되지 않았습니다/);
-  } finally {
-    await act(async () => root.unmount());
-    dom.window.close();
-    for (const [key, descriptor] of previous) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-      else Reflect.deleteProperty(globalThis, key);
-    }
-  }
+  });
+});
+
+test("tile world map: opens at the border centre, keeps its view across tab switches, stands aside without tiles", async () => {
+  await withDom(async (window, root) => {
+    const TileWorldMap = loadComponent("TileWorldMap");
+    const fallback = React.createElement("div", { "data-testid": "dynmap" }, "Dynmap");
+    const base = { world: "w_private", x: 120, z: -40, title: "월드 my", active: true, fallback };
+    const render = async (props: Record<string, unknown> = {}) => { await act(async () => root.render(React.createElement(TileWorldMap, { ...base, ...props }))); await act(async () => {}); };
+    const renderer = () => FakeRenderer.instances.at(-1)!;
+    const button = (label: string) => window.document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+
+    // The world's own map, at the border centre the dashboard knows, from before the first frame.
+    await render();
+    assert.equal(FakeRenderer.instances.length, 1);
+    assert.equal(renderer().options.world.name, "w_private");
+    assert.deepEqual(renderer().calls, [["centerOn", 120, -40, undefined]]);
+    assert.equal(window.document.querySelector('[data-testid="dynmap"]'), null);
+    assert.equal(window.document.querySelector("select"), null, "one world: no world picker");
+    assert.match(window.document.body.textContent!, /월드 my/);
+
+    // No menus on this map: a right click keeps the browser's own.
+    const canvas = window.document.querySelector<HTMLCanvasElement>("canvas[tabindex]")!;
+    const menuEvent = new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 100, clientY: 100, button: 2 });
+    await act(async () => { canvas.dispatchEvent(menuEvent); });
+    assert.equal(menuEvent.defaultPrevented, false);
+
+    // The move buttons wait for the map; the centre button goes back to the border centre.
+    assert.equal(button("지도 확대").disabled, true);
+    await act(async () => renderer().options.onStatus({ phase: "ready", visible: 1, baked: 1, rotation: 0, center: { x: 0, z: 0 } }));
+    await act(async () => button("오른쪽으로 회전 (E)").click());
+    await act(async () => button("지도 확대").click());
+    renderer().center = [500, 600];
+    await act(async () => button("월드 중심으로 이동").click());
+    assert.deepEqual(renderer().calls.slice(1), [["rotateBy", 1], ["zoomBy", 1.5], ["centerOn", 120, -40, undefined]]);
+
+    // Closing the tab drops the renderer; opening it again puts back the view it was left with, not the border centre.
+    renderer().center = [300, 310];
+    await render({ active: false });
+    assert.equal(renderer().destroyed, true);
+    assert.match(window.document.body.textContent!, /지도 탭을 열면 지도를 표시합니다/);
+    await render({ active: true });
+    assert.equal(FakeRenderer.instances.length, 2);
+    const back = renderer().calls;
+    assert.deepEqual(back[0], ["rotateBy", 1]);
+    assert.equal(back[1][0], "centerOn");
+    assert.ok(Math.abs((back[1][1] as number) - 300) < 1e-9 && Math.abs((back[1][2] as number) - 310) < 1e-9, "back where it was left");
+    assert.equal(back.length, 2, "not pulled to the border centre again");
+
+    // The reload button makes the map again.
+    await act(async () => button("지도 새로고침").click());
+    assert.equal(FakeRenderer.instances.length, 3);
+    assert.equal(FakeRenderer.instances[1].destroyed, true);
+
+    // A world the tile list does not have (no tiles yet, or not readable) shows the fallback, or says so without one.
+    await render({ world: "w_none" });
+    assert.ok(window.document.querySelector('[data-testid="dynmap"]'), "the Dynmap map stands in");
+    assert.equal(renderer().destroyed, true);
+    assert.equal(FakeRenderer.instances.length, 3, "no renderer without tiles");
+    await render({ world: "w_none", fallback: null });
+    assert.match(window.document.body.textContent!, /이 월드의 지도는 아직 만들어지지 않았습니다/);
+  });
 });
