@@ -1,6 +1,9 @@
 'use client'
 
 import React, { useState, useEffect, useMemo } from 'react'
+import { useHydrated } from '@/lib/client-state'
+import type { PortfolioProject, PublicPortfolioSection } from '@/types/portfolio'
+import CreatorSiteLink from './CreatorSiteLink'
 import {
   DndContext,
   closestCenter,
@@ -32,6 +35,7 @@ import {
   updateSectionNameAction, 
   deleteSectionAction 
 } from '@/app/actions/section'
+import { assertActionOk, isHandledActionError, SessionExpiredDialog } from '@/components/ui/session-expired'
 import SectionReorderModal from '@/components/creator/SectionReorderModal'
 
 const cleanProjectTitle = (title: string) => {
@@ -40,10 +44,12 @@ const cleanProjectTitle = (title: string) => {
 }
 
 interface ProjectManagementListProps {
-  initialProjects: any[]
-  sections: any[]
+  initialProjects: PortfolioProject[]
+  sections: ManagementSection[]
   creatorName: string
 }
+
+type ManagementSection = Pick<PublicPortfolioSection, 'id' | 'name' | 'sort_order'> & Partial<PublicPortfolioSection>
 
 function SortableProjectRow({ 
   project, 
@@ -52,7 +58,7 @@ function SortableProjectRow({
   onToggleSelect,
   isOverlay = false,
 }: { 
-  project: any, 
+  project: PortfolioProject,
   creatorName: string, 
   isSelected: boolean,
   onToggleSelect?: (id: string) => void,
@@ -80,10 +86,11 @@ function SortableProjectRow({
     opacity: isDragging && !isOverlay ? 0 : 1,
   }
 
-  let parsedContent: any = {}
+  let parsedContent: Record<string, unknown> = {}
   try {
-    parsedContent = project.content ? JSON.parse(project.content) : {}
-  } catch (e) {}
+    const value: unknown = project.content ? JSON.parse(project.content) : {}
+    if (value && typeof value === 'object' && !Array.isArray(value)) parsedContent = value as Record<string, unknown>
+  } catch {}
   
   const isSimpleVideo = parsedContent.url && !parsedContent.html
   const typeLabel = isSimpleVideo ? '비디오' : '커스텀 캔버스'
@@ -98,7 +105,7 @@ function SortableProjectRow({
     setToggling(true)
     try {
       await toggleProjectPublishAction(project.id, creatorName, next)
-    } catch (e) {
+    } catch {
       setPublished(!next)
       alert('공개 상태 변경에 실패했습니다.')
     } finally {
@@ -180,23 +187,24 @@ function SortableProjectRow({
             {published ? <Eye size={16} /> : <EyeOff size={16} />}
           </button>
         )}
-        <a
+        <CreatorSiteLink
           href={`/project/${project.id}`}
+          prefetch={false}
           className="p-2 text-neutral-400 hover:text-blue-600 transition-colors bg-white hover:bg-blue-50 rounded-md shadow-sm border border-neutral-100"
           title="게시글 사이트 보러 가기"
           target="_blank"
           rel="noopener noreferrer"
         >
           <ExternalLink size={16} />
-        </a>
+        </CreatorSiteLink>
       </div>
     </div>
   )
 }
 
 export default function ProjectManagementList({ initialProjects, sections: initialSections, creatorName }: ProjectManagementListProps) {
-  const [projects, setProjects] = useState<any[]>(initialProjects)
-  const [sections, setSections] = useState<any[]>(initialSections)
+  const [projects, setProjects] = useState<PortfolioProject[]>(initialProjects)
+  const [sections, setSections] = useState<ManagementSection[]>(initialSections)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
   
@@ -210,8 +218,7 @@ export default function ProjectManagementList({ initialProjects, sections: initi
   const [openAnimSectionId, setOpenAnimSectionId] = useState<string | null>(null)
 
   // To prevent Next.js hydration mismatch if dnd-kit renders early
-  const [isMounted, setIsMounted] = useState(false)
-  useEffect(() => setIsMounted(true), [])
+  const isMounted = useHydrated()
 
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -250,7 +257,7 @@ export default function ProjectManagementList({ initialProjects, sections: initi
     setActiveId(event.active.id as string)
   }
 
-  const moveItemAcrossSections = (items: any[], activeId: string, overId: string | null, targetSectionId: string) => {
+  const moveItemAcrossSections = (items: PortfolioProject[], activeId: string, overId: string | null, targetSectionId: string) => {
     const activeItem = items.find(p => p.id === activeId)
     if (!activeItem) return items
     
@@ -260,7 +267,7 @@ export default function ProjectManagementList({ initialProjects, sections: initi
     const allSectionIds = Array.from(new Set(items.map(p => p.section_id || 'unassigned')))
     if (!allSectionIds.includes(targetSectionId)) allSectionIds.push(targetSectionId)
 
-    const newProjects: any[] = []
+    const newProjects: PortfolioProject[] = []
     
     for (const sId of allSectionIds) {
       const sectionProjects = filteredItems.filter(p => (p.section_id || 'unassigned') === sId)
@@ -367,7 +374,7 @@ export default function ProjectManagementList({ initialProjects, sections: initi
     
     // Rebuild full array
     const allSectionIds = Array.from(new Set([...sections.map(s => s.id), 'unassigned']))
-    const finalProjects: any[] = []
+    const finalProjects: PortfolioProject[] = []
     for (const sId of allSectionIds) {
       if (sId === targetSectionId) {
         finalProjects.push(...targetSectionItems)
@@ -396,14 +403,14 @@ export default function ProjectManagementList({ initialProjects, sections: initi
   }
 
   // --- Section Reorder Logic ---
-  const handleSectionReorderSave = async (newSections: any[]) => {
+  const handleSectionReorderSave = async (newSections: ManagementSection[]) => {
     setSections(newSections)
     setIsSectionModalOpen(false)
     try {
-      await updateSectionOrderAction(newSections.map(s => s.id), creatorName)
+      assertActionOk(await updateSectionOrderAction(newSections.map(s => s.id), creatorName))
     } catch (error) {
       console.error(error)
-      alert('섹션 순서 저장에 실패했습니다.')
+      if (!isHandledActionError(error)) alert('섹션 순서 저장에 실패했습니다.')
     }
   }
 
@@ -412,10 +419,10 @@ export default function ProjectManagementList({ initialProjects, sections: initi
     const newVisibility = !currentVisibility
     setSections(prev => prev.map(s => s.id === sectionId ? { ...s, is_visible: newVisibility } : s))
     try {
-      await updateSectionVisibilityAction(sectionId, newVisibility, creatorName)
+      assertActionOk(await updateSectionVisibilityAction(sectionId, newVisibility, creatorName))
     } catch (e) {
       console.error(e)
-      alert('섹션 공개 상태 변경에 실패했습니다.')
+      if (!isHandledActionError(e)) alert('섹션 공개 상태 변경에 실패했습니다.')
       setSections(prev => prev.map(s => s.id === sectionId ? { ...s, is_visible: currentVisibility } : s))
     }
   }
@@ -424,10 +431,10 @@ export default function ProjectManagementList({ initialProjects, sections: initi
     const newShowTitle = !currentShowTitle
     setSections(prev => prev.map(s => s.id === sectionId ? { ...s, show_title: newShowTitle } : s))
     try {
-      await updateSectionTitleVisibilityAction(sectionId, newShowTitle, creatorName)
+      assertActionOk(await updateSectionTitleVisibilityAction(sectionId, newShowTitle, creatorName))
     } catch (e) {
       console.error(e)
-      alert('섹션 제목 표시 상태 변경에 실패했습니다.')
+      if (!isHandledActionError(e)) alert('섹션 제목 표시 상태 변경에 실패했습니다.')
       setSections(prev => prev.map(s => s.id === sectionId ? { ...s, show_title: currentShowTitle } : s))
     }
   }
@@ -436,10 +443,10 @@ export default function ProjectManagementList({ initialProjects, sections: initi
     setSections(prev => prev.map(s => s.id === sectionId ? { ...s, animation_type: animType } : s))
     setOpenAnimSectionId(null)
     try {
-      await updateSectionAnimationAction(sectionId, animType, creatorName)
+      assertActionOk(await updateSectionAnimationAction(sectionId, animType, creatorName))
     } catch (e) {
       console.error(e)
-      alert('애니메이션 변경에 실패했습니다.')
+      if (!isHandledActionError(e)) alert('애니메이션 변경에 실패했습니다.')
     }
   }
 
@@ -449,10 +456,10 @@ export default function ProjectManagementList({ initialProjects, sections: initi
     
     setSections(prev => prev.map(s => s.id === sectionId ? { ...s, name: newName } : s))
     try {
-      await updateSectionNameAction(sectionId, newName, creatorName)
+      assertActionOk(await updateSectionNameAction(sectionId, newName, creatorName))
     } catch (e) {
       console.error(e)
-      alert('섹션 이름 변경에 실패했습니다.')
+      if (!isHandledActionError(e)) alert('섹션 이름 변경에 실패했습니다.')
       setSections(prev => prev.map(s => s.id === sectionId ? { ...s, name: currentName } : s))
     }
   }
@@ -460,12 +467,20 @@ export default function ProjectManagementList({ initialProjects, sections: initi
   const handleDeleteSection = async (sectionId: string, name: string) => {
     if (!confirm(`정말 "${name}" 섹션을 삭제하시겠습니까?\n섹션 내의 게시물들은 '미배정 (Unassigned)' 섹션으로 이동합니다.`)) return
     
+    const prevSections = sections
+    const prevProjects = projects
     setSections(prev => prev.filter(s => s.id !== sectionId))
     setProjects(prev => prev.map(p => p.section_id === sectionId ? { ...p, section_id: null } : p))
     try {
-      await deleteSectionAction(sectionId, creatorName)
+      assertActionOk(await deleteSectionAction(sectionId, creatorName))
     } catch (e) {
       console.error(e)
+      if (isHandledActionError(e)) {
+        // 세션 만료 다이얼로그가 떠 있다 — 새로고침하면 안내째로 사라진다 → 낙관적 변경만 되돌린다.
+        setSections(prevSections)
+        setProjects(prevProjects)
+        return
+      }
       alert('섹션 삭제에 실패했습니다.')
       window.location.reload()
     }
@@ -492,7 +507,7 @@ export default function ProjectManagementList({ initialProjects, sections: initi
     const unassignedProjects = projects.filter(p => !p.section_id || !sections.find(s => s.id === p.section_id))
     if (unassignedProjects.length > 0) {
       grouped.push({
-        section: { id: 'unassigned', name: '미배정 (Unassigned)' } as any,
+        section: { id: 'unassigned', name: '미배정 (Unassigned)', sort_order: sections.length },
         projects: unassignedProjects
       })
     }
@@ -571,7 +586,8 @@ export default function ProjectManagementList({ initialProjects, sections: initi
               <div className="p-5 border-b border-neutral-100 flex justify-between items-center bg-neutral-50/50">
                 <div className="flex items-center gap-3 flex-1">
                   <h3 className="font-bold text-neutral-800 text-lg flex items-center gap-2">
-                    <span className="w-2 h-2 rounded-full bg-blue-500"></span>
+                    {/* 섹션 도트 — 하우스 시그니처 레드 액센트 */}
+                    <span className="w-2 h-2 rounded-full bg-[#FF424D]"></span>
                     {section.name} 
                     {section.id !== 'unassigned' && (
                       <span className={`px-2 py-0.5 rounded text-xs font-bold ${
@@ -726,12 +742,14 @@ export default function ProjectManagementList({ initialProjects, sections: initi
       {projectsBySection.length === 0 && (
         <div className="bg-white rounded-2xl border border-neutral-200 p-12 text-center shadow-[0_2px_10px_rgba(0,0,0,0.02)]">
           <p className="text-neutral-500 font-medium mb-4">아직 생성된 섹션이나 게시물이 없습니다.</p>
-          <a 
+          <CreatorSiteLink
             href={`/`}
+            portfolioRoot
+            prefetch={false}
             className="inline-block bg-black text-white px-6 py-2.5 rounded-lg text-sm font-bold shadow hover:bg-neutral-800 transition-colors"
           >
             포트폴리오 화면으로 이동
-          </a>
+          </CreatorSiteLink>
         </div>
       )}
 
@@ -745,6 +763,9 @@ export default function ProjectManagementList({ initialProjects, sections: initi
           />
         </div>
       )}
+
+      {/* 세션 만료 안내 — 섹션 액션이 SESSION_EXPIRED 를 돌려주면 자동으로 뜬다 */}
+      <SessionExpiredDialog />
     </div>
   )
 }

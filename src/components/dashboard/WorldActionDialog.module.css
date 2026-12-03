@@ -1,0 +1,22 @@
+.dialog { --world-accent: #42634c; --world-hover: #334f3d; --world-soft: #edf3ed; --world-line: #a7bca9; width: min(24rem, calc(100vw - 32px)); max-width: none; max-height: calc(100dvh - 32px); margin: auto; padding: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; border: 1px solid #d5ded3; border-radius: 12px; background: #fffefa; color: #252626; box-shadow: 0 12px 40px #25262626; }
+.dialog[data-wide] { width: min(28rem, calc(100vw - 32px)); }
+.dialog[data-wide="editor"] { width: min(36rem, calc(100vw - 32px)); }
+.dialog::backdrop { background: #25262680; }
+.dialog button { min-height: 44px; }
+.dialog :is(button, input, select, summary):focus-visible { outline: 2px solid var(--world-accent); outline-offset: 2px; }
+.dialog [data-world-panel] { background: #fffefa; border-radius: 12px; box-shadow: none; }
+.dialog button[data-world-action="primary"] { background: var(--world-accent); border-color: var(--world-accent); color: #fff; }
+.dialog button[data-world-action="primary"]:hover:not(:disabled) { background: var(--world-hover); border-color: var(--world-hover); }
+.dialog button[data-world-option] { color: #5e665d; background: #f5f6f2; }
+.dialog button[data-world-option]:hover:not(:disabled) { color: var(--world-hover); background: var(--world-soft); }
+.dialog button[data-world-option][aria-pressed="true"], .dialog button[data-world-option][data-selected="true"] { color: var(--world-hover); background: var(--world-soft); box-shadow: inset 0 0 0 1px var(--world-accent); }
+.dialog button[data-world-icon][data-selected="true"] { border-color: var(--world-accent); box-shadow: 0 0 0 1px var(--world-accent); }
+.dialog button[data-world-icon]:hover:not(:disabled) { border-color: var(--world-accent); }
+.dialog button[data-world-toggle="true"] { background: var(--world-accent); }
+.dialog [data-world-accent="fill"] { background: var(--world-accent); }
+.dialog [data-world-accent="text"] { color: var(--world-accent); }
+.dialog [data-world-accent="soft"] { background: var(--world-soft); border-color: var(--world-line); color: var(--world-hover); }
+.dialog [data-world-drop]:hover:not(:disabled), .dialog [data-world-drop="active"] { border-color: var(--world-accent); background: var(--world-soft); color: var(--world-hover); }
+.dialog [data-world-backup]:hover:not(:disabled) { border-color: var(--world-line); background: var(--world-soft); }
+.dialog [data-world-input]:focus { border-color: var(--world-accent); }
+@media (max-width: 700px) { .dialog button { min-height: 50px; } }

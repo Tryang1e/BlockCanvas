@@ -50,7 +50,7 @@ export default function PrivacyConsentModal({ creatorName, previouslyConsented =
             <h2 className="text-lg font-black text-neutral-900 tracking-tight">개인정보 수집 및 이용 동의</h2>
             <p className="text-xs text-neutral-500 font-medium mt-0.5">
               {previouslyConsented
-                ? '개인정보 처리방침이 개정(v4)되었습니다. 서비스를 계속 이용하시려면 변경된 내용에 대한 동의가 필요합니다.'
+                ? '개인정보 처리방침이 개정(v5)되었습니다. 서비스를 계속 이용하시려면 변경된 내용에 대한 동의가 필요합니다.'
                 : 'BlockCanvas 서비스를 원활히 이용하기 위해 최초 1회 필수 동의가 필요합니다.'}
             </p>
           </div>
@@ -60,10 +60,10 @@ export default function PrivacyConsentModal({ creatorName, previouslyConsented =
         <div className="p-6 overflow-y-auto space-y-6 flex-1 text-sm text-neutral-700 leading-relaxed scrollbar-thin">
           
           <div className="bg-amber-50 border border-amber-200/80 rounded-xl p-4 text-xs text-amber-800 font-medium space-y-1.5">
-            <span className="font-bold text-amber-900">⚠️ 고지사항 및 안내 (개인정보처리방침 v4 · 2026. 07. 10 시행)</span>
+            <span className="font-bold text-amber-900">⚠️ 고지사항 및 안내 (개인정보처리방침 v5 · 2026. 08. 01 시행)</span>
             <p>
               대한민국 개인정보 보호법(제15조 등)에 따라 서비스 운영자가 제공하는 개인정보 수집·이용 동의 안내입니다.
-              본 동의는 공식 Discord 서버 가입 여부 확인을 통한 건축 이용 자격 부여·회수, Patreon 후원 연동(후원자 인증·구독 혜택), 마인크래프트 서버 연동, Discord/Microsoft 계정 연동, 월드 클라우드·영토(플롯) 기능을 반영한 개정판(v4)을 기준으로 합니다.
+              본 동의는 공식 Discord 서버 가입 여부 확인을 통한 건축 이용 자격 부여·회수, Patreon 후원 연동(후원자 인증·구독 혜택), 마인크래프트 서버 연동, Discord/Microsoft 계정 연동, 월드 클라우드·플롯 기능에 더해 만 14세 이상 가입 제한(연령 확인)을 반영한 개정판(v5)을 기준으로 합니다.
               아래 요약 외 전체 항목·국외 이전·보유기간 등 상세 내용은{' '}
               <a href="/privacy" target="_blank" rel="noopener noreferrer" className="font-bold text-amber-900 underline underline-offset-2 hover:text-amber-950">개인정보처리방침 전문</a>에서 확인하실 수 있으며,
               동의 내역은 대시보드 [계정 및 보안 관리] 메뉴에서 상시 열람할 수 있습니다.
@@ -128,7 +128,7 @@ export default function PrivacyConsentModal({ creatorName, previouslyConsented =
                   <tr>
                     <td className="p-3 bg-neutral-50/30 font-bold">월드 클라우드·플롯·경매</td>
                     <td className="p-3">월드 메타데이터(이름·버전·용량·보더·게임룰), 업로드 월드 .zip·백업 데이터, 초대 멤버 UUID·닉네임, 플롯 ID·좌표·소유/초대 멤버 UUID, 양도 대상 닉네임, 경매 가격, 보유 코인(CMI) 잔액, LuckPerms 그룹(역할 동기화)</td>
-                    <td className="p-3">영토(플롯)·개인 월드 클라우드 생성·백업·초대·양도·경매 기능 제공</td>
+                    <td className="p-3">플롯·개인 월드 클라우드 생성·백업·초대·양도·경매 기능 제공</td>
                   </tr>
                   <tr>
                     <td className="p-3 bg-neutral-50/30 font-bold">계정 보안 (2FA)</td>
@@ -172,7 +172,7 @@ export default function PrivacyConsentModal({ creatorName, previouslyConsented =
           <div className="space-y-4 pt-2">
             <h3 className="font-bold text-neutral-900 flex items-center gap-2">
               <span className="w-1.5 h-1.5 rounded-full bg-black"></span>
-              개인정보 보유·이용 기간 및 권리 안내 (2026. 07. 10 기준, v4)
+              개인정보 보유·이용 기간 및 권리 안내 (2026. 08. 01 기준, v5)
             </h3>
 
             <div className="space-y-3 pl-2.5 border-l border-neutral-200 text-xs text-neutral-600">
@@ -222,7 +222,7 @@ export default function PrivacyConsentModal({ creatorName, previouslyConsented =
               {isChecked && <Check size={14} className="text-black stroke-[3]" />}
             </button>
             <div className="text-xs text-neutral-600 font-bold select-none cursor-pointer" onClick={() => setIsChecked(!isChecked)}>
-              <span>위 개인정보 수집·이용 및 국외 이전 안내(개인정보처리방침 v4 · 2026. 07. 10)를 충분히 확인하였으며, 이에 동의합니다. (필수)</span>
+              <span>위 개인정보 수집·이용 및 국외 이전 안내(개인정보처리방침 v5 · 2026. 08. 01)를 충분히 확인하였으며, 이에 동의합니다. (필수)</span>
             </div>
           </div>
 

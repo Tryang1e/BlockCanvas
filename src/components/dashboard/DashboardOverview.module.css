@@ -1,0 +1,66 @@
+.overview {
+  min-width: 0;
+}
+
+.intro { margin-bottom: 28px; }
+.welcome { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 7px 0 27px; }
+.eyebrow { display: flex; align-items: center; gap: 9px; color: #85867d; font-size: 10px; font-weight: 700; letter-spacing: .08em; margin-bottom: 12px; }
+.eyebrow span { color: #c3c5ba; }
+.welcome h1 { color: #242622; font-size: clamp(24px, 3vw, 34px); font-weight: 750; line-height: 1.3; letter-spacing: -.055em; overflow-wrap: anywhere; }
+.welcome h1 > span { color: #ff424d; }
+.description { color: #606657; font-size: 13px; line-height: 1.7; margin-top: 9px; word-break: keep-all; }
+.workspaceTag { flex-shrink: 0; border: 1px solid #deded5; border-radius: 6px; padding: 7px 10px; color: #77796f; font-size: 10px; }
+.shortcuts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.shortcut { display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 76px; padding: 17px 14px; border: 1px solid #c9cdbf; border-radius: 12px; background: #fffefa; color: #343b2e; cursor: pointer; transition: border-color 180ms ease, background-color 180ms ease, color 180ms ease; }
+.shortcut > svg { flex-shrink: 0; }
+.shortcut > span { min-width: 0; }
+.shortcut strong { display: block; font-size: 13px; font-weight: 700; }
+.shortcut small { display: block; color: #606657; font-size: 12px; margin-top: 4px; line-height: 1.5; word-break: keep-all; overflow-wrap: anywhere; }
+.shortcutArrow { margin-left: auto; color: #606657; transition: transform 180ms ease; }
+.shortcut:hover, .shortcut:focus-visible { border-color: #858d78; background: #e8e9df; color: #242622; }
+.shortcut:focus-visible { outline: 2px solid #46563b; outline-offset: 3px; }
+.shortcut:active { border-color: #69775d; background: #dfe2d5; }
+.cardLink, .primaryAction, .patreonPrimary, .patreonSecondary { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 44px; padding: 10px 13px; border: 1px solid transparent; border-radius: 8px; font-size: 13px; font-weight: 700; line-height: 1.5; text-align: center; cursor: pointer; transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease; }
+.cardLink { margin-top: 12px; border-color: #c9cdbf; background: #f4f4ed; color: #46563b; }
+.cardLink:hover, .cardLink:focus-visible { border-color: #858d78; background: #e8e9df; color: #242622; }
+.primaryAction { background: #242622; color: #fff; }
+.primaryAction:hover, .primaryAction:focus-visible { background: #414b36; }
+.patreonPrimary { width: 100%; background: #b8323d; color: #fff; }
+.patreonPrimary:hover, .patreonPrimary:focus-visible { background: #92232d; }
+.patreonSecondary { width: 100%; margin-top: 8px; border-color: #c4848a; background: #fff; color: #9c2933; }
+.patreonSecondary:hover, .patreonSecondary:focus-visible { border-color: #9c2933; background: #fbe5e7; color: #761b24; }
+.cardLink:focus-visible, .primaryAction:focus-visible, .patreonPrimary:focus-visible, .patreonSecondary:focus-visible { outline: 2px solid #46563b; outline-offset: 3px; }
+.cardLink > svg, .primaryAction > svg, .patreonPrimary > svg, .patreonSecondary > svg { flex-shrink: 0; }
+.patreonBadge { padding: 2px 8px; border-radius: 4px; background: #b8323d; color: #fff; font-size: 11px; font-weight: 700; }
+.overview :global(.dashboard-account-row) { gap: 18px; }
+.overview :global(.dashboard-account-row) > :last-child { min-width: 0; text-align: right; overflow-wrap: anywhere; }
+
+@media (min-width: 1200px) {
+  .creatorColumns { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); align-items: start; gap: 22px; }
+}
+.creatorColumns > * { min-width: 0; }
+.creatorAside { display: grid; gap: 18px; }
+.creatorColumns { display: grid; gap: 22px; }
+
+@media (max-width: 1100px) { .shortcuts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 600px) {
+  .welcome { padding-top: 3px; padding-bottom: 22px; }
+  .workspaceTag { display: none; }
+  .intro { margin-bottom: 22px; }
+  .description { font-size: 12px; }
+  .shortcut { gap: 9px; padding: 14px 11px; }
+  .shortcutArrow { display: none; }
+  .overview :global(.dashboard-account-row) { align-items: flex-start; flex-direction: column; gap: 7px; }
+  .overview :global(.dashboard-account-row) > :last-child { text-align: left; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .welcome { animation: arrive 420ms cubic-bezier(.22,1,.36,1) both; }
+  .shortcut { animation: arrive 420ms cubic-bezier(.22,1,.36,1) both; }
+  .shortcut:nth-child(2) { animation-delay: 35ms; }
+  .shortcut:nth-child(3) { animation-delay: 70ms; }
+  .shortcut:nth-child(4) { animation-delay: 105ms; }
+  .shortcut:hover .shortcutArrow, .shortcut:focus-visible .shortcutArrow { transform: translate(2px, -2px); }
+}
+@keyframes arrive { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+@media (prefers-reduced-motion: reduce) { .shortcut, .shortcutArrow, .cardLink, .primaryAction, .patreonPrimary, .patreonSecondary { transition: none; } }

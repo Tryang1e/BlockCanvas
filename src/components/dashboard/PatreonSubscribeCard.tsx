@@ -1,8 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Heart, ExternalLink, Crown, Link2, RefreshCw } from "lucide-react";
+import { Heart, ExternalLink, Crown, Link2, RefreshCw, ShieldAlert } from "lucide-react";
 import { getPatreonStatus } from "@/app/actions/patreon";
+import { connectionStatusError } from "@/lib/actionError";
+import styles from "./DashboardOverview.module.css";
 
 // 우리 Patreon 캠페인(후원) 페이지. 유저는 여기서 결제(구독)한다.
 const PATREON_PAGE_URL = "https://www.patreon.com/cw/BlockCanvas";
@@ -12,6 +14,7 @@ interface Snap {
   linked: boolean;
   patreonName: string | null;
   active: boolean;
+  until: string | null;
   daysLeft: number;
 }
 
@@ -24,22 +27,37 @@ interface Snap {
  */
 export default function PatreonSubscribeCard({ patreonLoginUrl }: { patreonLoginUrl: string }) {
   const [snap, setSnap] = useState<Snap | null>(null);
+  // 조회 실패를 '미연결'로 위장하면 ① 단계에 갇혀 구독 단계로 영영 못 넘어간다 — 이유를 그대로 띄운다.
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     // async 콜백 안에서만 setState → 마운트 시 동기 setState 회피(불필요 재렌더 없음).
     getPatreonStatus().then((r) => {
-      setSnap(
-        r.success
-          ? {
-              linked: !!r.linked,
-              patreonName: r.patreonName ?? null,
-              active: !!r.subscriptionActive,
-              daysLeft: r.subscriptionDaysLeft ?? 0,
-            }
-          : { linked: false, patreonName: null, active: false, daysLeft: 0 }
-      );
+      if (r.success) {
+        setSnap({
+          linked: !!r.linked,
+          patreonName: r.patreonName ?? null,
+          active: !!r.subscriptionActive,
+          until: r.subscriptionUntil ?? null,
+          daysLeft: r.subscriptionDaysLeft ?? 0,
+        });
+      } else {
+        setError(connectionStatusError(r.error));
+      }
     });
   }, []);
+
+  if (error) {
+    return (
+      <div className="rounded-2xl border border-amber-200 bg-amber-50 p-5 flex items-start gap-2.5">
+        <ShieldAlert size={16} className="text-amber-600 mt-0.5 shrink-0" />
+        <div>
+          <div className="text-sm font-bold text-amber-900 mb-1">구독 상태를 확인할 수 없습니다</div>
+          <p className="text-xs text-amber-800 font-medium leading-relaxed">{error}</p>
+        </div>
+      </div>
+    );
+  }
 
   if (!snap) {
     return (
@@ -57,20 +75,27 @@ export default function PatreonSubscribeCard({ patreonLoginUrl }: { patreonLogin
         <div className="flex items-center gap-2 mb-1.5">
           <Crown size={16} style={{ color: PATREON_COLOR }} />
           <span className="text-sm font-bold text-neutral-900">Patreon 구독 중</span>
-          <span className="px-2 py-0.5 text-white text-[10px] font-bold rounded uppercase tracking-wide" style={{ backgroundColor: PATREON_COLOR }}>
+          <span className={styles.patreonBadge}>
             활성
           </span>
         </div>
         <p className="text-xs text-neutral-500 font-medium">
-          구독 혜택이 적용 중입니다 · 약 <strong className="text-neutral-700">{snap.daysLeft}일</strong> 남음
+          전체 구독기간{" "}
+          {snap.until && (
+            <>
+              <strong className="text-neutral-700">{new Date(snap.until).toLocaleDateString("ko-KR", { year: "numeric", month: "long", day: "numeric" })}</strong>까지{" "}
+            </>
+          )}
+          · 약 <strong className="text-neutral-700">{snap.daysLeft}일</strong> 남음
+          <span className="text-neutral-400"> (Patreon·구독권 합산)</span>
         </p>
         <a
           href={PATREON_PAGE_URL}
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex items-center gap-1 text-[11px] font-bold text-neutral-400 hover:text-neutral-900 mt-3 transition-colors"
+          className={styles.cardLink}
         >
-          Patreon에서 관리 <ExternalLink size={11} />
+          Patreon에서 관리 <ExternalLink size={14} aria-hidden="true" />
         </a>
       </div>
     );
@@ -89,8 +114,7 @@ export default function PatreonSubscribeCard({ patreonLoginUrl }: { patreonLogin
         </p>
         <a
           href={patreonLoginUrl}
-          className="inline-flex items-center justify-center gap-1.5 w-full py-2.5 text-white text-xs font-bold rounded-xl transition-all shadow-sm hover:opacity-90"
-          style={{ backgroundColor: PATREON_COLOR }}
+          className={styles.patreonPrimary}
         >
           <Link2 size={14} />
           Patreon 계정 연결
@@ -106,7 +130,7 @@ export default function PatreonSubscribeCard({ patreonLoginUrl }: { patreonLogin
       <div className="flex items-center gap-2 mb-1.5 flex-wrap">
         <Heart size={16} style={{ color: PATREON_COLOR }} fill={PATREON_COLOR} />
         <span className="text-sm font-bold text-neutral-900">{snap.patreonName || "Patreon"} 연결됨</span>
-        <span className="px-2 py-0.5 text-white text-[10px] font-bold rounded uppercase tracking-wide" style={{ backgroundColor: PATREON_COLOR }}>
+        <span className={styles.patreonBadge}>
           연결됨
         </span>
       </div>
@@ -117,16 +141,14 @@ export default function PatreonSubscribeCard({ patreonLoginUrl }: { patreonLogin
         href={PATREON_PAGE_URL}
         target="_blank"
         rel="noopener noreferrer"
-        className="inline-flex items-center justify-center gap-1.5 w-full py-2.5 text-white text-xs font-bold rounded-xl transition-all shadow-sm hover:opacity-90"
-        style={{ backgroundColor: PATREON_COLOR }}
+        className={styles.patreonPrimary}
       >
         <ExternalLink size={14} />
         Patreon에서 구독하기
       </a>
       <a
         href={patreonLoginUrl}
-        className="inline-flex items-center justify-center gap-1.5 w-full py-2.5 mt-2 text-xs font-bold rounded-xl border transition-all hover:bg-white"
-        style={{ color: PATREON_COLOR, borderColor: "#FFB3B8" }}
+        className={styles.patreonSecondary}
       >
         <RefreshCw size={13} />
         구독했어요 · 반영하기

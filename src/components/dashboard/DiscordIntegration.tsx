@@ -1,8 +1,9 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { MessageCircle, RefreshCw, UserCheck, UserMinus, ShieldAlert, CheckCircle2, LogIn } from "lucide-react";
 import { getDiscordStatus, unlinkDiscord } from "@/app/actions/discord";
+import { connectionStatusError } from "@/lib/actionError";
 
 interface DiscordStatus {
   linked: boolean;
@@ -23,49 +24,74 @@ export default function DiscordIntegration({
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  // 상태 조회 자체가 실패한 경우 — '미연결'로 위장하지 않고 이유를 그대로 드러낸다.
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const requestInFlight = useRef(false);
 
   const fetchStatus = async () => {
+    if (requestInFlight.current) return;
+    requestInFlight.current = true;
     setLoading(true);
-    const res = await getDiscordStatus();
-    if (res.success) {
-      setStatus({
-        linked: res.linked || false,
-        discordId: res.discordId || null,
-        discordUsername: res.discordUsername || null,
-      });
+    try {
+      const res = await getDiscordStatus();
+      if (res.success) {
+        setStatus({
+          linked: res.linked || false,
+          discordId: res.discordId || null,
+          discordUsername: res.discordUsername || null,
+        });
+        setStatusError(null);
+      } else {
+        setStatusError(connectionStatusError(res.error));
+      }
+    } catch {
+      setStatusError("연동 상태를 불러오지 못했습니다. 연결을 확인하고 다시 시도해주세요.");
+    } finally {
+      requestInFlight.current = false;
+      setLoading(false);
     }
-    setLoading(false);
   };
 
   useEffect(() => {
-    fetchStatus();
-    // Discord OAuth 콜백 결과 메시지 처리(/auth 에서 ?connected=discord 로 복귀 시)
-    if (typeof window !== "undefined") {
+    // Cancel the first scheduled initialization when StrictMode replays this effect.
+    const initialization = setTimeout(() => {
+      void fetchStatus();
+      // Discord OAuth 콜백 결과 메시지 처리(/auth 에서 ?connected=discord 로 복귀 시)
       const params = new URLSearchParams(window.location.search);
       if (params.get("connected") === "discord") {
         setMessage({ type: "success", text: "디스코드 계정이 연동되었습니다!" });
         window.history.replaceState({}, "", window.location.pathname);
       }
-    }
+    }, 0);
+    return () => clearTimeout(initialization);
   }, []);
 
   const handleUnlink = async () => {
+    if (requestInFlight.current || statusError) return;
     if (!confirm("정말로 디스코드 계정 연동을 해제하시겠습니까?")) return;
+    requestInFlight.current = true;
     setActionLoading(true);
     setMessage(null);
-    const res = await unlinkDiscord();
-    if (res.success) {
-      setStatus({ linked: false, discordId: null, discordUsername: null });
-      setMessage({ type: "success", text: "디스코드 계정이 성공적으로 연동 해제되었습니다." });
-    } else {
-      setMessage({ type: "error", text: res.error || "연동 해제 중 오류가 발생했습니다." });
+    try {
+      const res = await unlinkDiscord();
+      if (res.success) {
+        setStatus({ linked: false, discordId: null, discordUsername: null });
+        setStatusError(null);
+        setMessage({ type: "success", text: "디스코드 계정이 성공적으로 연동 해제되었습니다." });
+      } else {
+        setMessage({ type: "error", text: res.error || "연동 해제 중 오류가 발생했습니다." });
+      }
+    } catch {
+      setStatusError("연동 해제 결과를 확인하지 못했습니다. 현재 연동 상태를 다시 확인해주세요.");
+    } finally {
+      requestInFlight.current = false;
+      setActionLoading(false);
     }
-    setActionLoading(false);
   };
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center p-8 bg-neutral-50 border border-neutral-100 rounded-xl">
+      <div role="status" aria-busy="true" className="flex items-center justify-center p-8 bg-neutral-50 border border-neutral-100 rounded-xl">
         <RefreshCw className="animate-spin text-neutral-400 mr-2" size={20} />
         <span className="text-neutral-500 font-medium text-sm">연동 정보를 불러오는 중...</span>
       </div>
@@ -74,30 +100,32 @@ export default function DiscordIntegration({
 
   return (
     <section className="border-t border-neutral-100 pt-8">
-      <div className="flex items-start justify-between mb-6">
+      <div className="flex flex-wrap items-start justify-between gap-4 mb-6">
         <div>
           <h2 className="text-lg font-bold flex items-center gap-2 text-neutral-900">
             <MessageCircle size={20} className="text-indigo-500" />
             디스코드 계정 연동
           </h2>
           <p className="text-xs text-neutral-500 mt-1 font-medium">
-            디스코드 계정을 연결하면 봇에서 <code className="text-indigo-600">/홍보</code>·<code className="text-indigo-600">/판매</code> 로 내 영토를 홍보할 수 있습니다.
+            디스코드 계정을 연결하면 봇에서 <code className="text-indigo-600">/홍보</code>·<code className="text-indigo-600">/판매</code> 로 내 플롯을 홍보할 수 있습니다.
           </p>
         </div>
         {status.linked && (
           <button
+            type="button"
             onClick={handleUnlink}
-            disabled={actionLoading}
-            className="flex items-center gap-1.5 px-3.5 py-2 border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs font-semibold rounded-lg transition-all disabled:opacity-50"
+            disabled={actionLoading || !!statusError}
+            className="flex min-h-[44px] shrink-0 items-center gap-1.5 px-3.5 py-2 border border-rose-200 text-rose-600 enabled:hover:bg-[#fbe4df] enabled:hover:border-[#c47b70] enabled:hover:text-[#982f2d] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#982f2d] text-xs font-semibold rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            <UserMinus size={14} />
-            연동 해제
+            {actionLoading ? <RefreshCw size={14} className="animate-spin" /> : <UserMinus size={14} />}
+            {actionLoading ? "해제 중…" : "연동 해제"}
           </button>
         )}
       </div>
 
       {message && (
         <div
+          role={message.type === "error" ? "alert" : "status"}
           className={`p-4 rounded-xl text-sm font-medium mb-6 flex items-start gap-2.5 animate-in fade-in slide-in-from-top-1 duration-200 ${
             message.type === "success"
               ? "bg-emerald-50 text-emerald-700 border border-emerald-100"
@@ -109,7 +137,16 @@ export default function DiscordIntegration({
         </div>
       )}
 
-      {status.linked ? (
+      {statusError ? (
+        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-6 flex items-start gap-3">
+          <ShieldAlert size={18} className="text-amber-600 mt-0.5 shrink-0" />
+          <div>
+            <div className="font-bold text-amber-900 text-sm mb-1">연동 상태를 확인할 수 없습니다</div>
+            <p role="alert" className="text-xs text-amber-800 font-medium leading-relaxed">{statusError}</p>
+            <button type="button" onClick={() => void fetchStatus()} disabled={actionLoading} className="mt-3 inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-neutral-300 bg-white px-3 py-2 text-xs font-semibold text-neutral-700 transition-colors enabled:hover:bg-[#e8e9df] enabled:hover:border-[#858d78] enabled:hover:text-[#242622] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#46563b] disabled:opacity-50"><RefreshCw size={14} /> 상태 다시 확인</button>
+          </div>
+        </div>
+      ) : status.linked ? (
         <div className="bg-indigo-50/40 border border-indigo-100/70 rounded-2xl p-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
           <div className="flex items-center gap-4">
             <div className="w-12 h-12 rounded-full bg-indigo-500 flex items-center justify-center text-white">
@@ -139,8 +176,7 @@ export default function DiscordIntegration({
           </div>
           <a
             href={discordLoginUrl}
-            className="flex items-center gap-1.5 px-4 py-2.5 text-white text-xs font-bold rounded-lg transition-all shadow-sm whitespace-nowrap hover:opacity-90"
-            style={{ backgroundColor: "#5865F2" }}
+            className="flex min-h-[44px] items-center gap-1.5 px-4 py-2.5 border border-[#5865F2] bg-[#5865F2] text-white text-xs font-bold rounded-lg transition-colors shadow-sm whitespace-nowrap hover:bg-[#e8e9df] hover:border-[#858d78] hover:text-[#242622] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#46563b]"
           >
             <LogIn size={15} />
             Discord로 연결
