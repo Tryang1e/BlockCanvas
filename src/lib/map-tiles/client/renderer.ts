@@ -34,6 +34,7 @@
  * for that angle is not baked yet, so returning from a turn shows no gaps.
  */
 import { CENTRE_SLOT, neighbourSlot, rimsChangeTints, type TileRim } from "./biome-colors";
+import { TEXTURE_FADE_FROM, TEXTURE_FADE_TO, type CellMeans } from "./cell-means";
 import { EDGE_SIDES, edgeWaterChanges } from "./edge-water";
 import { LOD_PACK_UNITS, lodBand } from "./lod";
 import {
@@ -256,18 +257,28 @@ void main() {
   gl_Position = vec4((sx - uView.x) / uView.z * 2.0 - 1.0, 1.0 - (sy - uView.y) / uView.w * 2.0, 1.0 - 2.0 * (d - uDepth.x) / (uDepth.y - uDepth.x), 1.0);
   vUV = aUV; vColor = aColor;
 }`;
+// Textures fade into their cell's average colour (uMean, cell-means.ts) as blocks shrink, by atlas texels
+// per pixel (area) plus uLodBias (a free mesh standing in for a bake at a coarser band): far views would
+// otherwise repeat each 16px texture block by block like a grid. uCells: cells per atlas UV unit, 0 until
+// the averages arrived (no fade). highp: the cell lookup needs the UV to within a texel of the atlas.
 const BAKE_FS = `#version 300 es
-precision mediump float;
-uniform sampler2D uAtlas; uniform int uPass;
+precision highp float;
+uniform sampler2D uAtlas; uniform sampler2D uMean; uniform int uPass; uniform float uCells; uniform float uLodBias;
 in vec2 vUV; in vec4 vColor; out vec4 outColor;
 void main() {
   vec4 t = texture(uAtlas, vUV);
+  vec2 size = vec2(textureSize(uAtlas, 0)), dx = dFdx(vUV) * size, dy = dFdy(vUV) * size;
+  float lod = 0.5 * log2(max(abs(dx.x * dy.y - dx.y * dy.x), 1e-8)) + uLodBias;
+  float far = uCells > 0.0 ? smoothstep(${TEXTURE_FADE_FROM.toFixed(3)}, ${TEXTURE_FADE_TO.toFixed(3)}, lod) : 0.0;
+  vec4 m = texelFetch(uMean, min(ivec2(vUV * uCells), textureSize(uMean, 0) - 1), 0);
   if (uPass == 0) {
-    if (vColor.a < 0.999 && t.a < 0.5) discard;
-    outColor = vec4(t.rgb * vColor.rgb, 1.0);
+    // Cut-outs keep their texels' alpha up close; far away the cell's mean alpha decides for the whole
+    // face, like the far-view rasterizer's coverage test, and a hole drawn that way takes the mean colour.
+    if (vColor.a < 0.999 && mix(t.a, m.a, far) < 0.5) discard;
+    outColor = vec4(mix(t.a < 0.5 ? m.rgb : t.rgb, m.rgb, far) * vColor.rgb, 1.0);
   } else {
-    float a = clamp(t.a, 0.35, 0.9);
-    outColor = vec4(t.rgb * vColor.rgb * a, a);
+    float a = clamp(mix(t.a, m.a, far), 0.35, 0.9);
+    outColor = vec4(mix(t.rgb, m.rgb, far) * vColor.rgb * a, a);
   }
 }`;
 // Free-camera meshes straight onto the canvas (camera.ts projection; BAKE_FS colours them as a bake does).
@@ -332,6 +343,7 @@ export class TileMapRenderer {
   private quadRect!: WebGLUniformLocation;
   private freeOffset!: WebGLUniformLocation; private freeFrac!: WebGLUniformLocation; private freeAxes!: WebGLUniformLocation;
   private freeScreen!: WebGLUniformLocation; private freePan!: WebGLUniformLocation; private freeDepth!: WebGLUniformLocation; private freePass!: WebGLUniformLocation;
+  private freeLodBias!: WebGLUniformLocation;
   /** Index buffer shared by every free-camera mesh (world-mesh.ts quadIndices), `quadFaces` quads long. */
   private quadIbo!: WebGLBuffer; private quadFaces = 0;
   /** Whole blocks of the view centre the free-camera meshes are drawn relative to this frame (FREE_VS uOffset). */
@@ -340,6 +352,9 @@ export class TileMapRenderer {
   /** The decoded atlas, kept to upload again after a lost WebGL context is restored. */
   private atlasImage: HTMLImageElement | null = null;
   private atlas: WebGLTexture | null = null;
+  /** Average colour of every atlas cell (from the first worker that could average the atlas), and its texture. */
+  private cellMeans: CellMeans | null = null;
+  private means: WebGLTexture | null = null;
   private fbo!: WebGLFramebuffer; private depth!: WebGLRenderbuffer; private depthSize = [0, 0];
   private maxTexture = 4096;
   private cam = { sx: 0, sy: 0, scale: 2 };
@@ -506,10 +521,12 @@ export class TileMapRenderer {
     this.quadRect = gl.getUniformLocation(this.quadProgram, "uRect")!;
     const free = this.freeProgram, at = (name: string) => gl.getUniformLocation(free, name)!;
     this.freeOffset = at("uOffset"); this.freeFrac = at("uFrac"); this.freeAxes = at("uAxes"); this.freeScreen = at("uScreen");
-    this.freePan = at("uPan"); this.freeDepth = at("uDepth"); this.freePass = at("uPass");
-    gl.useProgram(this.bakeProgram); gl.uniform1i(gl.getUniformLocation(this.bakeProgram, "uAtlas"), 0);
+    this.freePan = at("uPan"); this.freeDepth = at("uDepth"); this.freePass = at("uPass"); this.freeLodBias = at("uLodBias");
+    for (const program of [this.bakeProgram, free]) {
+      gl.useProgram(program);
+      gl.uniform1i(gl.getUniformLocation(program, "uAtlas"), 0); gl.uniform1i(gl.getUniformLocation(program, "uMean"), 1);
+    }
     gl.useProgram(this.quadProgram); gl.uniform1i(gl.getUniformLocation(this.quadProgram, "uTex"), 0);
-    gl.useProgram(free); gl.uniform1i(at("uAtlas"), 0);
     // Linked programs keep working without their shader objects.
     for (const program of [this.bakeProgram, this.quadProgram, this.freeProgram]) {
       for (const shader of gl.getAttachedShaders(program) ?? []) { gl.detachShader(program, shader); gl.deleteShader(shader); }
@@ -596,10 +613,39 @@ export class TileMapRenderer {
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.atlasImage!);
     gl.generateMipmap(gl.TEXTURE_2D);
-    // Cells have 1px padding: deeper mip levels would bleed neighbouring textures.
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 2);
+    // Cells are 18 texels apart (1px padding): level 1 keeps them 9 apart, but at level 2 (4.5) one texel
+    // on a side of every cell averages two cells, which drew a stripe of the neighbouring texture along
+    // block edges. Smaller blocks fade to the cell's average colour instead (BAKE_FS).
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 1);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    this.uploadMeans();
+  }
+
+  /** Uploads the atlas cells' average colours (once a worker sent them) and enables the shaders' fade. */
+  private uploadMeans() {
+    const gl = this.gl, means = this.cellMeans;
+    if (!means || !this.programsLinked || gl.isContextLost()) return;
+    if (this.means) gl.deleteTexture(this.means);
+    this.means = gl.createTexture()!;
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.means);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, means.columns, means.rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(means.pixels));
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.activeTexture(gl.TEXTURE0);
+    for (const program of [this.bakeProgram, this.freeProgram]) {
+      gl.useProgram(program);
+      gl.uniform1f(gl.getUniformLocation(program, "uCells"), means.cellsPerUv);
+    }
+  }
+
+  /** Binds the atlas (unit 0) and the cell averages (unit 1; the atlas until they arrive, unused then) for BAKE_FS. */
+  private bindAtlas() {
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.means ?? this.atlas);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.atlas);
   }
 
   /** Starts (or restarts, in the same slot) a mesh worker. */
@@ -1069,7 +1115,7 @@ export class TileMapRenderer {
     for (const pack of this.lodPacks.values()) if (pack.state === "done") pack.state = "listed";
     this.stats.textureBytes = 0; this.stats.meshBytes = 0; this.stats.worldBytes = 0; this.unbakedCount = 0;
     this.targetVerified.fill(false); this.depthSize = [0, 0];
-    this.programsLinked = false; this.atlas = null;
+    this.programsLinked = false; this.atlas = null; this.means = null;
     this.initGl();
     void this.finishGl().then(() => {
       if (this.destroyed || this.halted || this.gl.isContextLost()) return;
@@ -2099,7 +2145,11 @@ export class TileMapRenderer {
 
   private onWorker(slot: WorkerSlot, message: TileWorkerResponse) {
     if (this.destroyed) return;
-    if (message.type === "ready") { slot.ready = true; slot.images = message.images; this.pump(); this.requestFrame(); return; }
+    if (message.type === "ready") {
+      slot.ready = true; slot.images = message.images;
+      if (!this.cellMeans && message.means) { this.cellMeans = message.means; this.uploadMeans(); }
+      this.pump(); this.requestFrame(); return;
+    }
     if (message.type === "init-error") { this.halt(`블록 정보를 불러오지 못했습니다: ${message.message}`); return; }
     slot.busy = false;
     const lodRequest = this.lodRequests.get(message.id);
@@ -2419,7 +2469,7 @@ export class TileMapRenderer {
     const tex = this.createTarget(w, h, true);
     if (!tex) return;
     gl.useProgram(this.bakeProgram);
-    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.atlas);
+    this.bindAtlas();
     // Texel (0,0) is the screen-space top-left (x0/b, y0/b); rows are written bottom-up (sampled flipped).
     gl.uniform4f(this.bakeView, x0 / b, y0 / b, w / b, h / b);
     gl.uniform2f(this.bakeDepth, bounds.d0 - 1, bounds.d1 + 1);
@@ -2580,7 +2630,8 @@ export class TileMapRenderer {
     const { sx: camX, sy: camY } = this.drawnCamera();
     const halfW = Math.floor(width / 2), halfH = Math.floor(height / 2);
     const standIn = new Set(standIns);
-    if (standIns.length) this.setWorldUniforms(width, height, standIns, this.cam.sx - camX, this.cam.sy - camY);
+    // Stand-ins fade their textures as the bake they stand in for will (baked at tileBand, drawn at scale).
+    if (standIns.length) this.setWorldUniforms(width, height, standIns, this.cam.sx - camX, this.cam.sy - camY, Math.log2(scale / this.tileBand));
     gl.useProgram(this.quadProgram);
     gl.bindVertexArray(this.quadVao);
     gl.activeTexture(gl.TEXTURE0);
@@ -2647,13 +2698,15 @@ export class TileMapRenderer {
 
   /**
    * Sets the free program's view uniforms for this frame: the projection, the centre, `pan` screen units
-   * (a standard view's whole-pixel camera) and a depth range covering `tiles`' boxes.
+   * (a standard view's whole-pixel camera), a depth range covering `tiles`' boxes and the texture fade's
+   * `lodBias` (log2 of screen pixels per texel of the bake a stand-in replaces; 0 in a free view).
    */
-  private setWorldUniforms(width: number, height: number, tiles: Tile[], panX: number, panY: number) {
+  private setWorldUniforms(width: number, height: number, tiles: Tile[], panX: number, panY: number, lodBias = 0) {
     const gl = this.gl, a = this.axes, scale = this.cam.scale, [cx, cz] = this.centerWorld();
     const ix = Math.floor(cx), iz = Math.floor(cz);
     this.worldOrigin = [ix, iz];
     gl.useProgram(this.freeProgram);
+    gl.uniform1f(this.freeLodBias, lodBias);
     gl.uniform2f(this.freeFrac, cx - ix, cz - iz);
     gl.uniform4f(this.freeAxes, a.c, a.s, a.sp, a.k);
     gl.uniform4f(this.freeScreen, 2 * scale / width, 2 * scale / height, 2 * Math.floor(width / 2) / width - 1, 1 - 2 * Math.floor(height / 2) / height);
@@ -2678,7 +2731,7 @@ export class TileMapRenderer {
   private drawWorlds(tiles: Tile[]) {
     const gl = this.gl, [ix, iz] = this.worldOrigin;
     gl.useProgram(this.freeProgram);
-    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.atlas);
+    this.bindAtlas();
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LESS); gl.depthMask(true);
     gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); gl.disable(gl.BLEND);
     const draw = (tile: Tile, blended: boolean) => {
@@ -2886,6 +2939,7 @@ export class TileMapRenderer {
     for (const unit of this.units.values()) if (unit.tex) this.deleteTexture(unit.tex);
     const gl = this.gl;
     if (this.atlas) gl.deleteTexture(this.atlas);
+    if (this.means) gl.deleteTexture(this.means);
     gl.deleteFramebuffer(this.fbo); gl.deleteRenderbuffer(this.depth);
     gl.deleteVertexArray(this.quadVao); gl.deleteBuffer(this.quadBuffer); gl.deleteBuffer(this.quadIbo);
     gl.deleteProgram(this.bakeProgram); gl.deleteProgram(this.quadProgram); gl.deleteProgram(this.freeProgram);

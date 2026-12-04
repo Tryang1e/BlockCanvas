@@ -6,6 +6,7 @@
  * Biome tints blend with the neighbours' rims sent along; the tile's own rim goes back once.
  */
 import type { NeighbourRims, TileRim } from "./biome-colors";
+import { cellMeanTexels, type CellMeans } from "./cell-means";
 import { parseLodPack } from "./lod";
 import { MeshContext, buildTileMesh, computeCellColors, computeTileRim, decodeTile, rasterizeTile, type ClientRegistry, type TileImage, type TileMesh } from "./mesher";
 import { readPng, unfilterPng } from "./png";
@@ -24,8 +25,8 @@ export type TileWorkerRequest =
   | ({ type: "world" } & Omit<TileJob, "rotation">)
   | { type: "lod"; id: number; bytes: ArrayBuffer; rotation: Rotation; level: number; px: number; pz: number };
 export type TileWorkerResponse =
-  /** `images`: the atlas could be averaged here, so "image" requests are supported. */
-  | { type: "ready"; images: boolean }
+  /** `images`: the atlas could be averaged here, so "image" requests are supported; `means`: those averages as texels. */
+  | { type: "ready"; images: boolean; means: CellMeans | null }
   | { type: "init-error"; message: string }
   | { type: "mesh"; id: number; mesh: TileMesh; rim: TileRim | null; decodeMs: number; meshMs: number }
   | { type: "image"; id: number; image: TileImage; rim: TileRim | null; decodeMs: number; meshMs: number }
@@ -41,6 +42,7 @@ const scope = self as unknown as {
 
 let context: MeshContext | null = null;
 let cellColors: Float32Array | null = null;
+let means: CellMeans | null = null;
 let ready: Promise<void> | null = null;
 
 async function inflate(bytes: ArrayBuffer, encoding: string): Promise<ArrayBuffer> {
@@ -104,8 +106,12 @@ scope.onmessage = event => {
       const registry = JSON.parse(new TextDecoder().decode(bytes)) as ClientRegistry;
       context = new MeshContext(registry);
       cellColors = await loadCellColors(message.atlasUrl, registry);
+      means = cellColors ? cellMeanTexels(cellColors, registry) : null;
     })();
-    ready.then(() => scope.postMessage({ type: "ready", images: !!cellColors }), error => scope.postMessage({ type: "init-error", message: String(error) }));
+    ready.then(
+      () => scope.postMessage({ type: "ready", images: !!cellColors, means }, means ? [means.pixels] : []),
+      error => scope.postMessage({ type: "init-error", message: String(error) }),
+    );
     return;
   }
   if (message.type === "lod") {
