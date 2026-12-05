@@ -1,4 +1,4 @@
-import { listTileWorlds, mapTilesEnabled, tileJson, tileLimiter, tileNotFound, tileRateLimited, tileUnavailable, tileViewer } from "@/lib/map-tiles/server";
+import { listTileWorlds, mapShareToken, mapTilesEnabled, tileJson, tileLimiter, tileNotFound, tileRateLimited, tileUnavailable, tileViewer } from "@/lib/map-tiles/server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -11,7 +11,7 @@ export async function GET(request: Request) {
   try {
     const viewer = await tileViewer(request);
     if (!ticket.identify(viewer.key)) return tileRateLimited();
-    const worlds = await listTileWorlds();
+    const worlds = await listTileWorlds(mapShareToken(request));
     return tileJson({
       format: 1, tileBlocks: 64,
       worlds: worlds.map(world => ({

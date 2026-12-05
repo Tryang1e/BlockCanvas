@@ -45,6 +45,7 @@ import {
   Ticket,
   RefreshCw,
   Copy,
+  Link2,
   LogIn,
   Wifi,
   Search,
@@ -71,6 +72,7 @@ import Toast, { type ToastMsg } from "./Toast";
 import WorkspacePortal from "./WorkspacePortal";
 import WorkspaceDialog from "./SchematicDialog";
 import WorldActionDialog from "./WorldActionDialog";
+import WorldMapShareDialog from "./WorldMapShareDialog";
 import { useRevalidateOnFocus } from "./useRevalidateOnFocus";
 import { useWorkspaceJump } from "./useWorkspaceJump";
 import { recoverFromDeploySkew } from "@/lib/deploySkew";
@@ -1860,6 +1862,9 @@ function WorldDetail({
   if (detailTab === "map" && active && world.mvWorld && visitedMapWorld !== world.mvWorld) {
     setVisitedMapWorld(world.mvWorld);
   }
+  // 지도 링크 공유(소유자 전용·새 타일 지도일 때만): 링크를 받은 사람은 로그인 없이 지도만 둘러본다(WorldMapShareDialog).
+  const [mapShareOpen, setMapShareOpen] = useState(false);
+  const canShareMap = ownerControls && active && mapTiles && !!world.mvWorld;
   const [settingGroup, setSettingGroup] = useState<"gameplay" | "climate" | "space" | "rules">("climate");
   const detailJumpPending = useRef<"menu" | "quick" | null>(null);
   const jumpTo = useWorkspaceJump(workspaceActive);
@@ -2846,14 +2851,21 @@ function WorldDetail({
         <div className={worldDetailStyles.mapHeading}>
           <SectionLabel>월드 지도</SectionLabel>
           {world.mvWorld && (
-            <Link
-              href={`/map?${new URLSearchParams({ world: world.mvWorld, map: "surface", x: String(world.borderCenterX), y: "64", z: String(world.borderCenterZ), zoom: "3" })}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className={worldDetailStyles.mapLink}
-            >
-              전체 지도 <ArrowUpRight size={12} aria-hidden="true" />
-            </Link>
+            <span className="flex flex-wrap items-center gap-2">
+              {canShareMap && (
+                <button type="button" className={`${worldDetailStyles.mapLink} cursor-pointer`} disabled={!workspaceActive} onClick={() => setMapShareOpen(true)}>
+                  <Link2 size={12} aria-hidden="true" /> 링크 공유
+                </button>
+              )}
+              <Link
+                href={`/map?${new URLSearchParams({ world: world.mvWorld, map: "surface", x: String(world.borderCenterX), y: "64", z: String(world.borderCenterZ), zoom: "3" })}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={worldDetailStyles.mapLink}
+              >
+                전체 지도 <ArrowUpRight size={12} aria-hidden="true" />
+              </Link>
+            </span>
           )}
         </div>
         <div className={worldDetailStyles.mapViewport}>
@@ -2879,6 +2891,9 @@ function WorldDetail({
         )}
         </div>
       </section>
+      {canShareMap && workspaceActive && mapShareOpen && (
+        <WorldMapShareDialog worldId={world.id} worldName={world.name} suspended={!!world.exploreSuspended} onClose={() => setMapShareOpen(false)} />
+      )}
       <div className={worldDetailStyles.returnLink}>
         <button type="button" aria-controls={`${tabPrefix}-menu`} onClick={() => jumpTo(detailMenuRef.current)}><ChevronDown size={14} aria-hidden="true" /> 월드 메뉴로</button>
       </div>

@@ -11,6 +11,7 @@ import * as requestAbort from "../../src/lib/native-map/request-abort.ts";
 import * as serviceStatus from "../../src/lib/native-map/service-status.ts";
 import { signSession, verifySessionFull } from "../../src/lib/session.ts";
 import { sameMinecraftUuid } from "../../src/lib/minecraftUuid.ts";
+import * as mapShare from "../../src/lib/map-tiles/share.ts";
 
 process.env.SESSION_SECRET = "native-map-tests-synthetic-key-at-least-32-characters";
 const sources = {
@@ -25,12 +26,13 @@ const compiled = Object.fromEntries(Object.entries(sources).map(([key, file]) =>
   { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } },
 ).outputText]));
 
-type World = { mv_world: string; name: string; owner_id: string; status: string; explore_shared: boolean; explore_suspended: boolean; trusted_players: string | null; flags: string | null };
+type World = { id?: string; mv_world: string; name: string; owner_id: string; status: string; explore_shared: boolean; explore_suspended: boolean; trusted_players: string | null; flags: string | null };
 const row = (name: string, overrides: Partial<World> = {}): World => ({ mv_world: name, name, owner_id: "other", status: "active", explore_shared: false, explore_suspended: false, trusted_players: null, flags: null, ...overrides });
 const UUID = "01234567-89ab-cdef-0123-456789abcdef";
 type Catalog = {
   listNativeMapPrebuildSources(): Promise<{ name: string; directory: string }[]>;
   getAuthorizedMapWorld(name: string): Promise<{ name: string } | null>;
+  getSharedMapWorld(token: string): Promise<{ name: string; title: string; center: { x: number; y: number; z: number } } | null>;
   listNativeMapWorlds(): Promise<{ name: string; center: { x: number; y: number; z: number } }[]>;
   resolveNativeRegion(name: string, x: number, z: number): Promise<string | null>;
   parseRegionCoordinate(value: string): number | null;
@@ -46,7 +48,7 @@ async function harness(t: { after(fn: () => Promise<void>): void }) {
   });
   const profile = { id: "viewer-id", creator_name: "viewer", minecraft_uuid: UUID, token_version: 2 };
   const state = {
-    token: undefined as string | undefined, rows: [] as World[], fsReads: 0, renders: 0, tileState: "ready",
+    token: undefined as string | undefined, rows: [] as World[], shares: {} as Record<string, { world: string; owner: string }>, shareLookups: 0, fsReads: 0, renders: 0, tileState: "ready",
     terrainReads: 0, terrainState: "ready", terrainError: false,
     presence: { players: [] as { uuid: string; name: string; world: string; x: number; y: number; z: number }[], playersAvailable: false, updatedAt: null as number | null },
     environment: { worlds: [] as { name: string; time: number; storm: boolean; thunder: boolean }[], environmentAvailable: false, updatedAt: null as number | null },
@@ -54,6 +56,14 @@ async function harness(t: { after(fn: () => Promise<void>): void }) {
   const prisma = {
     profile: { findUnique: async () => profile },
     minecraftWorld: { findMany: async ({ where }: { where: { mv_world?: string | { not: null }; status: string } }) => state.rows.filter((world) => world.status === where.status && (typeof where.mv_world !== "string" || world.mv_world === where.mv_world)) },
+    // WorldMapShare: token -> the world and the owner who made the link; the world as the relation gives it (any status).
+    worldMapShare: {
+      findUnique: async ({ where }: { where: { token: string } }) => {
+        state.shareLookups++;
+        const share = state.shares[where.token], world = state.rows.find(entry => entry.id === share?.world);
+        return share && world ? { world_id: share.world, owner_id: share.owner, world: { mv_world: world.mv_world } } : null;
+      },
+    },
   };
   let auth: Record<string, unknown> = {}, catalog: Record<string, unknown> = {};
   function load(key: keyof typeof sources) {
@@ -69,6 +79,7 @@ async function harness(t: { after(fn: () => Promise<void>): void }) {
         if (specifier === "./roles" || specifier === "./authResult") return {};
         if (specifier === "@/lib/server-auth") return auth;
         if (specifier === "@/lib/minecraftUuid") return { sameMinecraftUuid };
+        if (specifier === "@/lib/map-tiles/share") return mapShare;
         if (specifier === "@/lib/mcServerDir") return { MC_SERVER_DIR: root };
         if (specifier === "@/lib/native-map/catalog") return catalog;
         if (specifier === "@/lib/native-map/request-admission") return mapAdmissionMock();
@@ -356,4 +367,37 @@ test("world environment is merged only into authorized worlds and removed after 
   h.state.environment = { environmentAvailable: false, updatedAt: 1, worlds: [] };
   const stale = await (await h.worlds.GET(new Request("https://example.invalid/api/map/worlds"))).json();
   assert.equal(stale.worlds.some((world: Record<string, unknown>) => "time" in world || "storm" in world || "thunder" in world), false);
+});
+
+test("a map share link opens its own world, by the rules that keep a folder to one world", async (t) => {
+  const h = await harness(t); // no session: someone who only has the link
+  const token = "A".repeat(31) + "b", other = "Z".repeat(32);
+  h.state.rows = [
+    row("w_linked", { id: "world-1", name: "링크 월드", flags: '{"borderCenterX":10,"borderCenterZ":-20}' }),
+    row("w_twice", { id: "world-2" }), row("w_twice", { id: "world-3" }),
+    row("w_gone", { id: "world-4", status: "archived" }),
+  ];
+  h.state.shares = { [token]: { world: "world-1", owner: "other" }, [other]: { world: "world-2", owner: "other" } };
+  const shared = await h.catalog.getSharedMapWorld(token);
+  assert.deepEqual(shared && { name: shared.name, title: shared.title, center: { ...shared.center } }, { name: "w_linked", title: "링크 월드", center: { x: 10, y: 64, z: -20 } });
+  assert.equal(await h.catalog.getAuthorizedMapWorld("w_linked"), null, "the link is no grant without it");
+  assert.equal(await h.catalog.getSharedMapWorld(other), null, "a folder two active worlds name opens to nobody");
+
+  // Given to someone else (the link was the old owner's), archived, suspended from sharing by staff, or a share
+  // left on another world under the same folder: closed.
+  h.state.rows[0].owner_id = "new owner";
+  assert.equal(await h.catalog.getSharedMapWorld(token), null, "transferred");
+  h.state.rows[0].owner_id = "other";
+  h.state.shares = { [token]: { world: "world-4", owner: "other" } };
+  assert.equal(await h.catalog.getSharedMapWorld(token), null, "archived");
+  h.state.rows.push(row("w_gone", { id: "world-5" })); // a new active world in that folder
+  assert.equal(await h.catalog.getSharedMapWorld(token), null, "the link was for the archived world, not this one");
+  h.state.shares = { [token]: { world: "world-1", owner: "other" } };
+  h.state.rows[0].explore_suspended = true;
+  assert.equal(await h.catalog.getSharedMapWorld(token), null, "suspended");
+
+  // Not a token: refused without a lookup.
+  const lookups = h.state.shareLookups;
+  for (const junk of ["", "short", token + "x", "A".repeat(31) + "/", "A".repeat(31) + "."]) assert.equal(await h.catalog.getSharedMapWorld(junk), null, junk);
+  assert.equal(h.state.shareLookups, lookups);
 });

@@ -115,3 +115,85 @@ test("a world running longer than --world-timeout-minutes is stopped and reporte
     if (existsSync(left)) assert.throws(() => process.kill(JSON.parse(readFileSync(left, "utf8")).pid, 0), "its holder is gone");
   } finally { await rm(env.base, { recursive: true, force: true }); }
 });
+
+/** What deleting a world for good leaves for the pass (src/lib/map-tiles/cleanup.ts): <tiles>/.removed/<world>. */
+async function tombstone(env, name, at = new Date()) {
+  await mkdir(path.join(env.tiles, ".removed"), { recursive: true });
+  await writeFile(path.join(env.tiles, ".removed", name), JSON.stringify({ at: at.toISOString() }));
+}
+/** The log lines without their run time (`seconds`), which varies. */
+const withoutTime = lines => lines.map(line => { const rest = { ...line }; delete rest.seconds; return rest; });
+
+test("the map of a world deleted for good goes at the next pass, and that world is no longer reported missing", async () => {
+  const env = await setup();
+  try {
+    await tombstone(env, "gone");
+    await tombstone(env, "client"); // never a world: the renderer's assets
+    await writeFile(path.join(env.tiles, "client", "client.json"), "{}");
+    const run = refresh(env, "--budget-minutes", "0");
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(withoutTime(run.lines), [{ pass: "done", worlds: 1, changed: 0, failed: 0, notStarted: ["a"], removed: ["gone"] }]);
+    assert.equal(existsSync(path.join(env.tiles, "gone")), false);
+    assert.equal(existsSync(path.join(env.tiles, ".removed", "gone")), false, "done with");
+    assert.equal(existsSync(path.join(env.tiles, "a", "manifest.json")), true);
+    assert.equal(existsSync(path.join(env.tiles, "client", "client.json")), true);
+  } finally { await rm(env.base, { recursive: true, force: true }); }
+});
+
+test("a pass with no world to extract still removes the maps of deleted worlds", async () => {
+  const env = await setup();
+  try {
+    await tombstone(env, "gone");
+    const run = refresh(env, "--worlds", "noregions");
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(withoutTime(run.lines), [{ pass: "done", worlds: 0, changed: 0, failed: 0, missing: ["noregions"], removed: ["gone"] }]);
+    assert.equal(existsSync(path.join(env.tiles, "gone")), false);
+  } finally { await rm(env.base, { recursive: true, force: true }); }
+});
+
+test("a map another run is writing is not pulled from under it: a later pass removes it", async () => {
+  const env = await setup();
+  try {
+    await tombstone(env, "gone");
+    const worldLock = path.join(env.tiles, "gone", ".map-world.lock");
+    await writeFile(worldLock, JSON.stringify({ token: "manual", pid: process.pid, startedAt: new Date().toISOString(), by: "map-extract" }));
+    const first = refresh(env, "--budget-minutes", "0");
+    assert.equal(first.status, 0, first.stderr);
+    assert.deepEqual(withoutTime(first.lines), [{ pass: "done", worlds: 1, changed: 0, failed: 0, notStarted: ["a"], removing: ["gone"] }]);
+    assert.equal(existsSync(path.join(env.tiles, "gone", "manifest.json")), true);
+    assert.equal(existsSync(path.join(env.tiles, ".removed", "gone")), true, "kept for the next pass");
+
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid; // that run has ended (its lock was left behind)
+    await writeFile(worldLock, JSON.stringify({ token: "manual", pid: dead, startedAt: new Date().toISOString(), by: "map-extract" }));
+    const second = refresh(env, "--budget-minutes", "0");
+    assert.equal(second.status, 0, second.stderr);
+    assert.deepEqual(withoutTime(second.lines), [{ pass: "done", worlds: 1, changed: 0, failed: 0, notStarted: ["a"], removed: ["gone"] }]);
+    assert.equal(existsSync(path.join(env.tiles, "gone")), false);
+  } finally { await rm(env.base, { recursive: true, force: true }); }
+});
+
+test("a deleted world's game folder that is still there is not mapped again; a world made after the deletion gets a new map", async () => {
+  const env = await setup();
+  try {
+    // "b" had a map, and its game folder (made by setup) is older than its deletion: the game server has not removed it yet.
+    await mkdir(path.join(env.tiles, "b"), { recursive: true });
+    await writeFile(path.join(env.tiles, "b", "manifest.json"), "{}");
+    await tombstone(env, "b");
+    const plan = refresh(env, "--dry-run", "--all").lines[0];
+    assert.deepEqual(plan.worlds, [{ name: "a", new: false }]);
+    assert.deepEqual(plan.removing, ["b"]);
+    const run = refresh(env, "--all", "--budget-minutes", "0");
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(withoutTime(run.lines), [{ pass: "done", worlds: 1, changed: 0, failed: 0, notStarted: ["a"], missing: ["gone"], removing: ["b"] }]);
+    assert.equal(existsSync(path.join(env.tiles, "b")), false, "its map goes all the same");
+    assert.equal(existsSync(path.join(env.tiles, ".removed", "b")), true, "kept until its game folder goes");
+
+    // Deleted before its game folder was made: a new world under the same name.
+    await tombstone(env, "b", new Date(Date.now() - 10 * 60_000));
+    assert.deepEqual(refresh(env, "--dry-run", "--all").lines[0].worlds, [{ name: "a", new: false }, { name: "b", new: true }]);
+    const again = refresh(env, "--all", "--budget-minutes", "0");
+    assert.equal(again.status, 0, again.stderr);
+    assert.deepEqual(withoutTime(again.lines), [{ pass: "done", worlds: 2, changed: 0, failed: 0, notStarted: ["a", "b"], missing: ["gone"], removed: ["b"] }]);
+    assert.equal(existsSync(path.join(env.tiles, ".removed", "b")), false);
+  } finally { await rm(env.base, { recursive: true, force: true }); }
+});

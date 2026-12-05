@@ -17,10 +17,16 @@
 // as "warn" (their regions are tried again; the pass still succeeds); a world another run is extracting
 // or baking right now is "busy".
 //
+// Worlds deleted for good: deleting one (src/lib/map-tiles/cleanup.ts) removes its map and leaves a
+// tombstone, <tiles root>/.removed/<world>. Each pass removes the map of every tombstoned world again, under
+// its world lock (a map another run is writing waits for a later pass: "removing"), then drops the
+// tombstone ("removed"). While the deleted world's own game folder is still there it is not mapped again
+// and its tombstone stays; a game folder made after the deletion is a new world and gets a new map.
+//
 //   node scripts/map-refresh.mjs [--all | --worlds a,b] [--threads n] [--budget-minutes n] [--world-timeout-minutes n]
 //        [--root tiles dir] [--worlds-dir dir] [--log file] [--verbose] [--dry-run]
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -82,20 +88,38 @@ const subdirs = dir => { try { return readdirSync(dir, { withFileTypes: true }).
 const mtime = file => { try { return statSync(file).mtimeMs; } catch { return 0; } };
 const regionFiles = name => { try { return readdirSync(path.join(sourceDir(name), "region")).filter(f => f.endsWith(".mca")).length; } catch { return 0; } };
 
+// Worlds deleted for good (src/lib/map-tiles/cleanup.ts): their maps go this pass (below, under the pass lock).
+const NOT_WORLDS = new Set(["client"]); // beside the worlds in the tiles root: the renderer's assets
+const tombstonesDir = path.join(tilesRoot, ".removed"), tombstoneOf = name => path.join(tombstonesDir, name);
+const tombstones = (() => {
+  try { return readdirSync(tombstonesDir, { withFileTypes: true }).filter(d => d.isFile() && SERVABLE.test(d.name) && !NOT_WORLDS.has(d.name)).map(d => d.name).sort(); }
+  catch { return []; }
+})();
+/** When the world was deleted: the tombstone's time, else when the tombstone was written. */
+const deletedAt = name => {
+  try { const at = Date.parse(JSON.parse(readFileSync(tombstoneOf(name), "utf8")).at); if (Number.isFinite(at)) return at; } catch { /* unreadable */ }
+  return mtime(tombstoneOf(name));
+};
+/** Deleted worlds whose own game folder is still there (made before the deletion): not mapped again until it goes. */
+const notYetGone = new Set(tombstones.filter(name => {
+  try { const folder = statSync(sourceDir(name)); return (folder.birthtimeMs || folder.mtimeMs) <= deletedAt(name); } catch { return false; }
+}));
+
 let candidates = opt("worlds")?.split(",").map(name => name.trim()).filter(Boolean);
 if (!candidates) {
   const mapped = subdirs(tilesRoot).filter(isMapped).sort((a, b) => mtime(manifestOf(a)) - mtime(manifestOf(b)));
   const unmapped = flag("all") ? subdirs(worldsDir).filter(name => !isMapped(name) && hasRegions(name)).map(name => [name, regionFiles(name)]).sort((a, b) => a[1] - b[1]).map(([name]) => name) : [];
   candidates = [...mapped, ...unmapped];
 }
-/** Mapped worlds whose folder is gone, and requested names without a world folder (or not servable). */
-const missing = candidates.filter(name => !hasRegions(name));
-const worlds = candidates.filter(name => hasRegions(name)).map(name => ({ name, new: !isMapped(name) }));
-if (flag("dry-run")) { console.log(JSON.stringify({ tilesRoot, worldsDir, worlds, missing })); process.exit(0); }
+/** Mapped worlds whose folder is gone, and requested names without a world folder (or not servable); not the deleted ones. */
+const missing = candidates.filter(name => !hasRegions(name) && !tombstones.includes(name));
+// A deleted world made again under its name starts over: its old map goes first.
+let worlds = candidates.filter(name => hasRegions(name) && !notYetGone.has(name)).map(name => ({ name, new: !isMapped(name) || tombstones.includes(name) }));
+if (flag("dry-run")) { console.log(JSON.stringify({ tilesRoot, worldsDir, worlds, missing, ...(tombstones.length ? { removing: tombstones } : {}) })); process.exit(0); }
 
 const passStarted = performance.now();
 const seconds = since => +((performance.now() - since) / 1000).toFixed(1);
-if (!worlds.length) { log({ pass: "done", worlds: 0, ...(missing.length ? { missing } : {}), seconds: seconds(passStarted) }); process.exit(0); }
+if (!worlds.length && !tombstones.length) { log({ pass: "done", worlds: 0, ...(missing.length ? { missing } : {}), seconds: seconds(passStarted) }); process.exit(0); }
 
 // ---- one pass at a time (a holder that died stops touching the lock and is replaced after 2 minutes)
 mkdirSync(tilesRoot, { recursive: true });
@@ -108,6 +132,27 @@ if (lock.busy) {
   log({ pass: "busy", holder: lock.busy.pid ?? "unknown" });
   process.exit(0);
 }
+
+// ---- the maps of worlds deleted for good, removed under their world lock: never from under an extraction or bake
+const removed = [], removing = [];
+for (const name of tombstones) {
+  try {
+    const folder = path.join(tilesRoot, name);
+    if (existsSync(folder)) {
+      const worldLock = takeLock(path.join(folder, ".map-world.lock"), { by: "map-refresh", removing: true });
+      if (worldLock.busy) { removing.push(name); continue; } // another run is writing it: a later pass
+      try { rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
+      finally { worldLock.release(); } // gone with the folder (this stops its heartbeat), or left for a later pass
+    }
+    if (notYetGone.has(name)) { removing.push(name); continue; } // kept until the game folder goes
+    rmSync(tombstoneOf(name), { force: true });
+    removed.push(name);
+  } catch (error) { // a file held open, say: the tombstone stays for a later pass
+    log({ world: name, status: "remove-failed", error: error.message });
+    removing.push(name);
+  }
+}
+worlds = worlds.filter(world => !removing.includes(world.name)); // a new world whose old map is still there: next pass
 
 // ---- the pass
 /**
@@ -170,6 +215,7 @@ for (const world of worlds) {
 }
 log({
   pass: "done", worlds: worlds.length, changed, failed, ...(warned ? { warned } : {}), ...(busy.length ? { busy } : {}),
-  ...(notStarted.length ? { notStarted } : {}), ...(missing.length ? { missing } : {}), seconds: seconds(passStarted),
+  ...(notStarted.length ? { notStarted } : {}), ...(missing.length ? { missing } : {}), ...(removed.length ? { removed } : {}),
+  ...(removing.length ? { removing } : {}), seconds: seconds(passStarted),
 });
 process.exitCode = failed ? 1 : 0;

@@ -9,23 +9,27 @@ import { FREE_TURN_HINT, MapMoveButtons, mapButtonClass, mapProgress, useMapFull
  * A world's map in the build dashboard's world detail on the tile renderer (BLOCKCANVAS_MAP_TILES=1), in place
  * of the Dynmap frame. The tile API decides who may read the world (owner, invited members, or anyone while it
  * is explore-shared) and lists it only once it has tiles; until then `fallback` (the Dynmap map) or a notice
- * stands in. It opens at the world border's centre and keeps its view across tab switches.
+ * stands in. It opens at the world border's centre and keeps its view across tab switches. The share page
+ * (src/app/map/s/[token]) shows it too, with the link's token as `share`.
  */
-export default function TileWorldMap({ world, x, z, title = "월드 지도", className = "h-[460px]", active = true, fallback = null }: {
+export default function TileWorldMap({ world, x, z, title = "월드 지도", className = "h-[460px]", frameClassName = "", active = true, fallback = null, share = null }: {
   /** The world's folder name (mv_world). */
   world: string;
   /** Where the map opens (the world border's centre); without, the centre the tile list gives. */
   x?: number; z?: number;
-  title?: string; className?: string; active?: boolean;
+  /** `className` sizes the map itself; `frameClassName` its outer frame (e.g. h-full with an h-full map, to fill a page). */
+  title?: string; className?: string; frameClassName?: string; active?: boolean;
   /** Shown instead of the map when the tile list does not have this world (no tiles yet, or not readable). */
   fallback?: ReactNode;
+  /** A share link's token: the map's requests carry it (anyone with the link may look around). */
+  share?: string | null;
 }) {
   const holderRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<RendererHandle | null>(null);
   const start = useRef({ x, z });
   const [attempt, setAttempt] = useState(0);
-  const { worlds, failed } = useTileWorldList(active, attempt);
+  const { worlds, failed } = useTileWorldList(active, attempt, share);
   const { notice, toggle: toggleFullscreen } = useMapFullscreen(holderRef);
   const tileWorld = worlds?.find(entry => entry.name === world) ?? null;
 
@@ -35,7 +39,7 @@ export default function TileWorldMap({ world, x, z, title = "월드 지도", cla
     const { x: startX, z: startZ } = start.current;
     if (!restored && startX !== undefined && startZ !== undefined) rendererRef.current?.renderer.centerOn(startX, startZ);
   }, []);
-  const { status, error } = useTileRenderer({ canvasRef, rendererRef, world: tileWorld, active, attempt, onCreated });
+  const { status, error } = useTileRenderer({ canvasRef, rendererRef, world: tileWorld, active, attempt, share, onCreated });
 
   if (worlds && !tileWorld && fallback) return <>{fallback}</>;
 
@@ -54,7 +58,7 @@ export default function TileWorldMap({ world, x, z, title = "월드 지도", cla
     : !tileWorld ? "이 월드의 지도는 아직 만들어지지 않았습니다."
     : error || status?.message || "";
 
-  return <div className="overflow-hidden rounded-2xl border border-neutral-200 bg-white">
+  return <div className={`overflow-hidden rounded-2xl border border-neutral-200 bg-white${frameClassName ? ` ${frameClassName}` : ""}`}>
     <div ref={holderRef} className={`relative flex flex-col overflow-hidden bg-neutral-100 ${className}`} data-lenis-prevent>
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-neutral-200 bg-white px-3 py-2" role="group" aria-label="지도 도구" data-map-toolbar>
         <span className="mr-auto truncate text-xs font-semibold text-neutral-600">{title}</span>

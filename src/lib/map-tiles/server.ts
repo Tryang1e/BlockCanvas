@@ -11,10 +11,12 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { gzip } from "node:zlib";
-import { getAuthorizedMapWorld, isPublicMapWorld, listAuthorizedMapWorlds } from "@/lib/native-map/catalog";
+import { getAuthorizedMapWorld, getSharedMapWorld, isPublicMapWorld, listAuthorizedMapWorlds } from "@/lib/native-map/catalog";
 import { mapViewer } from "@/lib/native-map/qos-viewer";
 import { openDownloadSession } from "@/lib/uploadThrottle";
 import { TilePackStore, type TileEncoding, type WorldTiles } from "./pack-store";
+import { mapTilesRoot } from "./root";
+import { MAP_SHARE_HEADER, isMapShareToken } from "./share";
 import { TileRequestLimiter } from "./limiter";
 
 /**
@@ -44,9 +46,7 @@ export function mapTilesEnabled(): boolean {
   return process.env.BLOCKCANVAS_MAP_TILES === "1";
 }
 
-export function mapTilesRoot(): string {
-  return path.resolve(process.env.BLOCKCANVAS_MAP_TILES_DIR || path.join(process.cwd(), ".blockcanvas-map-cache", "tiles-v1"));
-}
+export { mapTilesRoot };
 
 type Cached<T> = { value: T; expires: number };
 type Globals = {
@@ -118,17 +118,29 @@ export async function tileViewer(request: Request): Promise<TileViewer> {
   return value;
 }
 
+/** The share link token the request carries (a shared map's requests send it in MAP_SHARE_HEADER), or null. */
+export function mapShareToken(request: Request): string | null {
+  const value = request.headers.get(MAP_SHARE_HEADER);
+  return isMapShareToken(value) ? value : null;
+}
+
 /**
- * Access level for one world, or null (callers answer 404 so private names do not leak).
- * Decisions are cached for a few seconds per session so a burst of tile requests does not hit the
- * database each time; revocation therefore applies within ALLOW_TTL_MS.
+ * Access level for one world, or null (callers answer 404 so private names do not leak). A map share link
+ * (its token in MAP_SHARE_HEADER) opens its own world to anyone, besides what the session may read.
+ * Decisions are cached for a few seconds per session and link so a burst of tile requests does not hit
+ * the database each time; revocation (and a link turned off) therefore applies within ALLOW_TTL_MS.
  */
 export async function tileWorldAccess(request: Request, world: string): Promise<TileAccess | null> {
   if (isPublicMapWorld(world)) return "public";
-  const decide = async (): Promise<TileAccess | null> => (await getAuthorizedMapWorld(world)) ? "private" : null;
+  const share = mapShareToken(request);
+  const decide = async (): Promise<TileAccess | null> => {
+    if (share && (await getSharedMapWorld(share))?.name === world) return "private";
+    return (await getAuthorizedMapWorld(world)) ? "private" : null;
+  };
   const { key: session, cacheable } = sessionKey(request);
   if (!cacheable) return decide();
-  const key = `${session ?? "guest"}|${world}`;
+  const link = share ? createHash("sha256").update(share).digest("base64url") : "-";
+  const key = `${session ?? "guest"}|${link}|${world}`;
   const now = Date.now(), hit = caches.access.get(key);
   if (hit && hit.expires > now) return hit.value;
   const value = await decide();
@@ -138,10 +150,13 @@ export async function tileWorldAccess(request: Request, world: string): Promise<
 
 export type TileWorldListing = WorldTiles & { title: string; public: boolean; center: { x: number; y: number; z: number } };
 
-/** Worlds the viewer may read that also have extracted tiles. */
-export async function listTileWorlds(): Promise<TileWorldListing[]> {
+/** Worlds the viewer may read that also have extracted tiles; with a share link's token, its world too. */
+export async function listTileWorlds(share: string | null = null): Promise<TileWorldListing[]> {
   const store = tileStore(), result: TileWorldListing[] = [];
-  for (const world of await listAuthorizedMapWorlds()) {
+  const worlds = await listAuthorizedMapWorlds();
+  const shared = share ? await getSharedMapWorld(share) : null;
+  if (shared && !worlds.some(world => world.name === shared.name)) worlds.push(shared);
+  for (const world of worlds) {
     try {
       const tiles = await store.world(world.name);
       if (tiles) result.push({ ...tiles, title: world.title, public: isPublicMapWorld(world.name), center: world.center });

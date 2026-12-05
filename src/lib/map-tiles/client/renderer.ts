@@ -82,6 +82,8 @@ export type RendererStatus = {
 export type MapView = { sx: number; sy: number; scale: number; rotation: Rotation; yaw: number; pitch: number; width: number; height: number; dpr: number };
 type Options = {
   canvas: HTMLCanvasElement; world: MapWorldInfo; apiBase?: string; onStatus?: (status: RendererStatus) => void;
+  /** Sent with every request for the world's data: a share link's token (MAP_SHARE_HEADER, src/lib/map-tiles/share.ts). */
+  headers?: Record<string, string>;
   /** Called in the frame that first draws a changed view (pan, zoom, rotation, canvas size), after drawing it. */
   onView?: (view: MapView) => void;
 };
@@ -359,6 +361,8 @@ export class TileMapRenderer {
   private readonly gl: WebGL2RenderingContext;
   private readonly world: MapWorldInfo;
   private readonly api: string;
+  /** Sent with every request for this world's data (a share link's token: MAP_SHARE_HEADER). */
+  private readonly headers: Record<string, string> | undefined;
   private readonly onStatus?: (status: RendererStatus) => void;
   private readonly onView?: (view: MapView) => void;
   /** The view last given to onView, so an unchanged frame does not call it again. */
@@ -481,6 +485,8 @@ export class TileMapRenderer {
   private halted = false;
   /** The WebGL context is lost: frames and GPU uploads pause until it is restored. */
   private contextLost = false;
+  /** No frames while the canvas is hidden (pause/resume). */
+  private paused = false;
   /** Aborts the start-up requests with the renderer. */
   private readonly aborter = new AbortController();
   /** Every download in flight (aborted on destroy/halt; some also once unwanted, see cancelUnwanted). */
@@ -506,6 +512,7 @@ export class TileMapRenderer {
     this.canvas = options.canvas; this.world = options.world; this.onStatus = options.onStatus; this.onView = options.onView;
     this.worldTop = typeof options.world.top === "number" && Number.isFinite(options.world.top) ? options.world.top : null;
     this.api = options.apiBase ?? "/api/map-tiles";
+    this.headers = options.headers;
     const gl = this.canvas.getContext("webgl2", { antialias: false, premultipliedAlpha: true, alpha: false });
     if (!gl) throw new Error("WebGL2를 사용할 수 없는 브라우저입니다.");
     this.gl = gl;
@@ -1191,7 +1198,25 @@ export class TileMapRenderer {
 
   // ------------------------------------------------------------------ frame loop
   private requestFrame() {
-    if (!this.raf && !this.destroyed && !this.halted && !this.contextLost) this.raf = requestAnimationFrame(() => { this.raf = 0; this.tick(); });
+    if (!this.raf && !this.destroyed && !this.halted && !this.contextLost && !this.paused) this.raf = requestAnimationFrame(() => { this.raf = 0; this.tick(); });
+  }
+
+  /**
+   * Stops drawing while the canvas is hidden (a dashboard tab switched away): a hidden canvas has no size,
+   * and a frame drawn at it would drop what the view had. Downloads already under way finish; resume()
+   * draws the view again as it was.
+   */
+  pause() {
+    if (this.paused || this.destroyed) return;
+    this.paused = true;
+    if (this.raf) { cancelAnimationFrame(this.raf); this.raf = 0; }
+  }
+
+  resume() {
+    if (!this.paused || this.destroyed) return;
+    this.paused = false;
+    this.visibleKey = ""; this.queueBuiltAt = -Infinity; // the canvas may have another size now
+    this.pump(); this.requestFrame();
   }
 
   private tick() {
@@ -1540,7 +1565,7 @@ export class TileMapRenderer {
     this.indexLoading++;
     const x0 = bx * INDEX_BLOCK, z0 = bz * INDEX_BLOCK, download = this.startDownload();
     let failed: Response | null = null;
-    void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/tiles?x0=${x0}&z0=${z0}&x1=${x0 + INDEX_BLOCK - 1}&z1=${z0 + INDEX_BLOCK - 1}`, { signal: download.signal })
+    void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/tiles?x0=${x0}&z0=${z0}&x1=${x0 + INDEX_BLOCK - 1}&z1=${z0 + INDEX_BLOCK - 1}`, { signal: download.signal, headers: this.headers })
       .then(async response => {
         if (response.status === 404) { this.halt("이 월드를 볼 수 없습니다. 지워졌거나 볼 권한이 없어졌습니다."); return; }
         if (response.status === 429 || response.status === 503) { this.refused(response); state.retryAt = this.busyUntil; return; }
@@ -1787,7 +1812,7 @@ export class TileMapRenderer {
     // A pack is up to a few MiB: cancelled once none of its tiles has been wanted for a while (the view moved on).
     const download = this.startDownload(() => members.some(tile => this.wantedNow(tile)));
     let failed: Response | null = null;
-    void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/region/${region.rx}/${region.rz}?v=${region.version}`, { signal: download.signal })
+    void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/region/${region.rx}/${region.rz}?v=${region.version}`, { signal: download.signal, headers: this.headers })
       .then(async response => {
         if (response.status === 409) {
           // The pack changed since the index answered: retry with the current version (a few times at most).
@@ -1843,7 +1868,7 @@ export class TileMapRenderer {
     this.fetches++; tile.fetching = true;
     const download = this.startDownload();
     let failed: Response | null = null;
-    void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/${tile.tx}/${tile.tz}?v=${tile.hash}`, { signal: download.signal })
+    void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/${tile.tx}/${tile.tz}?v=${tile.hash}`, { signal: download.signal, headers: this.headers })
       .then(async response => {
         if (response.status === 409) {
           const body = await response.json() as { hash?: unknown };
@@ -1908,7 +1933,7 @@ export class TileMapRenderer {
     const x0 = bx * LOD_INDEX_BLOCK, z0 = bz * LOD_INDEX_BLOCK, x1 = x0 + LOD_INDEX_BLOCK - 1, z1 = z0 + LOD_INDEX_BLOCK - 1;
     const download = this.startDownload();
     let failed: Response | null = null;
-    void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/lod?r=${rotation}&l=${level}&x0=${x0}&z0=${z0}&x1=${x1}&z1=${z1}`, { signal: download.signal })
+    void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/lod?r=${rotation}&l=${level}&x0=${x0}&z0=${z0}&x1=${x1}&z1=${z1}`, { signal: download.signal, headers: this.headers })
       .then(async response => {
         // No bake for this world (the index only answers 404 then): the client's own path from now on.
         if (response.status === 404) { this.answered(); this.disableLod(); return; }
@@ -2013,7 +2038,7 @@ export class TileMapRenderer {
     // A merged view's pack is cancelled once the view moved on; level-0 packs serve tiles, which decide themselves.
     const download = this.startDownload(pack.level > 0 ? () => pack.wantedAt === this.frame && this.lodPacks.get(pack.key) === pack : undefined);
     let failed: Response | null = null;
-    void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/lod/${pack.rotation}/${pack.level}/${pack.px}/${pack.pz}?v=${pack.version}`, { signal: download.signal })
+    void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/lod/${pack.rotation}/${pack.level}/${pack.px}/${pack.pz}?v=${pack.version}`, { signal: download.signal, headers: this.headers })
       .then(async response => {
         if (response.status === 409) {
           // Baked again since the index answered: take the current version (its index entry follows on the next refresh).

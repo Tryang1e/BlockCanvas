@@ -5,6 +5,7 @@ import {friendlyImportError,minecraftImportFailure} from "@/lib/worldImportError
 import { isWorldImportInspection, type WorldImportInspection, type WorldImportSelection } from "@/lib/worldImportInspection";
 import { activeMcServerIds, mcServerUrl, type McServerId } from "@/lib/mcServers";
 import { findPlayerServer, findPlayerByUuid } from "@/lib/presence";
+import { removeWorldMapFiles } from "@/lib/map-tiles/cleanup";
 
 // 멀티서버(Velocity): 웹→게임 푸시는 서버 레지스트리(lib/mcServers)를 통해 나간다.
 //  - 플롯/월드/경제 등 "메인 전용" 기능은 기존처럼 sendToMinecraft(=main) 사용.
@@ -832,7 +833,8 @@ export async function exportMinecraftWorldVersion(
   };
 }
 
-/** 월드를 서버에서 제거한다(언로드 + 폴더 삭제). (BlockCanvasLink /api/world/delete) */
+/** 월드를 서버에서 제거한다(언로드 + 폴더 삭제). (BlockCanvasLink /api/world/delete)
+ *  영구 삭제(preserveSettings=false)면 그 월드의 웹 지도 파일(타일·LOD)도 지운다. 아카이브는 복구에 대비해 남긴다. */
 export async function deleteMinecraftWorld(
   folder: string,
   preserveSettings: boolean = false
@@ -842,6 +844,12 @@ export async function deleteMinecraftWorld(
     let error = res.message;
     try { const p = JSON.parse(res.message); if (p?.error) error = p.error; } catch { /* plain */ }
     return { success: false, status: res.status, error };
+  }
+  if (!preserveSettings) {
+    // 지도 정리 실패는 삭제 결과를 바꾸지 않는다: DB 에서 빠진 월드의 지도는 타일 API 가 아무에게도 주지 않는다.
+    try { await removeWorldMapFiles(folder); } catch (error) {
+      console.warn("[minecraft] 지도 파일 정리 실패:", folder, error instanceof Error ? error.message : String(error));
+    }
   }
   return { success: true, status: res.status };
 }
