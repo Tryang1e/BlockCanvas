@@ -4,6 +4,8 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { unlinkDiscord } from "@/app/actions/discord";
 import { roleLabel } from "@/lib/roles";
+import { MINECRAFT_LINK_HINT } from "@/lib/minecraftLinkHelp";
+import { MinecraftLinkFaq } from "@/components/auth/MinecraftLinkHelp";
 
 interface Props {
   creatorName: string;
@@ -15,6 +17,13 @@ interface Props {
   discordConfigured: boolean;
   minecraftConnectHref: string;
   minecraftConfigured: boolean;
+  /** 이메일 로그인(없으면 null) — 추가는 대시보드 연동 화면의 기존 기능으로 보낸다. */
+  email: string | null;
+  emailAddHref: string;
+  /** Discord 로 가입해 이메일·비밀번호가 없는 계정 — 이메일은 선택, Discord 해제 불가(로그인 수단이 사라짐). */
+  discordOnly: boolean;
+  /** 일반 회원이 건축 권한까지 남은 것(다 했으면 null). */
+  buildTodo: string[] | null;
 }
 
 export default function HubConnections(props: Props) {
@@ -67,7 +76,7 @@ export default function HubConnections(props: Props) {
         connectHref="/api/auth/discord/start"
         configured={props.discordConfigured}
         busy={busy === "discord"}
-        onDisconnect={disconnectDiscord}
+        onDisconnect={props.discordOnly ? undefined : disconnectDiscord}
       />
 
       {/* 마인크래프트 — Microsoft 정품 로그인으로 연동(미설정 시 안내). 해제는 대시보드에서. */}
@@ -81,6 +90,31 @@ export default function HubConnections(props: Props) {
         note="설정 필요"
         busy={false}
       />
+      {!props.minecraft && props.minecraftConfigured && (
+        <div className="px-1 space-y-1.5">
+          <p className="text-[11px] text-neutral-400">{MINECRAFT_LINK_HINT}</p>
+          <MinecraftLinkFaq />
+        </div>
+      )}
+
+      {/* 이메일 로그인 — Discord 가입은 선택, 이메일 가입은 이미 있음 */}
+      <ConnectionCard
+        name="이메일"
+        color="#262626"
+        connected={!!props.email}
+        label={props.email}
+        connectHref={props.emailAddHref}
+        configured
+        connectLabel="추가"
+        emptySub={props.discordOnly ? "선택 — 지금은 Discord로 로그인해요" : "없음"}
+        busy={false}
+      />
+
+      {props.buildTodo && props.buildTodo.length > 0 && (
+        <p className="text-[11px] text-neutral-500 text-center pt-1">
+          건축하려면 남은 것: <b className="font-bold text-neutral-700">{props.buildTodo.join(" · ")}</b>
+        </p>
+      )}
 
       <div className="text-center pt-3">
         <a
@@ -134,6 +168,8 @@ function ConnectionCard({
   note,
   busy,
   onDisconnect,
+  connectLabel = "연결",
+  emptySub = "연결 안 됨",
 }: {
   name: string;
   color: string;
@@ -144,9 +180,11 @@ function ConnectionCard({
   note?: string;
   busy: boolean;
   onDisconnect?: () => void;
+  connectLabel?: string;
+  emptySub?: string;
 }) {
   return (
-    <CardShell name={name} color={color} sub={connected ? label || "연결됨" : "연결 안 됨"}>
+    <CardShell name={name} color={color} sub={connected ? label || "연결됨" : emptySub}>
       {connected ? (
         onDisconnect ? (
           <button
@@ -165,7 +203,7 @@ function ConnectionCard({
           className="text-xs px-3.5 py-2 rounded-xl text-white font-bold hover:opacity-90 transition-opacity whitespace-nowrap"
           style={{ backgroundColor: color }}
         >
-          연결
+          {connectLabel}
         </a>
       ) : (
         <span className="text-[10px] text-neutral-400 whitespace-nowrap">{note || "설정 필요"}</span>

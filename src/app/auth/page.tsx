@@ -1,10 +1,15 @@
 import { cookies, headers } from "next/headers";
 import Image from "next/image";
-import { prisma } from "@/lib/prisma";
 import { verifySession } from "@/lib/session";
+import { sessionProfile } from "@/lib/server-auth";
 import { isDiscordOAuthConfigured } from "@/lib/discordOAuth";
 import { isOAuthConfigured as isMinecraftOAuthConfigured } from "@/lib/minecraftOAuth";
+import { DISCORD_SIGNUP_COOKIE, decodePendingDiscordSignup, suggestDiscordNickname } from "@/lib/discordSignup";
+import { isDiscordOnlyAccount, verificationSteps } from "@/lib/roles";
 import HubConnections from "@/components/auth/HubConnections";
+import DiscordIcon from "@/components/auth/DiscordIcon";
+import DiscordSignupForm from "@/components/auth/DiscordSignupForm";
+import { MinecraftLinkHelpCard } from "@/components/auth/MinecraftLinkHelp";
 
 export const dynamic = "force-dynamic";
 
@@ -17,15 +22,23 @@ function hubErrorText(code: string): string {
     case "discord_not_configured":
       return "Discord 로그인이 아직 설정되지 않았습니다.";
     case "not_guild_member":
-      return "먼저 Discord 서버에 참여한 뒤 연동해 주세요.";
+      return "먼저 Discord 서버에 참여한 뒤 다시 시도해 주세요.";
     case "guild_check_failed":
       return "Discord 서버 참여 확인에 실패했습니다. 잠시 후 다시 시도해 주세요.";
+    case "signup_closed":
+      return "현재 회원가입을 받고 있지 않습니다.";
+    case "staff_2fa_required":
+      return "관리자·매니저 계정은 2단계 인증을 켠 뒤에 Discord로 로그인할 수 있어요. 지금은 이메일로 로그인해 주세요.";
+    case "staff_2fa_required_no_email":
+      return "관리자·매니저 계정은 2단계 인증을 켠 뒤에 Discord로 로그인할 수 있어요. 이 계정은 이메일 로그인이 없어 지금은 로그인할 수 없으니 운영진에게 문의해 주세요.";
+    case "discord_ambiguous":
+      return "이 Discord 계정이 여러 계정에 연결돼 있어 Discord로 로그인할 수 없어요. 이메일로 로그인하거나 운영진에게 문의해 주세요.";
+    case "access_denied":
+      return "Discord 로그인을 취소했어요.";
     default:
-      try {
-        return decodeURIComponent(code);
-      } catch {
-        return "오류가 발생했습니다.";
-      }
+      // 콜백이 encodeURIComponent 로 한 번 실어 보낸 문구 — searchParams 는 이미 풀린 값이라 그대로 쓴다.
+      // (다시 풀면 정지 사유의 "100%" 같은 % 에서 URIError 가 나 정지 안내가 사라진다.)
+      return code;
   }
 }
 
@@ -71,14 +84,19 @@ export default async function AuthHubPage({
 }) {
   const sp = await searchParams;
   const cookieStore = await cookies();
-  const creatorName = verifySession(cookieStore.get("session")?.value);
-  const profile = creatorName
-    ? await prisma.profile.findUnique({ where: { creator_name: creatorName.toLowerCase() } })
-    : null;
+  // 대시보드·액션과 같은 판정(서명·만료 + token_version 대조) — 다른 곳에서 비밀번호를 바꿔 해지된 세션은
+  // 로그아웃 화면을 본다(전에는 옛 계정 화면이 보이고 Discord "연결"이 조용히 아무 일도 안 했다).
+  const profile = await sessionProfile();
 
-  const connectedMsg = sp.connected
+  const connectedMsg = sp.mc_linked === "1"
+    ? "마인크래프트 연결 완료"
+    : sp.connected
     ? sp.connected === "discord"
       ? "Discord 연결 완료"
+      : sp.connected === "login"
+        ? "Discord로 로그인했어요."
+      : sp.connected === "signup"
+        ? "가입을 마쳤어요! 건축하려면 마인크래프트 계정을 연결해 주세요."
       : sp.connected === "patreon"
         ? sp.sub === "1"
           ? "Patreon 후원 연결 완료 — 구독이 적용되었습니다."
@@ -94,10 +112,28 @@ export default async function AuthHubPage({
     sp.error === "not_guild_member" ? (process.env.DISCORD_INVITE_URL || "https://discord.gg/xbA5Y5QWf5") : null;
 
   const dashboardHref = profile ? await buildDashboardHref(profile.creator_name) : null;
-  const msLoginUrl = profile ? await buildMsLoginUrl() : null;
-  // 비로그인 시 이메일 로그인/가입은 메인 도메인에서(웹 가입은 이메일 전용).
+  // 허브에서 시작한 마크 연동은 결과도 허브로 돌아온다(return=hub).
+  const msLoginUrl = profile ? `${await buildMsLoginUrl()}?return=hub` : null;
+  const discordOnly = profile ? isDiscordOnlyAccount(profile) : false;
+  // 일반 회원이 건축 권한(3종)까지 남은 것 — /minecraft 잠금 화면과 같은 단계 목록(roles.verificationSteps).
+  // Discord 가입은 이메일 단계가 없다.
+  const buildTodo =
+    profile && (profile.role || "user").toLowerCase() === "user"
+      ? verificationSteps(profile).filter((s) => !s.done).map((s) => s.label)
+      : null;
+  // 비로그인 시 이메일 로그인/가입은 메인 도메인에서.
   // ?auth=true 마킹: 로그인/가입 완료 후 대시보드가 아니라 이 허브로 자동 복귀시킨다.
   const loginHref = profile ? null : await buildMainUrl("/login?auth=true");
+  // auth 호스트는 /api 밖의 모든 경로를 허브로 돌리므로 약관·처리방침은 메인 도메인 주소로 건다.
+  const termsHref = await buildMainUrl("/terms");
+  const privacyHref = await buildMainUrl("/privacy");
+  const discordConfigured = isDiscordOAuthConfigured();
+  // 가입 중단(ENABLE_SIGNUP=false) 중에는 로그인만 안내한다 — 콜백·가입 액션도 가입을 거절한다.
+  const signupOpen = process.env.ENABLE_SIGNUP !== "false";
+  // Discord 콜백이 남긴 가입 대기 신원(15분, 서명) — 비로그인일 때만 '가입 마무리'를 보여준다.
+  const pendingSignup = profile
+    ? null
+    : decodePendingDiscordSignup(verifySession(cookieStore.get(DISCORD_SIGNUP_COOKIE)?.value));
 
   return (
     // 하우스 디자인: 크림 캔버스(#FAF9F5) + CAD 그리드 — 랜딩/탐색/갤러리와 동일 언어(라이트 고정)
@@ -156,12 +192,15 @@ export default async function AuthHubPage({
                 rel="noopener noreferrer"
                 className="mt-3 flex items-center justify-center gap-2 w-full py-2.5 rounded-xl font-bold text-xs text-white bg-[#5865F2] hover:bg-[#4752C4] active:scale-[0.99] transition-all"
               >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                  <path d="M20.317 4.369a19.79 19.79 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.211.375-.444.865-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.6 12.6 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.74 19.74 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.058a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.1 13.1 0 0 1-1.872-.892.077.077 0 0 1-.008-.128c.126-.094.252-.192.372-.291a.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.009c.12.099.246.198.373.292a.077.077 0 0 1-.006.127 12.3 12.3 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.84 19.84 0 0 0 6.002-3.03.077.077 0 0 0 .032-.055c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028ZM8.02 15.331c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.211 0 2.176 1.096 2.157 2.42 0 1.333-.955 2.418-2.157 2.418Zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.211 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418Z" />
-                </svg>
+                <DiscordIcon />
                 Discord 서버 참여하기
               </a>
             )}
+          </div>
+        )}
+        {sp.mc_error && (
+          <div className="mb-5">
+            <MinecraftLinkHelpCard code={sp.mc_error} retryHref={msLoginUrl} />
           </div>
         )}
 
@@ -175,29 +214,64 @@ export default async function AuthHubPage({
             minecraft={
               profile.minecraft_uuid ? { uuid: profile.minecraft_uuid, username: profile.minecraft_nick || profile.minecraft_username } : null
             }
-            discordConfigured={isDiscordOAuthConfigured()}
+            discordConfigured={discordConfigured}
             minecraftConnectHref={msLoginUrl || "#"}
             minecraftConfigured={isMinecraftOAuthConfigured()}
+            email={profile.email}
+            emailAddHref={`${dashboardHref || ""}/connections`}
+            discordOnly={discordOnly}
+            buildTodo={buildTodo}
+          />
+        ) : pendingSignup ? (
+          <DiscordSignupForm
+            discordUsername={pendingSignup.username}
+            suggestedNickname={suggestDiscordNickname(pendingSignup)}
+            emailLoginHref={loginHref || "/login"}
+            privacyHref={privacyHref}
           />
         ) : (
           <div className="space-y-3">
+            {discordConfigured && (
+              <a
+                href="/api/auth/discord/start?return=hub"
+                className="flex items-center justify-center gap-2 w-full py-3.5 rounded-2xl font-bold text-sm text-white bg-[#5865F2] shadow-sm hover:bg-[#4752C4] active:scale-[0.99] transition-all"
+              >
+                <DiscordIcon />
+                {signupOpen ? "Discord로 로그인 / 가입" : "Discord로 로그인"}
+              </a>
+            )}
             <a
               href={loginHref || "/login"}
-              className="flex items-center justify-center gap-2 w-full py-3.5 rounded-2xl font-bold text-sm text-white bg-black border border-black shadow-sm hover:bg-neutral-800 active:scale-[0.99] transition-all"
+              className={
+                discordConfigured
+                  ? "flex items-center justify-center gap-2 w-full py-3.5 rounded-2xl font-bold text-sm text-neutral-800 bg-white border border-neutral-200 shadow-sm hover:border-black active:scale-[0.99] transition-all"
+                  : "flex items-center justify-center gap-2 w-full py-3.5 rounded-2xl font-bold text-sm text-white bg-black border border-black shadow-sm hover:bg-neutral-800 active:scale-[0.99] transition-all"
+              }
             >
-              이메일로 로그인 / 회원가입
+              {signupOpen ? "이메일로 로그인 / 회원가입" : "이메일로 로그인"}
             </a>
             <p className="text-[11px] text-neutral-400 text-center pt-2">
-              먼저 이메일로 가입·로그인하세요.<br />
-              Discord·마인크래프트는 로그인 후 계정에서 연동할 수 있습니다.
+              {!signupOpen ? (
+                <>지금은 새 계정을 만들 수 없어요. 계정이 있다면 Discord나 이메일로 로그인하세요.</>
+              ) : discordConfigured ? (
+                <>
+                  Discord로 처음 오셨다면 바로 가입할 수 있어요.<br />
+                  이메일로 가입한 계정은 이메일로 로그인한 뒤 Discord를 연결하세요.
+                </>
+              ) : (
+                <>
+                  먼저 이메일로 가입·로그인하세요.<br />
+                  Discord·마인크래프트는 로그인 후 계정에서 연동할 수 있습니다.
+                </>
+              )}
             </p>
             <p className="text-[10px] text-neutral-400 text-center">
               계속하면{" "}
-              <a href="/terms" target="_blank" className="underline hover:text-black">
+              <a href={termsHref} target="_blank" rel="noopener noreferrer" className="underline hover:text-black">
                 이용약관
               </a>
               {" "}및{" "}
-              <a href="/privacy" target="_blank" className="underline hover:text-black">
+              <a href={privacyHref} target="_blank" rel="noopener noreferrer" className="underline hover:text-black">
                 개인정보 처리방침
               </a>
               에 동의하는 것으로 간주됩니다.

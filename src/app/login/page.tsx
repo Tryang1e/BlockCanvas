@@ -1,11 +1,13 @@
 'use client'
 
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import Image from 'next/image'
 import { useSearchParams } from 'next/navigation'
-import { login, signup, verify2faLoginAction } from '@/app/actions/auth'
+import { login, signup, verify2faLoginAction, takePendingTwoFactor } from '@/app/actions/auth'
 import { validatePassword, PASSWORD_POLICY_HINT } from '@/lib/password-policy'
+import { discordStartUrl } from '@/lib/discordSignup'
+import DiscordIcon from '@/components/auth/DiscordIcon'
 
 // 하우스 공통 인풋 — 흰 배경 + 뉴트럴 보더, 포커스 시 잉크 보더(라이트 고정)
 const INPUT_CLASS =
@@ -31,6 +33,27 @@ export default function LoginPage() {
   const [tempToken, setTempToken] = useState('')
   const [otpCode, setOtpCode] = useState('')
 
+  // Discord 로그인 후 2단계 인증: 콜백이 남긴 임시 토큰 쿠키를 한 번만 받아 코드 화면으로 넘어간다.
+  // (ref 가드 — 개발 모드 StrictMode 의 이중 실행이 쿠키를 두 번 소모하지 않게)
+  const step = searchParams.get('step')
+  const tookPending = useRef(false)
+  useEffect(() => {
+    if (step !== '2fa' || tookPending.current) return
+    tookPending.current = true
+    takePendingTwoFactor().then((res) => {
+      if ('tempToken' in res) {
+        setRequires2FA(true)
+        setTempToken(res.tempToken)
+      } else {
+        setMessageState({ source: message, value: res.error })
+      }
+    })
+  }, [step, message])
+
+  // Discord 로그인·가입 — Discord 에 등록된 콜백이 auth 호스트 하나라 항상 거기서 시작한다.
+  const startDiscord = () => {
+    window.location.href = discordStartUrl(window.location, fromAuth ? 'hub' : 'dashboard')
+  }
 
   // 기존 ID/PW 로그인 또는 회원가입 핸들러
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -344,6 +367,28 @@ export default function LoginPage() {
                 </div>
               )}
             </form>
+
+            {/* Discord 로그인 / 가입 */}
+            <div className="mt-6">
+              <div className="flex items-center gap-3 text-[10px] font-bold text-neutral-300 tracking-widest select-none">
+                <span className="h-px flex-1 bg-neutral-200" />
+                또는
+                <span className="h-px flex-1 bg-neutral-200" />
+              </div>
+              <button
+                type="button"
+                onClick={startDiscord}
+                className="mt-4 w-full flex items-center justify-center gap-2 py-3.5 rounded-2xl font-bold text-sm text-white bg-[#5865F2] hover:bg-[#4752C4] active:scale-[0.99] transition-all shadow-sm select-none"
+              >
+                <DiscordIcon />
+                {mode === 'login' ? 'Discord로 로그인' : 'Discord로 가입'}
+              </button>
+              {mode === 'signup' && (
+                <p className="mt-2 text-[11px] text-neutral-400 text-center">
+                  이메일 인증 없이 바로 시작해요. 마인크래프트 계정만 연결하면 건축할 수 있어요.
+                </p>
+              )}
+            </div>
 
             {/* 로그인 모드 전용: 계정 찾기 도움 링크 */}
             {mode === 'login' && (

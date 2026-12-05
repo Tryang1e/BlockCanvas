@@ -1,5 +1,34 @@
 // Microsoft → Xbox Live → Minecraft 인증 흐름 (자체 구현, minecraftauth.me 의존 X)
 // 참고: https://minecraft.wiki/w/Microsoft_authentication, https://wiki.vg/Microsoft_Authentication_Scheme
+// ⚠ 노드 테스트 러너가 이 파일을 직접 불러 쓴다 — 값 import 금지(타입 import 만).
+import type { MinecraftLinkErrorCode } from "./minecraftLinkHelp";
+
+/** 사용자에게 원인별 안내를 보여줄 수 있는 연동 실패. code 는 콜백이 ?mc_error= 로 넘긴다. */
+export class MinecraftOAuthError extends Error {
+  readonly code: MinecraftLinkErrorCode;
+  constructor(code: MinecraftLinkErrorCode, message: string) {
+    super(message);
+    this.name = "MinecraftOAuthError";
+    this.code = code;
+  }
+}
+
+/** XSTS 401 응답의 XErr 번호 → 원인 코드. (번호 출처: wiki.vg Microsoft Authentication Scheme) */
+export function xstsFailureCode(xerr: unknown): MinecraftLinkErrorCode {
+  switch (Number(xerr)) {
+    case 2148916233: // Xbox 프로필(계정) 없음
+      return "no_xbox_profile";
+    case 2148916235: // Xbox Live 를 쓸 수 없는 국가·지역
+      return "xbox_region";
+    case 2148916236: // 한국: 성인 인증 필요
+    case 2148916237: // 한국: 연령 인증 필요
+      return "kr_verification";
+    case 2148916238: // 만 18세 미만 — 가족 그룹에 추가돼야 함
+      return "child_account";
+    default:
+      return "oauth_failed";
+  }
+}
 
 const AUTHORIZE_URL = "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize";
 const TOKEN_URL = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
@@ -21,6 +50,9 @@ export function getRedirectUri(): string {
 export function isOAuthConfigured(): boolean {
   return !!getClientId() && !!getClientSecret();
 }
+
+/** 마크 연동을 마친 뒤 돌아갈 곳("hub" 면 허브, 없으면 대시보드). start 가 쓰고 callback 이 읽고 지운다. */
+export const MC_RETURN_COOKIE = "mc_oauth_return";
 
 /** 동의 화면으로 보낼 Microsoft authorize URL 을 구성한다. */
 export function buildAuthorizeUrl(state: string, redirectUri: string): string {
@@ -101,7 +133,7 @@ export async function exchangeCodeForIdentity(code: string, redirectUri: string)
   });
   if (xstsRes.status === 401) {
     const err = await xstsRes.json().catch(() => ({}));
-    throw new Error(`XSTS 인증 실패 (XErr: ${err?.XErr ?? "unknown"}). 이 Microsoft 계정에 Xbox 프로필이 없을 수 있습니다.`);
+    throw new MinecraftOAuthError(xstsFailureCode(err?.XErr), `XSTS 인증 실패 (XErr: ${err?.XErr ?? "unknown"})`);
   }
   if (!xstsRes.ok) throw new Error(`XSTS 인증 실패 (${xstsRes.status})`);
   const xstsToken: string | undefined = (await xstsRes.json())?.Token;
@@ -121,7 +153,8 @@ export async function exchangeCodeForIdentity(code: string, redirectUri: string)
     signal: AbortSignal.timeout(10000),
   });
   if (profRes.status === 404) {
-    throw new Error("이 계정은 Minecraft Java 에디션을 소유하고 있지 않습니다.");
+    // 자바 미보유 · 게임패스/새 구매인데 아직 자바 프로필 이름을 안 만듦 · 베드락 전용 — 셋 다 404 라 한 코드로 안내한다.
+    throw new MinecraftOAuthError("no_java", "이 계정에서 Minecraft Java 에디션 프로필을 찾지 못했습니다.");
   }
   if (!profRes.ok) throw new Error(`Minecraft 프로필 조회 실패 (${profRes.status})`);
   const profile = await profRes.json();

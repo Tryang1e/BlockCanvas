@@ -13,35 +13,17 @@ import { rateLimit } from '@/lib/rate-limit'
 import { sendEmail, verificationEmailHtml, passwordResetEmailHtml, findHandleEmailHtml } from '@/lib/email'
 import { validatePassword } from '@/lib/password-policy'
 import { getModerationState, blockedMessage } from '@/lib/moderation'
-import { isSuperAdmin } from '@/lib/roles'
+import { isSuperAdmin, isAdminPanelAccess, hasEmailLogin } from '@/lib/roles'
 import { currentAdminIdentity, assertCanActOn } from '@/lib/admin-auth'
 import { recordLoginAttempt } from '@/lib/opsAudit'
-
-/**
- * Get dynamic domain and protocol based on the current request host
- */
-async function getDynamicConfig() {
-  const host = (await headers()).get('host') || 'craftopia.work'
-  const isLocal = host.includes('localhost') || host.includes('127.0.0.1')
-  
-  const protoHeader = (await headers()).get('x-forwarded-proto')
-  const protocol = protoHeader === 'https' ? 'https' : 'http'
-  
-  return {
-    isLocal,
-    protocol,
-    baseDomain: isLocal ? 'localhost:3000' : 'craftopia.work',
-    // 터널 개발 환경(craftopia.work)에서는 서브도메인 간 세션 공유를 위해 쿠키 도메인을 '.craftopia.work'로 설정하고, 순수 localhost인 경우에만 도메인을 생략합니다.
-    cookieDomain: isLocal ? undefined : '.craftopia.work'
-  }
-}
+import { getActionOrigin as getDynamicConfig, authHubUrlFor } from '@/lib/actionOrigin'
+import { PENDING_2FA_COOKIE, confirmsHandle } from '@/lib/discordSignup'
 
 /**
  * 연동 허브(auth.<base>) 절대 URL — ?auth=true 마킹으로 허브에서 온 로그인/가입을 완료 후 되돌려보낼 때 사용.
- * localhost 는 서브도메인 분리 없이 /auth 경로 그대로다 (publicUrl.authHubOrigin 과 동일 규칙).
  */
 function authHubUrl(protocol: string, baseDomain: string, isLocal: boolean): string {
-  return isLocal ? `${protocol}://${baseDomain}/auth` : `${protocol}://auth.${baseDomain}/`
+  return authHubUrlFor({ protocol, baseDomain, isLocal })
 }
 
 export async function login(formData: FormData) {
@@ -395,13 +377,17 @@ export async function changePasswordAction(creatorName: string, currentPass: str
   })
 
   if (!profile) return { error: 'Profile not found' }
-  
+
+  // 비밀번호 없는(Discord 가입) 계정은 여기서 비밀번호를 만들 수 없다 — 확인할 현재 비밀번호가 없어서 세션만 있으면
+  // 누구나 정할 수 있고, 이메일 없는 비밀번호는 로그인에도 못 쓴다. 이메일 로그인 추가(인증 메일)로 정한다.
+  if (!profile.password) {
+    return { error: '비밀번호가 없는 계정이에요. 외부 계정 연동에서 이메일 로그인을 추가하면서 비밀번호를 정하세요.' }
+  }
+
   // Verify current password using PBKDF2+Bcrypt
-  if (profile.password) {
-    const isMatch = await verifyPassword(currentPass, profile.password)
-    if (!isMatch) {
-      return { error: '현재 비밀번호가 일치하지 않습니다.' }
-    }
+  const isMatch = await verifyPassword(currentPass, profile.password)
+  if (!isMatch) {
+    return { error: '현재 비밀번호가 일치하지 않습니다.' }
   }
 
   // 새 비밀번호 정책(10자 이상 + 특수문자) 검증
@@ -446,15 +432,18 @@ export async function deleteAccountAction(creatorName: string, password?: string
   })
   if (!profile) return { error: '크리에이터 프로필을 찾을 수 없습니다.' }
 
-  // 1. 패스워드 재검증
+  // 1. 본인 재확인 — 비밀번호 계정은 비밀번호, 비밀번호 없는(Discord 가입) 계정은 아이디(@핸들) 직접 입력.
+  //    (전에는 비밀번호 없는 계정이면 아무 글자나 통과했다.)
   if (!password) {
-    return { error: '비밀번호를 입력해 주세요.' }
+    return { error: profile.password ? '비밀번호를 입력해 주세요.' : '아이디를 입력해 주세요.' }
   }
   if (profile.password) {
     const isMatch = await verifyPassword(password, profile.password)
     if (!isMatch) {
       return { error: '비밀번호가 올바르지 않습니다.' }
     }
+  } else if (!confirmsHandle(password, profile.creator_name)) {
+    return { error: '아이디가 일치하지 않습니다.' }
   }
 
   // 2. 2FA 재검증 (활성화 시 필수)
@@ -625,11 +614,17 @@ export async function disable2faAction(creatorName: string, password?: string, c
   })
   if (!profile) return { error: '크리에이터 프로필을 찾을 수 없습니다.' }
 
-  // 1. 비밀번호 확인
-  if (!password) {
-    return { error: '비밀번호를 입력해 주세요.' }
+  // 0. 관리자·매니저는 2단계 인증을 켠 경우만 Discord 로 로그인한다 → 이메일 로그인이 없는 운영진 계정이 끄면
+  //    로그인할 방법이 사라진다.
+  if (isAdminPanelAccess(profile.role) && !hasEmailLogin(profile)) {
+    return { error: '관리자·매니저 계정은 이메일 로그인이 없으면 2단계 인증을 끌 수 없어요(끄면 Discord로 로그인할 수 없어요). 외부 계정 연동에서 이메일 로그인을 먼저 추가하세요.' }
   }
+
+  // 1. 비밀번호 확인 — 비밀번호 없는(Discord 가입) 계정은 물을 비밀번호가 없으니 아래 OTP 코드가 본인 확인이다.
   if (profile.password) {
+    if (!password) {
+      return { error: '비밀번호를 입력해 주세요.' }
+    }
     const isMatch = await verifyPassword(password, profile.password)
     if (!isMatch) {
       return { error: '비밀번호가 올바르지 않습니다.' }
@@ -656,6 +651,25 @@ export async function disable2faAction(creatorName: string, password?: string, c
   })
 
   return { success: true }
+}
+
+/**
+ * Discord 로그인에서 2단계 인증으로 넘어온 경우 — 콜백이 남긴 5분짜리 임시 토큰(httpOnly 쿠키)을 꺼내
+ * /login 의 6자리 코드 화면에 넘긴다. 이메일 로그인이 login() 응답으로 tempToken 을 주는 것과 같은 노출 수준이며,
+ * 토큰 혼자서는 아무것도 못 한다(verify2faLoginAction 이 OTP 를 다시 확인). 한 번 꺼내면 쿠키는 지운다.
+ */
+export async function takePendingTwoFactor(): Promise<{ tempToken: string } | { error: string }> {
+  const cookieStore = await cookies()
+  const token = cookieStore.get(PENDING_2FA_COOKIE)?.value
+  if (token) {
+    const { cookieDomain } = await getDynamicConfig()
+    cookieStore.delete({ name: PENDING_2FA_COOKIE, domain: cookieDomain, path: '/' })
+  }
+  const name = verifySession(token)
+  if (!token || !name || !name.endsWith(':temp_2fa')) {
+    return { error: '로그인 확인 시간이 지났어요. Discord로 다시 로그인해 주세요.' }
+  }
+  return { tempToken: token }
 }
 
 /**

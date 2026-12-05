@@ -20,7 +20,7 @@ export const WIKI_CATEGORIES: { id: WikiCategoryId; title: string; description: 
 
 export const WIKI_PAGES: WikiPage[] = [
   { slug: 'getting-started', file: 'getting-started/README.md', title: '처음 이용하는 분께', description: 'BlockCanvas에서 할 수 있는 일과 처음 시작하는 순서입니다.', category: 'getting-started', keywords: ['시작', '초보', '처음', '가입'] },
-  { slug: 'getting-started/signup', file: 'getting-started/signup.md', title: '회원가입과 로그인', description: '계정을 만들고 이메일 인증과 로그인을 진행합니다.', category: 'getting-started', keywords: ['이메일', '인증', '회원가입', '로그인', '비밀번호'] },
+  { slug: 'getting-started/signup', file: 'getting-started/signup.md', title: '회원가입과 로그인', description: 'Discord나 이메일로 계정을 만들고 로그인합니다.', category: 'getting-started', keywords: ['Discord', '디스코드', '이메일', '인증', '회원가입', '로그인', '비밀번호'] },
   { slug: 'getting-started/account-linking', file: 'getting-started/account-linking.md', title: 'Minecraft·Discord 연결', description: '마인크래프트와 Discord 계정을 연결하고 상태를 확인합니다.', category: 'getting-started', keywords: ['마크', '마인크래프트', '마이크로소프트', '디스코드', '연동', '정품'] },
   { slug: 'getting-started/connecting', file: 'getting-started/connecting.md', title: '서버에 접속하기', description: '서버 주소를 확인하고 마인크래프트에서 접속합니다.', category: 'getting-started', keywords: ['서버주소', '접속', '버전', '자바'] },
   { slug: 'building', file: 'building/README.md', title: '건축 대시보드 사용법', description: '플롯·스키매틱·월드의 차이와 관리 화면을 알아봅니다.', category: 'building', keywords: ['대시보드', '탭', '공간', '건축', '지도'] },

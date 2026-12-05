@@ -5,6 +5,10 @@ import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { signSession, verifySession, verifySessionFull } from '../../src/lib/session.ts'
 import * as roles from '../../src/lib/roles.ts'
+// Pure helpers (no value imports): the real modules, so the routes run their real cookie names and codes.
+import * as discordSignup from '../../src/lib/discordSignup.ts'
+import * as minecraftLinkHelp from '../../src/lib/minecraftLinkHelp.ts'
+import * as minecraftOAuth from '../../src/lib/minecraftOAuth.ts'
 
 // Run the real session verifier, DAL and handlers with synthetic signing material.
 // Only external effects are replaced: no .env, application database, or network access.
@@ -93,6 +97,8 @@ function harness(options: { token?: string; profile?: Profile | null; targetProf
     mainSiteUrl: (_req: unknown, path: string) => new URL(path, 'https://example.invalid'),
     creatorUrl: (_req: unknown, name: string, path: string) => new URL(path, `https://${name}.example.invalid`),
     oauthRedirectUri: () => 'https://example.invalid/callback',
+    getPublicOrigin: () => 'https://example.invalid',
+    cookieDomain: () => undefined,
   }
   function load(key: keyof typeof paths): Record<string, Handler> {
     const exports: Record<string, Handler> = {}
@@ -124,10 +130,13 @@ function harness(options: { token?: string; profile?: Profile | null; targetProf
         if (specifier === '@/lib/portfolioAnalytics') return { getPortfolioAnalytics: async () => ({ lifetime: { works: 0 } }) }
         if (specifier === '@/lib/rate-limit') return { rateLimit: () => true }
         if (specifier === '@/lib/minecraftOAuth') return {
+          ...minecraftOAuth,
           exchangeCodeForIdentity: async () => ({ uuid: 'uuid', username: 'MinecraftOwner' }),
         }
+        if (specifier === '@/lib/minecraftLinkHelp') return minecraftLinkHelp
+        if (specifier === '@/lib/discordSignup') return discordSignup
         if (specifier === '@/lib/discordOAuth') return {
-          exchangeCodeForDiscordIdentity: async () => ({ id: 'discord-id', username: 'DiscordOwner' }),
+          exchangeCodeForDiscordIdentity: async () => ({ id: '100000000000000002', username: 'DiscordOwner', globalName: null }),
           isGuildGateEnabled: () => false,
         }
         if (specifier === '@/lib/patreonOAuth') return {
@@ -150,7 +159,7 @@ function harness(options: { token?: string; profile?: Profile | null; targetProf
         // Imported but not used by the exercised unauthorized/validation branches.
         if (['@/lib/admin-auth', '@/lib/minecraft', '@/lib/economyConfig', '@/lib/hash', '@/lib/file-delete',
           '@/lib/totp', '@/lib/email', '@/lib/password-policy', '@/lib/opsAudit', '@/lib/patreonGrant',
-          '@/lib/publicIp', 'crypto', 'cheerio', 'dns/promises', 'net'].includes(specifier)) return {}
+          '@/lib/publicIp', '@/lib/actionOrigin', 'crypto', 'cheerio', 'dns/promises', 'net'].includes(specifier)) return {}
         throw new Error(`Unexpected dependency: ${specifier}`)
       },
       fetch() { throw new Error('Network access is forbidden in this test') },
@@ -245,6 +254,9 @@ describe('session revocation at route boundaries', () => {
       assert.doesNotMatch(response.headers!.get('location')!, /mc_linked=1|connected=/)
       assert.deepEqual(h.writes, [])
       assert.deepEqual(h.effects, [])
+      // A revoked session is a signed-out visitor: with no account on this Discord ID,
+      // the callback starts a new signup (completion form on the hub), never an error or a link.
+      if (provider === 'discord') assert.equal(response.headers!.get('location'), 'https://example.invalid/auth')
     }
   })
 

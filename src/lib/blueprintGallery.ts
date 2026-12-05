@@ -159,8 +159,8 @@ interface ShareGateProfile {
   discord_id?: string | null;
   discord_in_guild: boolean | null; // hasFullVerification 필수 필드 — 호출부가 반드시 select 하도록 강제
   minecraft_uuid?: string | null;
-  email?: string | null;
-  password?: string | null;
+  email: string | null; // 마찬가지로 필수 — 빠지면 Discord 가입 계정으로 잘못 읽힌다(roles.VerifiableProfile)
+  password: string | null;
   status?: string | null;
   suspended_until?: Date | null;
   muted_until?: Date | null;
@@ -169,13 +169,13 @@ interface ShareGateProfile {
 
 /**
  * 갤러리 공유 가능 여부 — "모든 인증 완료" 유저 + 제재 미상태.
- *  - 3종 인증(디스코드+마크+웹가입) 완료(hasFullVerification)
+ *  - 3종 인증(디스코드+마크+웹가입 — Discord 가입은 이메일 생략) 완료(hasFullVerification)
  *  - 정지/차단(isBlocked)·뮤트(isMuted) 아님
  * 통과면 null, 아니면 사용자 안내 메시지(문자열) 반환.
  */
 export function shareGateError(p: ShareGateProfile): string | null {
   if (!hasFullVerification(p)) {
-    return "공유하려면 디스코드 · 마인크래프트(정품) · 웹 회원가입 3종 인증을 모두 완료해야 합니다.";
+    return "공유하려면 디스코드 서버 참여와 마인크래프트(정품) 연동까지 인증을 모두 마쳐야 합니다.";
   }
   const st = getModerationState(p);
   if (st.isBlocked) return "현재 계정이 이용정지/차단 상태로 공유할 수 없습니다.";

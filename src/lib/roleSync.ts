@@ -201,7 +201,8 @@ export async function syncRoleFromDiscord(
  * LP 푸시는 베스트에포트(실패는 비치명적).
  */
 /**
- * 3종 인증(디스코드 + 마인크래프트 + 웹가입 이메일/비밀번호) 최초 완료 시 가입 보너스 코인을 1회 지급한다.
+ * 3종 인증(디스코드 + 마인크래프트 + 웹가입 — Discord 가입은 이메일 생략, roles.hasFullVerification) 최초 완료 시
+ * 가입 보너스 코인을 1회 지급한다.
  * 연동/인증 3경로가 모두 거쳐 가는 evaluateBuildAccess 상단에서 호출 → 어느 연동이 마지막이든 완료 순간 지급.
  *
  * 멱등성: signup_bonus_at 을 원자적(updateMany where null)으로 먼저 선점해 동시/중복 호출의 이중지급을 막는다.

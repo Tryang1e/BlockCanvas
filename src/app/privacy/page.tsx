@@ -74,13 +74,13 @@ export default function PrivacyPolicyPage() {
                 <tbody className="divide-y divide-neutral-200 dark:divide-neutral-800 text-neutral-600 dark:text-neutral-400">
                   <tr>
                     <td className="p-3 font-bold text-neutral-800 dark:text-neutral-200">회원가입·계정 (이메일)</td>
-                    <td className="p-3"><span className="text-red-500 font-bold">[필수]</span> 이메일 주소, 비밀번호(일방향 암호화 저장), 식별자(하위 도메인 ID/creator_name) · 가입 인증 절차에서 이메일·비밀번호 해시·1회용 인증 토큰을 임시 보관</td>
-                    <td className="p-3">회원가입 폼 입력, 이메일 인증</td>
+                    <td className="p-3"><span className="text-red-500 font-bold">[필수]</span> 이메일 주소, 비밀번호(일방향 암호화 저장), 식별자(하위 도메인 ID/creator_name) · 가입 인증 절차에서 이메일·비밀번호 해시·1회용 인증 토큰을 임시 보관 (Discord로 가입하는 경우 이메일·비밀번호 없이 식별자만 생성하며 이메일 인증을 거치지 않습니다. 이메일·비밀번호는 원하면 가입 후 추가할 수 있습니다)</td>
+                    <td className="p-3">회원가입 폼 입력, 이메일 인증 (Discord 가입은 가입 마무리 화면 입력)</td>
                   </tr>
                   <tr>
-                    <td className="p-3 font-bold text-neutral-800 dark:text-neutral-200">Discord 연동</td>
-                    <td className="p-3"><span className="text-red-500 font-bold">[필수]</span> Discord 계정 고유 ID, Discord 사용자명, 공식 Discord 서버(커뮤니티) 가입 여부 (로그인 후 계정에 연동할 때만 수집 — 회원가입은 이메일로만 진행하며 Discord로는 신규 계정이 생성되지 않습니다)</td>
-                    <td className="p-3">로그인 후 Discord OAuth 연동</td>
+                    <td className="p-3 font-bold text-neutral-800 dark:text-neutral-200">Discord 가입·로그인·연동</td>
+                    <td className="p-3"><span className="text-red-500 font-bold">[필수]</span> Discord 계정 고유 ID, Discord 사용자명, 공식 Discord 서버(커뮤니티) 가입 여부 (Discord로 가입·로그인하거나 계정에 연동할 때 수집. Discord 표시 이름은 가입 마무리 화면의 닉네임 기본값으로만 일시 사용합니다)</td>
+                    <td className="p-3">Discord OAuth (가입·로그인·연동)</td>
                   </tr>
                   <tr>
                     <td className="p-3 font-bold text-neutral-800 dark:text-neutral-200">Patreon 후원 연동</td>
@@ -218,8 +218,8 @@ export default function PrivacyPolicyPage() {
                     <td className="p-3 font-bold text-neutral-800 dark:text-neutral-200">Discord, Inc.</td>
                     <td className="p-3">OAuth 인가 코드(이용자가 직접 로그인), 회신되는 Discord ID·사용자명, 서버 가입 여부 확인을 위한 Discord ID 조회 요청</td>
                     <td className="p-3">미국</td>
-                    <td className="p-3">Discord 계정 연동 시점 및 서버 가입 여부 주기적 재확인 시 HTTPS API 요청</td>
-                    <td className="p-3">Discord 계정 본인 인증·연동 및 공식 서버 가입 여부 확인(건축 이용 자격 판단) / 연동·확인 시점에만 처리(토큰 미저장)</td>
+                    <td className="p-3">Discord 가입·로그인·연동 시점 및 서버 가입 여부 주기적 재확인 시 HTTPS API 요청</td>
+                    <td className="p-3">Discord 계정 본인 인증(가입·로그인)·연동 및 공식 서버 가입 여부 확인(건축 이용 자격 판단) / 가입·로그인·연동·확인 시점에만 처리(토큰 미저장)</td>
                   </tr>
                   <tr>
                     <td className="p-3 font-bold text-neutral-800 dark:text-neutral-200">Patreon, Inc.</td>

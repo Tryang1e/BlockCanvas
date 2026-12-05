@@ -56,7 +56,7 @@ export default async function ConnectionsPage({
         <PatreonIntegration patreonLoginUrl={patreonLoginUrl} />
       </div>
 
-      {/* 이메일/비번 없는 계정(Discord 가입)에만 — 웹 인증 추가(3종 충족용) */}
+      {/* 이메일/비번 없는 계정(Discord 가입)에만 — 이메일 로그인 추가(선택, 3종 인증과 무관) */}
       {!profile.email && <AddEmailCredential />}
 
       {/* 연동 완료 시 건축 서버 대시보드 바로가기 */}

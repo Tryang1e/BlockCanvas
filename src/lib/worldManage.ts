@@ -137,7 +137,7 @@ export function lockedResponse(profile: { world_quota_state: string }) {
 }
 
 /**
- * 3종 인증(디스코드 길드 재적 + 마인크래프트 정품 + 웹 회원가입 이메일/비밀번호) 미완료면 차단 응답을 반환.
+ * 3종 인증(디스코드 길드 재적 + 마인크래프트 정품 + 웹 가입 — Discord 가입은 이메일 생략) 미완료면 차단 응답을 반환.
  *
  * 왜 필요한가: 개인 월드(w_) 안의 편집 권한은 LP 그룹이 아니라 소유자/초대자 목록(WorldAccessStore.canEdit)으로
  * 판정된다 → 월드를 하나라도 만들면 방문객(default)도 그 안에서는 건축할 수 있다. 즉 **월드 생성 자체가
@@ -153,7 +153,7 @@ export function unverifiedResponse(profile: WorldActor) {
     success: false as const,
     error: !profile.minecraft_uuid
       ? "마인크래프트 계정 연동이 필요합니다. (https://auth.craftopia.work)"
-      : "개인 월드 생성·업로드는 디스코드 · 마인크래프트 · 웹 회원가입(이메일/비밀번호) 3종 인증을 모두 완료해야 가능합니다. https://auth.craftopia.work 에서 남은 인증을 마쳐주세요. (디스코드 서버를 나간 경우에도 재입장 필요)",
+      : "개인 월드 생성·업로드는 디스코드 서버 참여와 마인크래프트 연동까지 인증을 모두 마쳐야 가능합니다. https://auth.craftopia.work 에서 남은 인증을 마쳐주세요. (디스코드 서버를 나간 경우에도 재입장 필요)",
   };
 }
 

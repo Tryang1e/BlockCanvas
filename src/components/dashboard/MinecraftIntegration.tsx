@@ -7,28 +7,13 @@ import {
   unlinkMinecraftAccount,
 } from "@/app/actions/minecraft";
 import { connectionStatusError } from "@/lib/actionError";
+import { MINECRAFT_LINK_HINT } from "@/lib/minecraftLinkHelp";
+import { MinecraftLinkHelpCard, MinecraftLinkFaq } from "@/components/auth/MinecraftLinkHelp";
 
 interface MinecraftStatus {
   linked: boolean;
   minecraftUuid: string | null;
   minecraftUsername: string | null;
-}
-
-function mcErrorText(code: string): string {
-  switch (code) {
-    case "already_linked":
-      return "이 마인크래프트 계정은 이미 다른 웹 계정에 연동되어 있습니다.";
-    case "oauth_not_configured":
-      return "Microsoft 로그인이 아직 설정되지 않았습니다. (관리자 설정 필요)";
-    case "invalid_state":
-      return "보안 검증에 실패했습니다. 다시 시도해주세요.";
-    case "oauth_failed":
-      return "Microsoft 인증에 실패했습니다. 정품 Java 계정인지 확인 후 다시 시도해주세요.";
-    case "blocked":
-      return "이 마인크래프트 계정은 이용이 제한되어 연동할 수 없습니다. 문의: 운영진.";
-    default:
-      return "연동 중 오류가 발생했습니다.";
-  }
 }
 
 export default function MinecraftIntegration({ msLoginUrl = "/api/auth/minecraft/start" }: { msLoginUrl?: string }) {
@@ -40,6 +25,8 @@ export default function MinecraftIntegration({ msLoginUrl = "/api/auth/minecraft
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  // Microsoft 연동 실패 원인 코드(콜백이 ?mc_error= 로 넘김) — 원인별 안내 카드로 보여준다.
+  const [mcError, setMcError] = useState<string | null>(null);
   // 상태 조회 자체가 실패한 경우 — '미연결'로 위장하지 않고 이유를 그대로 드러낸다.
   const [statusError, setStatusError] = useState<string | null>(null);
   const requestInFlight = useRef(false);
@@ -78,7 +65,7 @@ export default function MinecraftIntegration({ msLoginUrl = "/api/auth/minecraft
         setMessage({ type: "success", text: "마인크래프트 계정이 연동되었습니다!" });
         window.history.replaceState({}, "", window.location.pathname);
       } else if (params.get("mc_error")) {
-        setMessage({ type: "error", text: mcErrorText(params.get("mc_error") as string) });
+        setMcError(params.get("mc_error"));
         window.history.replaceState({}, "", window.location.pathname);
       }
     }, 0);
@@ -161,6 +148,11 @@ export default function MinecraftIntegration({ msLoginUrl = "/api/auth/minecraft
           <span>{message.text}</span>
         </div>
       )}
+      {mcError && (
+        <div className="mb-6">
+          <MinecraftLinkHelpCard code={mcError} retryHref={msLoginUrl} />
+        </div>
+      )}
 
       {statusError ? (
         <div className="bg-amber-50 border border-amber-200 rounded-2xl p-6 flex items-start gap-3">
@@ -213,9 +205,10 @@ export default function MinecraftIntegration({ msLoginUrl = "/api/auth/minecraft
             </a>
           </div>
 
-          <p className="text-[11px] text-neutral-400 font-medium px-1">
-            정품 Java(마이크로소프트) 계정으로 로그인하면 즉시 연동됩니다.
-          </p>
+          <div className="px-1 space-y-1.5">
+            <p className="text-[11px] text-neutral-400 font-medium">{MINECRAFT_LINK_HINT}</p>
+            <MinecraftLinkFaq />
+          </div>
         </div>
       )}
     </section>

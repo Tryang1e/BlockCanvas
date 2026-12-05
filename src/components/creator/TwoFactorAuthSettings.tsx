@@ -9,9 +9,11 @@ import { generate2faSetupAction, enable2faAction, disable2faAction } from '@/app
 interface TwoFactorAuthSettingsProps {
   creatorName: string
   is2faEnabled: boolean
+  /** 비밀번호가 있는 계정인지 — Discord 로 가입해 비밀번호가 없으면 해제 때 OTP 코드만 확인한다. */
+  hasPassword: boolean
 }
 
-export default function TwoFactorAuthSettings({ creatorName, is2faEnabled }: TwoFactorAuthSettingsProps) {
+export default function TwoFactorAuthSettings({ creatorName, is2faEnabled, hasPassword }: TwoFactorAuthSettingsProps) {
   const id = useId()
   const requestRef = useRef(false)
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -132,15 +134,15 @@ export default function TwoFactorAuthSettings({ creatorName, is2faEnabled }: Two
   const handleDisable = async (e: FormEvent) => {
     e.preventDefault()
     if (requestRef.current || !isDisableOpen || !enabled) return
-    if (!password || disableCode.length !== 6) {
-      setDisableError('현재 비밀번호와 6자리 인증 코드를 입력해 주세요.')
+    if ((hasPassword && !password) || disableCode.length !== 6) {
+      setDisableError(hasPassword ? '현재 비밀번호와 6자리 인증 코드를 입력해 주세요.' : '6자리 인증 코드를 입력해 주세요.')
       return
     }
     requestRef.current = true
     setIsLoading(true)
     setDisableError('')
     try {
-      const res = await disable2faAction(creatorName, password, disableCode)
+      const res = await disable2faAction(creatorName, hasPassword ? password : undefined, disableCode)
       if (res.error) {
         setDisableError(res.error)
       } else {
@@ -344,26 +346,32 @@ export default function TwoFactorAuthSettings({ creatorName, is2faEnabled }: Two
             )}
 
             <p className="text-xs text-neutral-500 mb-5 leading-relaxed">
-              안전한 해제를 위해 크리에이터 <strong>본인 비밀번호</strong>와 <strong>구글 OTP 6자리 코드</strong>를 모두 검증해야 비활성화가 완료됩니다.
+              {hasPassword ? (
+                <>안전한 해제를 위해 크리에이터 <strong>본인 비밀번호</strong>와 <strong>구글 OTP 6자리 코드</strong>를 모두 검증해야 비활성화가 완료됩니다.</>
+              ) : (
+                <>안전한 해제를 위해 <strong>구글 OTP 6자리 코드</strong>를 검증해야 비활성화가 완료됩니다.</>
+              )}
             </p>
 
             <form onSubmit={handleDisable} className="space-y-4" aria-busy={isLoading}>
-              <div>
-                <label htmlFor={`${id}-password`} className={styles.label}>
-                  계정 비밀번호
-                </label>
-                <input
-                  id={`${id}-password`}
-                  type="password"
-                  autoComplete="current-password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="현재 비밀번호를 입력해 주세요"
-                  required
-                  disabled={isLoading}
-                  className={styles.input}
-                />
-              </div>
+              {hasPassword && (
+                <div>
+                  <label htmlFor={`${id}-password`} className={styles.label}>
+                    계정 비밀번호
+                  </label>
+                  <input
+                    id={`${id}-password`}
+                    type="password"
+                    autoComplete="current-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="현재 비밀번호를 입력해 주세요"
+                    required
+                    disabled={isLoading}
+                    className={styles.input}
+                  />
+                </div>
+              )}
 
               <div>
                 <label htmlFor={`${id}-disable-code`} className={styles.label}>
@@ -387,7 +395,7 @@ export default function TwoFactorAuthSettings({ creatorName, is2faEnabled }: Two
               <div className={styles.actions}>
                 <button
                   type="submit"
-                  disabled={isLoading || !password || disableCode.length !== 6}
+                  disabled={isLoading || (hasPassword && !password) || disableCode.length !== 6}
                   className={`${styles.button} ${styles.danger}`}
                 >
                   {isLoading ? '검증 해제 중...' : '보안 해제 실행'}

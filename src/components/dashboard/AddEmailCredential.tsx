@@ -6,8 +6,9 @@ import { addEmailToAccount } from "@/app/actions/auth";
 import { validatePassword, PASSWORD_POLICY_HINT } from "@/lib/password-policy";
 
 /**
- * Discord 로 가입해 이메일/비번이 없는 계정이 '웹 인증'을 추가하는 폼.
- * 제출 → 인증 메일 발송 → 링크 클릭 시 기존 계정에 이메일/비번 설정(+3종 충족 시 건축 권한).
+ * Discord 로 가입해 이메일/비번이 없는 계정이 이메일 로그인을 추가하는 폼(선택 사항).
+ * Discord 가입은 이메일 인증 없이도 3종 인증이 끝나므로(roles.hasFullVerification) 건축 권한과는 무관하다.
+ * 제출 → 인증 메일 발송 → 링크 클릭 시 기존 계정에 이메일/비번 설정(이메일 주인 확인은 그대로 거친다).
  * 연동 페이지에서 profile.email 이 없을 때만 렌더된다.
  */
 export default function AddEmailCredential() {
@@ -49,10 +50,10 @@ export default function AddEmailCredential() {
           <Mail size={18} />
         </div>
         <div>
-          <h2 className="text-lg font-bold text-neutral-900">웹 계정 인증 (이메일·비밀번호 추가)</h2>
+          <h2 className="text-lg font-bold text-neutral-900">이메일 로그인 추가 (선택)</h2>
           <p className="text-xs text-neutral-500 mt-1 font-medium leading-relaxed">
-            Discord 로 가입한 계정은 이메일/비밀번호가 없습니다. 추가하면 이메일 로그인·비밀번호 찾기를 쓸 수 있고,
-            <b className="text-neutral-700"> 3종 인증(웹·Discord·마크)을 완성해 건축 권한</b>을 받습니다.
+            Discord로 가입한 계정은 이메일 없이도 건축 권한을 받을 수 있어요. 이메일·비밀번호를 추가하면
+            Discord 없이도 이메일로 로그인하고 비밀번호 찾기를 쓸 수 있어요.
           </p>
         </div>
       </div>

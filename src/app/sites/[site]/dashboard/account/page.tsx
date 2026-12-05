@@ -1,5 +1,6 @@
 import { prisma } from '@/lib/prisma'
 import { notFound } from 'next/navigation'
+import Link from '@/components/dashboard/CreatorSiteLink'
 import PasswordForm from '@/components/creator/PasswordForm'
 import AccountDeletion from '@/components/creator/AccountDeletion'
 import TwoFactorAuthSettings from '@/components/creator/TwoFactorAuthSettings'
@@ -44,18 +45,34 @@ export default async function DashboardAccountPage({
                 className="w-full border border-neutral-200 p-3 rounded-lg bg-neutral-50 focus:bg-white focus:outline-none focus:border-black focus:ring-1 focus:ring-black transition-all font-medium text-sm" 
                 readOnly
               />
-              <p id="account-email-help" className="text-xs text-neutral-600 mt-2 font-medium">현재 이메일 변경 기능은 지원하지 않습니다. 고객센터로 문의해주세요.</p>
+              <p id="account-email-help" className="text-xs text-neutral-600 mt-2 font-medium">
+                {profile.email
+                  ? '현재 이메일 변경 기능은 지원하지 않습니다. 고객센터로 문의해주세요.'
+                  : '등록된 이메일이 없어요. 외부 계정 연동에서 추가할 수 있어요(선택).'}
+              </p>
             </div>
             
-            <div>
-              <h3 className="text-sm font-bold mb-4 text-neutral-700">비밀번호 변경</h3>
-              <PasswordForm creatorName={creator_name} />
-            </div>
+            {profile.password ? (
+              <div>
+                <h3 className="text-sm font-bold mb-4 text-neutral-700">비밀번호 변경</h3>
+                <PasswordForm creatorName={creator_name} />
+              </div>
+            ) : (
+              // Discord 로 가입해 비밀번호가 없는 계정 — 바꿀 비밀번호가 없다.
+              <p className="text-xs text-neutral-600 font-medium leading-relaxed">
+                Discord로 가입해 비밀번호가 없는 계정이에요. 지금은 Discord로 로그인해요.
+                <br />
+                <Link href="/dashboard/connections" className="font-bold text-neutral-900 underline">
+                  외부 계정 연동
+                </Link>
+                에서 이메일 로그인을 추가할 수 있어요(선택).
+              </p>
+            )}
           </div>
         </section>
 
         {/* Section: 2FA Settings */}
-        <TwoFactorAuthSettings creatorName={creator_name} is2faEnabled={profile.two_factor_enabled} />
+        <TwoFactorAuthSettings creatorName={creator_name} is2faEnabled={profile.two_factor_enabled} hasPassword={!!profile.password} />
 
         {/* Section: Privacy Consent Status */}
         <PrivacyConsentStatus
@@ -64,7 +81,11 @@ export default async function DashboardAccountPage({
         />
 
         {/* Section: Danger Zone (Account Deletion) */}
-        <AccountDeletion creatorName={creator_name} is2faEnabled={profile.two_factor_enabled} />
+        <AccountDeletion
+          creatorName={creator_name}
+          is2faEnabled={profile.two_factor_enabled}
+          hasPassword={!!profile.password}
+        />
 
       </div>
     </div>

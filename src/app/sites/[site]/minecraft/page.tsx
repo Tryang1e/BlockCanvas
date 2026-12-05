@@ -3,7 +3,7 @@ import { notFound, redirect } from 'next/navigation'
 import { cookies } from 'next/headers'
 import Link from '@/components/dashboard/CreatorSiteLink'
 import { verifySession } from '@/lib/session'
-import { isAdminPanelAccess, canUseBuildDashboard } from '@/lib/roles'
+import { isAdminPanelAccess, canUseBuildDashboard, verificationSteps } from '@/lib/roles'
 import { getModerationState } from '@/lib/moderation'
 import { Plug, ArrowRight, CheckCircle2, Circle } from 'lucide-react'
 import ServerDashboard, { type ServerDashboardInitial } from '@/components/dashboard/ServerDashboard'
@@ -39,14 +39,10 @@ export default async function MinecraftStudioPage({
   const profile = await prisma.profile.findUnique({ where: { creator_name } })
   if (!profile) notFound()
 
-  // 3종 인증(디스코드 + 마인크래프트 + 웹 회원가입) 미완료 → 풀페이지 잠금 안내.
-  // (관리/유료 등급(creator/official/admin)은 마크 연동만 있으면 통과 — canUseBuildDashboard)
+  // 3종 인증 미완료 → 풀페이지 잠금 안내. 체크리스트는 판정(canUseBuildDashboard)과 같은 기준의
+  // verificationSteps — Discord 가입 계정엔 이메일 단계가 없고, 관리/유료 등급은 마크 연동만 본다.
   if (!canUseBuildDashboard(profile)) {
-    const steps = [
-      { label: '웹 회원가입 (이메일 · 비밀번호)', done: !!(profile.email && profile.password) },
-      { label: '디스코드 연동', done: !!profile.discord_id },
-      { label: '마인크래프트(정품) 연동', done: !!profile.minecraft_uuid },
-    ]
+    const steps = verificationSteps(profile)
     return (
       <div className="min-h-screen flex flex-col items-center justify-center bg-neutral-50 text-center p-6">
         <div className="w-16 h-16 mb-5 rounded-2xl bg-neutral-100 flex items-center justify-center">
@@ -54,7 +50,7 @@ export default async function MinecraftStudioPage({
         </div>
         <h1 className="text-2xl font-black text-neutral-900 mb-2">건축 대시보드 잠김</h1>
         <p className="text-neutral-500 font-medium mb-6 max-w-md">
-          건축 대시보드(월드 · 플롯)는 <b className="text-neutral-700">디스코드 · 마인크래프트 · 웹 회원가입</b> 3종 인증을 모두 마쳐야 이용할 수 있습니다.
+          건축 대시보드(월드 · 플롯)는 아래 인증을 모두 마쳐야 이용할 수 있습니다.
         </p>
         <div className="w-full max-w-sm space-y-2 mb-7 text-left">
           {steps.map((s) => (

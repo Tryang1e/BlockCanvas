@@ -97,13 +97,13 @@ export default function PrivacyConsentModal({ creatorName, previouslyConsented =
                 <tbody className="divide-y divide-neutral-200 text-neutral-600 font-medium">
                   <tr>
                     <td className="p-3 bg-neutral-50/30 font-bold">회원가입·계정 (이메일)</td>
-                    <td className="p-3">이메일 주소, 비밀번호(일방향 암호화), 식별자(하위 도메인 ID/creator_name) <span className="text-red-500 font-bold">[필수]</span></td>
+                    <td className="p-3">이메일 주소, 비밀번호(일방향 암호화), 식별자(하위 도메인 ID/creator_name) <span className="text-red-500 font-bold">[필수]</span> (Discord로 가입하면 이메일·비밀번호 없이 식별자만 — 원하면 가입 후 추가)</td>
                     <td className="p-3">로그인 및 크리에이터 본인 식별·인증, 보안 통지</td>
                   </tr>
                   <tr>
-                    <td className="p-3 bg-neutral-50/30 font-bold">Discord 연동</td>
+                    <td className="p-3 bg-neutral-50/30 font-bold">Discord 가입·로그인·연동</td>
                     <td className="p-3">Discord 계정 고유 ID, Discord 사용자명, 공식 Discord 서버 가입 여부 <span className="text-red-500 font-bold">[필수]</span></td>
-                    <td className="p-3">Discord 계정 연동·신원 연결, 서버 가입 여부에 따른 건축 이용 자격 부여·회수</td>
+                    <td className="p-3">Discord 계정 가입·로그인·연동·신원 연결, 서버 가입 여부에 따른 건축 이용 자격 부여·회수</td>
                   </tr>
                   <tr>
                     <td className="p-3 bg-neutral-50/30 font-bold">마인크래프트 정품 인증·연동</td>
@@ -157,7 +157,7 @@ export default function PrivacyConsentModal({ creatorName, previouslyConsented =
                 <li><span className="font-bold text-neutral-700">Resend, Inc. (미국)</span> — 수신자 이메일·인증 메일 내용 / 회원가입·서비스 통지 메일 발송</li>
                 <li><span className="font-bold text-neutral-700">Cloudflare, Inc. (미국 등 글로벌)</span> — 접속 트래픽(IP 포함)·DB 백업 파일 / 접속 중계·보안 및 재해 복구 백업</li>
                 <li><span className="font-bold text-neutral-700">Microsoft / Mojang Studios (미국 등)</span> — 이용자 본인이 직접 로그인하는 제3자 인증 / OAuth 토큰·회신 UUID·닉네임 / 마인크래프트 정품 본인 인증(토큰 미저장)</li>
-                <li><span className="font-bold text-neutral-700">Discord, Inc. (미국)</span> — OAuth 인가 코드·회신 Discord ID·사용자명, 서버 가입 여부 확인용 Discord ID 조회 / Discord 계정 본인 인증·연동 및 공식 서버 가입 여부 확인</li>
+                <li><span className="font-bold text-neutral-700">Discord, Inc. (미국)</span> — OAuth 인가 코드·회신 Discord ID·사용자명, 서버 가입 여부 확인용 Discord ID 조회 / Discord 계정 본인 인증(가입·로그인)·연동 및 공식 서버 가입 여부 확인</li>
                 <li><span className="font-bold text-neutral-700">Patreon, Inc. (미국)</span> — OAuth 인가 코드·회신 Patreon 사용자 ID·표시 이름·후원 상태 / 후원자 본인 인증 및 구독 혜택 부여(이메일·후원 금액 미저장)</li>
               </ul>
               <p className="text-neutral-500">

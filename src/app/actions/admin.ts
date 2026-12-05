@@ -6,7 +6,7 @@ import { revalidatePath } from 'next/cache'
 import { hashPassword } from '@/lib/hash'
 import { deleteUserPhysicalFiles } from '@/lib/file-delete'
 import { signSession } from '@/lib/session'
-import { roleToLpGroup, isSuperAdmin } from '@/lib/roles'
+import { roleToLpGroup, isSuperAdmin, isAdminPanelAccess, hasEmailLogin } from '@/lib/roles'
 import { setMinecraftLuckPermsGroup } from '@/lib/minecraft'
 import { requireStaff, requireSuperAdmin, currentAdminIdentity, assertCanActOn } from '@/lib/admin-auth'
 import { invalidateEconomyConfig } from '@/lib/economyConfig'
@@ -165,9 +165,17 @@ export async function updateUserRoleAction(id: string, role: string) {
       return { error: '알 수 없는 역할입니다.' }
     }
     // 슈퍼 관리자 계정의 역할은 변경 불가(자기 강등/타 계정 admin 남발 방지의 최소 방어).
-    const existing = await prisma.profile.findUnique({ where: { id }, select: { creator_name: true } })
+    const existing = await prisma.profile.findUnique({
+      where: { id },
+      select: { creator_name: true, email: true, password: true, two_factor_enabled: true, two_factor_secret: true },
+    })
     if (!existing) return { error: '대상 회원을 찾을 수 없습니다.' }
     if (existing.creator_name === 'admin') return { error: '슈퍼 관리자 계정의 역할은 변경할 수 없습니다.' }
+    // 관리자·매니저는 2단계 인증을 켠 경우만 Discord 로 로그인한다 — 이메일 로그인도 2단계 인증도 없는(Discord 로만
+    // 가입한) 계정을 올리면 그 사람은 다음 로그인부터 들어올 수 없다.
+    if (isAdminPanelAccess(role) && !hasEmailLogin(existing) && !(existing.two_factor_enabled && existing.two_factor_secret)) {
+      return { error: 'Discord로만 로그인하는 계정이에요. 관리자·매니저는 2단계 인증이 있어야 Discord로 로그인할 수 있으니, 본인이 먼저 2단계 인증을 켠 뒤에 바꿔 주세요.' }
+    }
     // 관리자가 직접 지정한 역할은 '구독이 준 역할'이 아니다 → role_granted_by_sub 표식을 해제한다.
     //   · 표식이 남아 있으면 만료 스윕(subscriptionLifecycle)이 관리자 지정 역할을 구독 상태에 맞춰 되돌려버린다.
     //   · 해제 후에는 구독이 만료돼도 이 역할이 유지된다(=관리자 수동 부여는 영구). 되돌리려면 다시 지정.

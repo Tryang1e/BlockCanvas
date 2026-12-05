@@ -1,7 +1,7 @@
 import { prisma } from '@/lib/prisma'
 import { ShieldCheck, UserCheck, UserX, Fingerprint } from 'lucide-react'
 import { currentAdminRole } from '@/lib/admin-auth'
-import { isSuperAdmin } from '@/lib/roles'
+import { isSuperAdmin, hasFullVerification, isDiscordOnlyAccount } from '@/lib/roles'
 import { AdminPageHeader, StatCard, StatGrid, Panel, PanelHeader } from '@/components/admin/ui'
 import MembersOverviewClient, { type MemberRow } from './MembersOverviewClient'
 
@@ -28,11 +28,12 @@ export default async function AdminMembersPage({
     orderBy: { created_at: 'desc' },
   })
 
-  const hasWeb = (p: (typeof profiles)[number]) => !!(p.email && p.password)
+  // 웹 가입: 이메일·비밀번호, 또는 Discord 가입 계정(이메일 인증 생략 — roles.hasFullVerification 과 같은 규칙)
+  const hasWeb = (p: (typeof profiles)[number]) => !!(p.email && p.password) || isDiscordOnlyAccount(p)
   const hasDiscord = (p: (typeof profiles)[number]) => !!p.discord_id
   const inGuild = (p: (typeof profiles)[number]) => !!p.discord_id && p.discord_in_guild
   const hasMc = (p: (typeof profiles)[number]) => !!p.minecraft_uuid
-  const fullVerified = (p: (typeof profiles)[number]) => hasWeb(p) && inGuild(p) && hasMc(p)
+  const fullVerified = (p: (typeof profiles)[number]) => hasFullVerification(p)
   const isPrivileged = (p: (typeof profiles)[number]) => ['admin', 'manager'].includes((p.role || '').toLowerCase())
 
   const total = profiles.length

@@ -155,26 +155,66 @@ type VerifiableProfile = {
   // 반드시 select 하도록 컴파일 타임에 강제한다(누락 시 조용히 미인증 처리되는 사고 방지).
   discord_in_guild: boolean | null;
   minecraft_uuid?: string | null;
-  email?: string | null;
-  password?: string | null;
+  // email·password 도 필수 필드 — 빠뜨리면(undefined) Discord 가입 계정으로 잘못 읽혀 인증이 통과되므로
+  // 모든 호출부가 select 하도록 컴파일 타임에 강제한다.
+  email: string | null;
+  password: string | null;
 };
 
 /**
- * 3종 인증 완료 여부 — 디스코드(연동 + **현재 길드 멤버**) + 마인크래프트(정품) + 웹 회원가입(이메일/비밀번호).
+ * Discord 로 가입해 이메일·비밀번호가 없는 계정 — 웹 로그인 수단이 Discord 자체다.
+ * (이메일·비밀번호를 나중에 추가하면 일반 계정과 같아진다.)
+ */
+export function isDiscordOnlyAccount(p: { discord_id?: string | null; email: string | null; password: string | null }): boolean {
+  return !!p.discord_id && !p.email && !p.password;
+}
+
+/**
+ * 이메일로 로그인할 수 있는지 — 이메일과 비밀번호가 둘 다 있어야 한다. 없으면 Discord 가 유일한 로그인 수단이라
+ * Discord 해제·(운영진의) 2단계 인증 해제처럼 그 길을 막는 일은 거절한다.
+ */
+export function hasEmailLogin(p: { email: string | null; password: string | null }): boolean {
+  return !!(p.email && p.password);
+}
+
+/**
+ * 3종 인증 완료 여부 — 디스코드(연동 + **현재 길드 멤버**) + 마인크래프트(정품) + 웹 가입.
+ * 웹 가입 단계: 이메일 가입은 이메일·비밀번호(가입 때 이메일 인증을 거침), Discord 가입은 생략한다
+ * (사장님 결정 2026-12-05 — Discord 로그인이 곧 웹 계정이라 이메일 인증을 따로 요구하지 않는다).
  * 인게임 건축 권한(LP builder, roleSync.evaluateBuildAccess) 과 웹 건축 대시보드 접근의 단일 기준.
  * Discord 서버를 이탈하면 discord_in_guild=false 가 되어 즉시 미인증으로 떨어진다(권한 자동 회수).
  */
 export function hasFullVerification(p: VerifiableProfile): boolean {
-  return !!(p.discord_id && p.discord_in_guild && p.minecraft_uuid && p.email && p.password);
+  const web = !!(p.email && p.password) || isDiscordOnlyAccount(p);
+  return !!(p.discord_id && p.discord_in_guild && p.minecraft_uuid && web);
 }
 
 /**
  * 건축 대시보드/플롯 사용 가능 여부.
- *  - 일반 사용자(user): 3종 인증(디스코드+마크+웹가입) 모두 완료해야 함.
+ *  - 일반 사용자(user): 3종 인증(디스코드+마크+웹가입 — Discord 가입은 이메일 생략) 모두 완료해야 함.
  *  - 관리/유료 등급(lite/creator/official/manager/admin): 마인크래프트 연동만 있으면 됨(소비자 3종 게이트 면제 — evaluateBuildAccess 와 동일 철학).
  */
 export function canUseBuildDashboard(p: VerifiableProfile): boolean {
   if (!p.minecraft_uuid) return false; // 대시보드는 마크 연동 전제(없으면 무의미)
   if ((p.role || "").toLowerCase() !== "user") return true; // 관리/유료 등급 면제
   return hasFullVerification(p);
+}
+
+export type VerificationStep = { key: "discord" | "guild" | "minecraft" | "email"; label: string; done: boolean };
+
+/**
+ * 건축 대시보드까지의 단계 목록 — /minecraft 잠금 화면 체크리스트와 허브 "건축하려면 남은 것"이 같이 쓴다.
+ * 판정은 canUseBuildDashboard 와 같다: 전부 done ⇔ canUseBuildDashboard(테스트로 모든 조합 고정).
+ * 관리/유료 등급은 마인크래프트 단계만, Discord 가입 계정에는 이메일 단계가 없다.
+ */
+export function verificationSteps(p: VerifiableProfile): VerificationStep[] {
+  const minecraft: VerificationStep = { key: "minecraft", label: "마인크래프트(정품) 연결", done: !!p.minecraft_uuid };
+  if ((p.role || "").toLowerCase() !== "user") return [minecraft];
+  const steps: VerificationStep[] = [
+    { key: "discord", label: "Discord 연결", done: !!p.discord_id },
+    { key: "guild", label: "공식 Discord 서버 참여", done: !!(p.discord_id && p.discord_in_guild) },
+    minecraft,
+  ];
+  if (!isDiscordOnlyAccount(p)) steps.push({ key: "email", label: "이메일 인증", done: !!(p.email && p.password) });
+  return steps;
 }

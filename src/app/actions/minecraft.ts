@@ -650,7 +650,7 @@ export async function claimPlotAction(plotId: string, world: string) {
       return { success: false, error: "먼저 마인크래프트 계정을 연동해주세요." };
     }
     if (!canUseBuildDashboard(profile)) {
-      return { success: false, error: "플롯 구매는 디스코드·마인크래프트·웹 회원가입(이메일/비밀번호) 3종 인증을 모두 완료해야 가능합니다." };
+      return { success: false, error: "플롯 구매는 디스코드 서버 참여와 마인크래프트 연동까지 인증을 모두 마쳐야 가능합니다." };
     }
 
     const res = await claimPlot(id, profile.minecraft_uuid, world, profile.plot_slot_bonus);

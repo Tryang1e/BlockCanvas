@@ -20,7 +20,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 const ICONS = { 'getting-started': Compass, building: Blocks, website: Grid2X2, account: ShieldCheck, community: MessageCircle, reference: Terminal }
 
 const SCREEN_GUIDES = [
-  { slug: 'getting-started/signup', tour: 'signup', title: '회원가입과 로그인', description: '이메일 인증부터 내 계정 연결까지.', image: 'guide-login-form', width: 425, height: 390 },
+  { slug: 'getting-started/signup', tour: 'signup', title: '회원가입과 로그인', description: 'Discord·이메일 가입부터 내 계정 연결까지.', image: 'guide-login-form', width: 425, height: 390 },
   { slug: 'website/dashboard', tour: 'dashboard', title: '내 대시보드', description: '활동, 계정과 건축 관리 메뉴 찾기.', image: 'guide-dashboard-shortcuts', width: 965, height: 90 },
   { slug: 'building/plots', tour: 'plots', title: '플롯 찾기', description: '좌표를 고르고 위치와 멤버 확인하기.', image: 'guide-plot-list', width: 200, height: 350 },
   { slug: 'building/schematics', tour: 'schematic-selection', title: '스키매틱 정리', description: '파일 여러 개를 선택하고 폴더로 옮기기.', image: 'guide-schematic-selected', width: 1209, height: 264 },
@@ -41,7 +41,7 @@ export default async function WikiPage({ params }: Props) {
     <header className={styles.hero}><div><span className={styles.eyebrow}><BookOpen size={15} />이용 안내</span><h1>BlockCanvas 위키</h1><p>처음 접속하는 방법부터 월드 백업까지.<br />궁금한 기능을 검색하거나 아래에서 골라보세요.</p></div></header>
     <section className={styles.startSection} aria-labelledby="wiki-start-title"><div className={styles.sectionHeading}><h2 id="wiki-start-title">처음 오셨나요?</h2><Link href="/wiki/getting-started">시작 순서 보기 <ArrowRight size={14} /></Link></div>
       <div className={styles.startSteps}>{[
-        { title: '계정 만들기', detail: '회원가입과 이메일 인증', href: '/wiki/getting-started/signup' },
+        { title: '계정 만들기', detail: 'Discord·이메일로 회원가입', href: '/wiki/getting-started/signup' },
         { title: '내 계정 연결하기', detail: 'Minecraft · Discord 연결', href: '/wiki/getting-started/account-linking' },
         { title: '건축 시작하기', detail: '내게 맞는 건축 공간 찾기', href: '/wiki/building' },
       ].map((step, index) => <Link key={step.href} href={step.href}><span className={styles.stepNumber}>0{index + 1}</span><span><strong>{step.title}</strong><small>{step.detail}</small></span><ArrowRight size={16} /></Link>)}</div>

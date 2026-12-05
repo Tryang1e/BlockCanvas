@@ -19,7 +19,12 @@ export function isDiscordOAuthConfigured(): boolean {
   return !!getClientId() && !!getClientSecret();
 }
 
-/** Discord 동의 화면 URL 구성. */
+/**
+ * Discord 동의 화면 URL 구성.
+ * prompt=none — 이미 이 앱을 승인한 사람은 승인 화면 없이 바로 돌아온다(로그인마다 승인 화면이 뜨던 것을 없앰,
+ * 사장님 요청 2026-12-05). Discord 문서상 prompt 는 "이미 승인한 경우를 어떻게 다룰지"만 정하므로 처음 승인하는
+ * 사람은 승인 화면을 그대로 본다. (consent 는 매번 다시 승인받는다.)
+ */
 export function buildDiscordAuthorizeUrl(state: string, redirectUri: string): string {
   const params = new URLSearchParams({
     client_id: getClientId(),
@@ -27,7 +32,7 @@ export function buildDiscordAuthorizeUrl(state: string, redirectUri: string): st
     response_type: "code",
     scope: SCOPE,
     state,
-    prompt: "consent",
+    prompt: "none",
   });
   return `${AUTHORIZE_URL}?${params.toString()}`;
 }
@@ -35,6 +40,8 @@ export function buildDiscordAuthorizeUrl(state: string, redirectUri: string): st
 export interface DiscordIdentity {
   id: string;
   username: string;
+  /** Discord 표시 이름(자유 닉네임, 없으면 null) — 가입 마무리 화면의 닉네임 기본값에만 쓴다. */
+  globalName: string | null;
 }
 
 /**
@@ -96,5 +103,9 @@ export async function exchangeCodeForDiscordIdentity(code: string, redirectUri: 
 
   // discord_username 에는 '아이디(핸들, 예: rain7857)' = user.username 을 저장한다.
   // user.global_name 은 자유 표시이름(닉네임)이라 핸들과 다를 수 있어 우선순위에서 뒤로 둔다.
-  return { id: String(user.id), username: String(user.username || user.global_name || user.id) };
+  return {
+    id: String(user.id),
+    username: String(user.username || user.global_name || user.id),
+    globalName: typeof user.global_name === "string" && user.global_name.trim() ? user.global_name.trim() : null,
+  };
 }

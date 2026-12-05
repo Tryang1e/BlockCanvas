@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { prisma } from "@/lib/prisma";
 import { sessionProfile } from "@/lib/server-auth";
-import { exchangeCodeForIdentity } from "@/lib/minecraftOAuth";
+import { exchangeCodeForIdentity, MinecraftOAuthError, MC_RETURN_COOKIE } from "@/lib/minecraftOAuth";
+import { oauthErrorParamCode } from "@/lib/minecraftLinkHelp";
 import { evaluateBuildAccess } from "@/lib/roleSync";
 import { oauthRedirectUri, publicUrl, creatorUrl } from "@/lib/publicUrl";
 import { isIdentityBlockedStrict } from "@/lib/blocklist";
@@ -14,6 +15,7 @@ import { pushWorldAccess } from "@/lib/worldManage";
  * GET /api/auth/minecraft/callback
  * 로그인된 크리에이터 Profile 에 마크(정품 Java) 계정을 연동한다.
  * redirect_uri / 리다이렉트 대상 모두 공개 호스트 기준(터널 대응).
+ * 실패는 원인 코드(minecraftLinkHelp 의 MinecraftLinkErrorCode)로 넘겨 화면이 원인별 안내를 보여주게 한다.
  */
 export async function GET(req: NextRequest) {
   const cookieStore = await cookies();
@@ -22,10 +24,12 @@ export async function GET(req: NextRequest) {
   const state = url.searchParams.get("state");
   const oauthError = url.searchParams.get("error");
   const savedState = cookieStore.get("mc_oauth_state")?.value;
+  const toHub = cookieStore.get(MC_RETURN_COOKIE)?.value === "hub";
   const redirectUri = oauthRedirectUri(req, "/api/auth/minecraft/callback");
 
   const clear = (res: NextResponse) => {
     res.cookies.set("mc_oauth_state", "", { maxAge: 0, path: "/" });
+    res.cookies.set(MC_RETURN_COOKIE, "", { maxAge: 0, path: "/" });
     return res;
   };
 
@@ -33,13 +37,14 @@ export async function GET(req: NextRequest) {
   if (!profile) return clear(NextResponse.redirect(publicUrl(req, "/")));
   const creatorName = profile.creator_name;
 
-  // 중앙화: OAuth 가 auth.<base> 에서 처리되므로, 결과는 크리에이터 본인 서브도메인 대시보드로 되돌린다.
+  // 중앙화: OAuth 가 auth.<base> 에서 처리된다. 허브에서 시작했으면 허브로, 아니면 본인 대시보드 연동 화면으로.
   const accountUrl = (params: Record<string, string>) => {
     const qs = new URLSearchParams(params).toString();
+    if (toHub) return publicUrl(req, `/auth${qs ? `?${qs}` : ""}`).toString();
     return creatorUrl(req, creatorName, `/dashboard/connections${qs ? `?${qs}` : ""}`);
   };
 
-  if (oauthError) return clear(NextResponse.redirect(accountUrl({ mc_error: oauthError })));
+  if (oauthError) return clear(NextResponse.redirect(accountUrl({ mc_error: oauthErrorParamCode(oauthError) })));
   if (!code || !state || !savedState || state !== savedState) {
     return clear(NextResponse.redirect(accountUrl({ mc_error: "invalid_state" })));
   }
@@ -87,6 +92,8 @@ export async function GET(req: NextRequest) {
     return clear(NextResponse.redirect(accountUrl({ mc_linked: "1" })));
   } catch (error: unknown) {
     console.error("Minecraft OAuth callback error:", error instanceof Error ? error.message : String(error));
-    return clear(NextResponse.redirect(accountUrl({ mc_error: "oauth_failed" })));
+    // Xbox 프로필 없음·한국 본인 인증·자녀 계정·지역·자바 없음은 원인 코드로, 그 밖의 실패는 oauth_failed 로.
+    const mcError = error instanceof MinecraftOAuthError ? error.code : "oauth_failed";
+    return clear(NextResponse.redirect(accountUrl({ mc_error: mcError })));
   }
 }

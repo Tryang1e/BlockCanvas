@@ -9,6 +9,8 @@ interface DiscordStatus {
   linked: boolean;
   discordId: string | null;
   discordUsername: string | null;
+  /** 이메일 로그인이 있어 해제해도 로그인할 수 있는지 — 없으면(Discord 가입 계정) 해제 버튼을 숨긴다. */
+  canUnlink: boolean;
 }
 
 export default function DiscordIntegration({
@@ -20,6 +22,7 @@ export default function DiscordIntegration({
     linked: false,
     discordId: null,
     discordUsername: null,
+    canUnlink: false,
   });
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
@@ -39,6 +42,7 @@ export default function DiscordIntegration({
           linked: res.linked || false,
           discordId: res.discordId || null,
           discordUsername: res.discordUsername || null,
+          canUnlink: !!res.canUnlink,
         });
         setStatusError(null);
       } else {
@@ -75,7 +79,7 @@ export default function DiscordIntegration({
     try {
       const res = await unlinkDiscord();
       if (res.success) {
-        setStatus({ linked: false, discordId: null, discordUsername: null });
+        setStatus({ linked: false, discordId: null, discordUsername: null, canUnlink: false });
         setStatusError(null);
         setMessage({ type: "success", text: "디스코드 계정이 성공적으로 연동 해제되었습니다." });
       } else {
@@ -110,7 +114,7 @@ export default function DiscordIntegration({
             디스코드 계정을 연결하면 봇에서 <code className="text-indigo-600">/홍보</code>·<code className="text-indigo-600">/판매</code> 로 내 플롯을 홍보할 수 있습니다.
           </p>
         </div>
-        {status.linked && (
+        {status.linked && status.canUnlink && (
           <button
             type="button"
             onClick={handleUnlink}
@@ -163,7 +167,15 @@ export default function DiscordIntegration({
             </div>
           </div>
           <div className="text-xs text-neutral-500 font-medium md:text-right">
-            디스코드 계정이 성공적으로 연결되어 있습니다.
+            {status.canUnlink ? (
+              "디스코드 계정이 성공적으로 연결되어 있습니다."
+            ) : (
+              <>
+                Discord로 로그인하는 계정이라 연결을 해제할 수 없어요.
+                <br />
+                이메일 로그인을 추가하면 해제할 수 있어요.
+              </>
+            )}
           </div>
         </div>
       ) : (
