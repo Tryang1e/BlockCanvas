@@ -26,7 +26,7 @@ function harness(replies:ImportReply[],options:{failUpdateOnce?:boolean;collisio
     fs:{promises:{unlink:async(p:string)=>{calls.push('unlink:'+p)}}},
     '@/lib/prisma':{prisma:{minecraftWorld:model}},
     '@/lib/server-auth':{sessionProfile:async()=>({id:'owner',creator_name:'owner',role:'official',minecraft_uuid:'uuid'})},
-    '@/lib/worldQuota':{getWorldQuotaBytes:()=>Infinity},
+    '@/lib/worldQuota':{profileQuotaBytes:()=>Infinity},
     '@/lib/worldIcons':{WORLD_ICON_KEYS:[]},
     '@/lib/worldPerms':{parseTrusted:()=>[]},
     '@/lib/worldNaming':{computeWorldKey:()=> 'key',worldFolderFromKey:()=> 'w_folder'},

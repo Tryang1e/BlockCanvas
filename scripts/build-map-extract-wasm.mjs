@@ -24,7 +24,7 @@ const body = readFileSync(`${output}.tmp`);
 const wasmModule = new WebAssembly.Module(body);
 if (WebAssembly.Module.imports(wasmModule).length) throw new Error("Map extractor must have no imports");
 const instance = new WebAssembly.Instance(wasmModule);
-if (instance.exports.mx_abi() !== 1 || instance.exports.mx_limits(0) !== 32 || instance.exports.memory.buffer.byteLength > memoryCap) throw new Error("Invalid map extractor ABI");
+if (instance.exports.mx_abi() !== 2 || instance.exports.mx_limits(0) !== 32 || instance.exports.memory.buffer.byteLength > memoryCap) throw new Error("Invalid map extractor ABI");
 renameSync(`${output}.tmp`, output);
 const version = spawnSync(rustc, ["--version"], { encoding: "utf8", windowsHide: true });
 const info = { bytes: body.length, sha256: createHash("sha256").update(body).digest("hex"), memoryBytes: instance.exports.memory.buffer.byteLength,

@@ -32,6 +32,12 @@
  * past it turns back to the nearest standard view, where baking and merging carry on as before. Free
  * meshes are kept within WORLD_BUDGET; back in a standard view they stand in for tiles whose texture
  * for that angle is not baked yet, so returning from a turn shows no gaps.
+ *
+ * Close up, a standard view draws those meshes too (`direct`, drawDirect): where its tiles' free meshes
+ * fit a free view's face budget, blocks show as sharp as in a free view and nothing is baked, so the
+ * close-up textures a bake would need (megabytes a tile) never crowd the far view's small ones out of
+ * TEXTURE_BUDGET, whose eviction also keeps small textures longest (memory.ts): zooming back out finds
+ * the far view still there.
  */
 import { CENTRE_SLOT, neighbourSlot, rimsChangeTints, type TileRim } from "./biome-colors";
 import { TEXTURE_FADE_FROM, TEXTURE_FADE_TO, type CellMeans } from "./cell-means";
@@ -45,6 +51,7 @@ import {
   STANDARD_PITCH, axesOf, clampPitch, freeMinScale, groundUnder, isStandardAngle, nearestRotation, normalizeYaw, screenOf,
   turnBetween, type Axes,
 } from "./camera";
+import { evictionOrder, type EvictionCandidate } from "./memory";
 import { VERTEX_BYTES, type TileImage, type TileMesh } from "./mesher";
 import { REGION_TILES, parsePack } from "./pack";
 import { fetchWithRetry, retryDelay } from "./retry";
@@ -68,6 +75,8 @@ export type RendererStatus = {
    * while it turns freely (then `rotation` is the quarter turn nearest to the yaw, the one a reset returns to).
    */
   yaw: number; pitch: number; free: boolean;
+  /** A standard view close enough to draw its blocks directly, as a free view does (sharp at any zoom; nothing baked). */
+  direct: boolean;
   bakeMs: number; meshMs: number; frameMs: number; center: { x: number; z: number };
   /** Baked LOD: "on" (fresh), "stale" (only checked level-0 images), "off" (none / ?lod=0 / other assets), "pending" (not asked yet). */
   lod: "pending" | "on" | "stale" | "off"; lodKiB: number;
@@ -82,6 +91,8 @@ export type RendererStatus = {
 export type MapView = { sx: number; sy: number; scale: number; rotation: Rotation; yaw: number; pitch: number; width: number; height: number; dpr: number };
 type Options = {
   canvas: HTMLCanvasElement; world: MapWorldInfo; apiBase?: string; onStatus?: (status: RendererStatus) => void;
+  /** Sent with every request for the world's data: a share link's token (MAP_SHARE_HEADER, src/lib/map-tiles/share.ts). */
+  headers?: Record<string, string>;
   /** Called in the frame that first draws a changed view (pan, zoom, rotation, canvas size), after drawing it. */
   onView?: (view: MapView) => void;
 };
@@ -161,6 +172,8 @@ const FREE_MOVING_MS = 150, FREE_MOVING_DOWNSCALE = 2, FREE_SLOW_MS = 36, FREE_P
  * while their real boxes are not known, and the ones just turned away from; the least recently visible go first.
  */
 const WORLD_BUDGET = 192 * 1024 * 1024;
+/** A direct standard view (see `direct`) stays direct down to this share of the scale it became direct at (its free floor). */
+const DIRECT_EXIT = 0.85;
 /** Length of an animated turn (keys, buttons, back to a standard view) and of the zoom-in before a turn (ms). */
 const TURN_MS = 300;
 /** Degrees per CSS pixel of a turning drag: yaw for sideways, pitch for up and down (about Lodeway's). */
@@ -197,8 +210,11 @@ type Tile = {
    */
   knownFaces: number; bakeFaces: number; stored: number;
   bytes: ArrayBuffer | null; encoding: string; bytesSize: number;
-  /** `failures`: failed downloads in a row (back-off); `decodeFailures`: bytes the worker could not read (given up at MAX_DECODE_FAILURES). */
-  fetching: boolean; meshing: boolean; retryAt: number; failures: number; decodeFailures: number;
+  /**
+   * `failures`: failed downloads in a row (back-off); `decodeFailures`: bakes or images the worker could not
+   * make from the bytes, `worldFailures`: free-camera meshes likewise (each given up at MAX_DECODE_FAILURES).
+   */
+  fetching: boolean; meshing: boolean; retryAt: number; failures: number; decodeFailures: number; worldFailures: number;
   mesh: GpuMesh | null; bounds: Map<Rotation, Bounds>; emptyRotations: number;
   /** Free-camera mesh (built while a free view wants it, kept within WORLD_BUDGET); `worldEmpty`: it has no face at all. */
   world: WorldGpu | null; worldEmpty: boolean;
@@ -359,6 +375,8 @@ export class TileMapRenderer {
   private readonly gl: WebGL2RenderingContext;
   private readonly world: MapWorldInfo;
   private readonly api: string;
+  /** Sent with every request for this world's data (a share link's token: MAP_SHARE_HEADER). */
+  private readonly headers: Record<string, string> | undefined;
   private readonly onStatus?: (status: RendererStatus) => void;
   private readonly onView?: (view: MapView) => void;
   /** The view last given to onView, so an unchanged frame does not call it again. */
@@ -408,6 +426,20 @@ export class TileMapRenderer {
    * standard view's (rotation * 90, STANDARD_PITCH). `axes` is the projection the camera and frames use.
    */
   private free = false;
+  /**
+   * A standard view close enough that its tiles' free-camera meshes fit a free view's face budget
+   * (directFits) draws those meshes as a free view does (drawDirect): block textures as sharp as the screen
+   * at any zoom, where a bake shows them at its band (up to 2.4x coarser than the screen while chooseBand
+   * holds a band, and never finer than band 8), and nothing baked for it — a band-8 texture is ~5.6 MiB a
+   * tile, so a look around up close used to push every far texture out of TEXTURE_BUDGET and zooming back
+   * out drew the far view again. A quarter turn there needs no bake either (the meshes do not depend on the
+   * angle). Decided again (`directAsked`) when the visible set is listed again (its key holds the screen's
+   * bounds, so a zoom too), the GPU is found slow (the face budget drops), a free-camera mesh is built (its
+   * real face count replaces the guess, which from stored bytes alone can be several times too low) or the
+   * meshes reach WORLD_BUDGET, with DIRECT_EXIT of slack on the way out so a view at the line does not flip
+   * between the two.
+   */
+  private direct = false; private directAsked = "";
   private yaw = 0; private pitch = STANDARD_PITCH;
   private axes: Axes = axesOf(0, STANDARD_PITCH);
   private tween: Tween | null = null;
@@ -481,6 +513,8 @@ export class TileMapRenderer {
   private halted = false;
   /** The WebGL context is lost: frames and GPU uploads pause until it is restored. */
   private contextLost = false;
+  /** No frames while the canvas is hidden (pause/resume). */
+  private paused = false;
   /** Aborts the start-up requests with the renderer. */
   private readonly aborter = new AbortController();
   /** Every download in flight (aborted on destroy/halt; some also once unwanted, see cancelUnwanted). */
@@ -506,6 +540,7 @@ export class TileMapRenderer {
     this.canvas = options.canvas; this.world = options.world; this.onStatus = options.onStatus; this.onView = options.onView;
     this.worldTop = typeof options.world.top === "number" && Number.isFinite(options.world.top) ? options.world.top : null;
     this.api = options.apiBase ?? "/api/map-tiles";
+    this.headers = options.headers;
     const gl = this.canvas.getContext("webgl2", { antialias: false, premultipliedAlpha: true, alpha: false });
     if (!gl) throw new Error("WebGL2를 사용할 수 없는 브라우저입니다.");
     this.gl = gl;
@@ -816,6 +851,30 @@ export class TileMapRenderer {
       scale = next;
     }
     return scale;
+  }
+
+  /**
+   * Whether this standard view draws directly (see `direct`): a view of single tiles, no further out than a
+   * free view may be (freeMin), whose tiles' free meshes come to no more faces than a free view may draw
+   * (FREE_FACES, FREE_FACES_SLOW on a GPU found slow), counted at this very scale. Not freeFloor: that one
+   * gives in at FREE_COST_MAX (a free view the user turns must still come out somewhere), so any view that
+   * close would pass however busy, and a standard view can always bake instead. Once direct, it stays so
+   * until DIRECT_EXIT further out (faces grow with the square of that). Nor while the meshes it shows are
+   * over WORLD_BUDGET with visible tiles still waiting for theirs: none would be built (scheduleWorldMeshes).
+   * A far view is turned down before anything is weighed.
+   */
+  private directFits(width: number, height: number) {
+    if (this.level !== 0 || !this.programsLinked || !this.atlas) return false;
+    const slack = this.direct ? DIRECT_EXIT : 1, scale = this.cam.scale;
+    if (scale < this.freeMin(width, height) * slack) return false;
+    if (this.stats.worldBytes > WORLD_BUDGET && this.visibleTiles.some(t => this.awaitsWorld(t))) return false;
+    const budget = (this.slowPixels ? FREE_FACES_SLOW : FREE_FACES) / (slack * slack);
+    return this.scanFree(width, height, scale).faces <= budget;
+  }
+
+  /** A tile a direct view still waits for: not empty at this angle, and without its free mesh yet. */
+  private awaitsWorld(tile: Tile) {
+    return !tile.world && !tile.worldEmpty && !(tile.emptyRotations & (1 << this.rotation));
   }
 
   /**
@@ -1191,7 +1250,25 @@ export class TileMapRenderer {
 
   // ------------------------------------------------------------------ frame loop
   private requestFrame() {
-    if (!this.raf && !this.destroyed && !this.halted && !this.contextLost) this.raf = requestAnimationFrame(() => { this.raf = 0; this.tick(); });
+    if (!this.raf && !this.destroyed && !this.halted && !this.contextLost && !this.paused) this.raf = requestAnimationFrame(() => { this.raf = 0; this.tick(); });
+  }
+
+  /**
+   * Stops drawing while the canvas is hidden (a dashboard tab switched away): a hidden canvas has no size,
+   * and a frame drawn at it would drop what the view had. Downloads already under way finish; resume()
+   * draws the view again as it was.
+   */
+  pause() {
+    if (this.paused || this.destroyed) return;
+    this.paused = true;
+    if (this.raf) { cancelAnimationFrame(this.raf); this.raf = 0; }
+  }
+
+  resume() {
+    if (!this.paused || this.destroyed) return;
+    this.paused = false;
+    this.visibleKey = ""; this.queueBuiltAt = -Infinity; // the canvas may have another size now
+    this.pump(); this.requestFrame();
   }
 
   private tick() {
@@ -1218,14 +1295,31 @@ export class TileMapRenderer {
       this.pump();
       this.drawFree(width, height, this.freeDownscale(width, height, started));
     } else {
-      this.moving = false;
       this.updateVisible(width, height);
-      this.loadLodIndexes();
-      // Merged views built from a fresh bake need no tile at all; while the first LOD answer is out, they wait for it.
-      if (this.level === 0 || !(this.lodMerged || this.lodDeciding)) this.loadIndexes();
-      pending = this.workWithinBudget(started);
-      this.pump(); // after the wanted set is fresh for this frame
-      this.draw(width, height);
+      const asked = `${this.visibleKey}|${this.slowPixels > 0}|${this.stats.worlds}|${this.stats.worldBytes > WORLD_BUDGET}`;
+      if (asked !== this.directAsked) {
+        this.directAsked = asked;
+        const direct = this.directFits(width, height);
+        // The queues were sorted for the other kind of frame (bakes, or free-camera meshes) and may hold the
+        // same tiles (same wanted key): sort them again, or this one could wait for input with nothing to do.
+        if (direct !== this.direct) { this.direct = direct; this.queueBuiltAt = -Infinity; }
+      }
+      if (this.direct) {
+        // Close enough: the visible tiles want their free-camera meshes, as a free view's do; nothing is baked.
+        this.loadIndexes();
+        this.setWanted(this.visibleTiles);
+        this.lodWanted = [];
+        this.pump();
+        this.drawDirect(width, height, this.freeDownscale(width, height, started));
+      } else {
+        this.moving = false;
+        this.loadLodIndexes();
+        // Merged views built from a fresh bake need no tile at all; while the first LOD answer is out, they wait for it.
+        if (this.level === 0 || !(this.lodMerged || this.lodDeciding)) this.loadIndexes();
+        pending = this.workWithinBudget(started);
+        this.pump(); // after the wanted set is fresh for this frame
+        this.draw(width, height);
+      }
     }
     this.emitView(width, height, dpr);
     this.evict();
@@ -1300,6 +1394,8 @@ export class TileMapRenderer {
   }
 
   private get level() { return bandLevel(this.band); }
+  /** Frames draw free-camera meshes (a free view, or a direct standard view): tiles need those rather than textures. */
+  private get meshView() { return this.free || this.direct; }
   /** Band at which leaf tiles are baked: the current band, or the coarsest tile band under merged units. */
   private get tileBand(): number { return Math.max(this.band, TILE_MIN_BAND); }
   /**
@@ -1307,7 +1403,7 @@ export class TileMapRenderer {
    * and then every texture at that band comes from them: a GPU bake there samples single atlas texels
    * (measured 10% brighter on grass), so mixing the two showed tile-sized brightness patches.
    */
-  private get imagePath() { return !this.free && this.tileBand === TILE_MIN_BAND && this.workers.some(w => w.images); }
+  private get imagePath() { return !this.meshView && this.tileBand === TILE_MIN_BAND && this.workers.some(w => w.images); }
   /** Merged units of this view come from a fresh bake. */
   private get lodMerged() { return this.level > 0 && this.lodMode === "on" && this.lodFresh; }
   /**
@@ -1494,6 +1590,9 @@ export class TileMapRenderer {
     if (!bounds) {
       // A baked image's box (snapped outwards to texels) bounds what the tile draws; not its bounds, which also carry the bake's depth range.
       const lod = tile.textures.get(textureKey(this.rotation, TILE_MIN_BAND));
+      // Its free mesh's box (what any angle shows, so this one's too), as a free view lists it: a direct view
+      // bakes nothing, and its column down to the world's floor would list tiles whose ground is off screen.
+      if (!lod?.lod && tile.world) return this.screenBox(this.worldBoxOf(tile, yLo, yHi));
       // Not drawn yet: up to its own top where the index recorded it.
       if (!lod?.lod) return tileScreenBox(tx, tz, yLo, tile.top !== null ? Math.min(yHi, tile.top + 1) : yHi);
       const [ox, oy] = tileOrigin(tx, tz);
@@ -1540,7 +1639,7 @@ export class TileMapRenderer {
     this.indexLoading++;
     const x0 = bx * INDEX_BLOCK, z0 = bz * INDEX_BLOCK, download = this.startDownload();
     let failed: Response | null = null;
-    void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/tiles?x0=${x0}&z0=${z0}&x1=${x0 + INDEX_BLOCK - 1}&z1=${z0 + INDEX_BLOCK - 1}`, { signal: download.signal })
+    void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/tiles?x0=${x0}&z0=${z0}&x1=${x0 + INDEX_BLOCK - 1}&z1=${z0 + INDEX_BLOCK - 1}`, { signal: download.signal, headers: this.headers })
       .then(async response => {
         if (response.status === 404) { this.halt("이 월드를 볼 수 없습니다. 지워졌거나 볼 권한이 없어졌습니다."); return; }
         if (response.status === 429 || response.status === 503) { this.refused(response); state.retryAt = this.busyUntil; return; }
@@ -1623,7 +1722,7 @@ export class TileMapRenderer {
     if (existing) { this.dropTileData(existing, true); this.invalidateUnitsFor(tx, tz); }
     this.tiles.set(key, {
       key, serial: ++this.tileSerial, tx, tz, hash, top, knownFaces: 0, bakeFaces: 0, stored, region: `${Math.floor(tx / REGION_TILES)},${Math.floor(tz / REGION_TILES)}`,
-      bytes: null, encoding: "gzip", bytesSize: 0, fetching: false, meshing: false, retryAt: 0, failures: 0, decodeFailures: 0,
+      bytes: null, encoding: "gzip", bytesSize: 0, fetching: false, meshing: false, retryAt: 0, failures: 0, decodeFailures: 0, worldFailures: 0,
       mesh: null, bounds: new Map(), emptyRotations: 0, world: null, worldEmpty: false, textures: new Map(), lastVisible: existing?.lastVisible ?? 0,
       wantedAt: existing?.wantedAt ?? 0, priority: 0, rim: null, rimId: 0,
     });
@@ -1679,14 +1778,14 @@ export class TileMapRenderer {
   }
 
   /** Nothing to draw in this view: no face in the standard view's rotation, or none at all for a free view. */
-  private isEmpty(tile: Tile) { return this.free ? tile.worldEmpty : (tile.emptyRotations & (1 << this.rotation)) !== 0; }
+  private isEmpty(tile: Tile) { return this.meshView ? tile.worldEmpty : (tile.emptyRotations & (1 << this.rotation)) !== 0; }
   /**
    * What the current view still needs from a tile: 2 = no usable texture (any band at level > 0),
    * 1 = only a stale one (newer neighbour rims change its tints), 0 = nothing. A free view needs the
    * tile's free-camera mesh instead, in the same terms.
    */
   private textureNeed(tile: Tile): number {
-    if (this.free) return tile.worldEmpty ? 0 : !tile.world ? 2 : tile.world.stale ? 1 : 0;
+    if (this.meshView) return tile.worldEmpty ? 0 : !tile.world ? 2 : tile.world.stale ? 1 : 0;
     if (this.isEmpty(tile)) return 0;
     const baked = this.level === 0 ? tile.textures.get(textureKey(this.rotation, this.band)) : this.anyTexture(tile);
     return !baked ? 2 : baked.stale ? 1 : 0;
@@ -1694,7 +1793,7 @@ export class TileMapRenderer {
   private needsTexture(tile: Tile) { return this.textureNeed(tile) > 0; }
   /** The tile's mesh can be baked now: the current rotation, and not stale unless there is no texture to show at all. */
   private bakeable(tile: Tile) {
-    if (this.free) return false;
+    if (this.meshView) return false;
     const mesh = tile.mesh;
     return !!mesh && mesh.rotation === this.rotation && (!mesh.stale || this.textureNeed(tile) === 2);
   }
@@ -1737,7 +1836,7 @@ export class TileMapRenderer {
     }
     needed.sort((a, b) => a.priority - b.priority);
     // Tiles whose image a level-0 pack provides (or may: its index is loading) are neither meshed here nor fetched in regions.
-    const viaLod = !this.free && this.lodMode !== "off" && this.tileBand === TILE_MIN_BAND ? new Set(needed.filter(t => this.lodSource(t) !== null)) : null;
+    const viaLod = !this.meshView && this.lodMode !== "off" && this.tileBand === TILE_MIN_BAND ? new Set(needed.filter(t => this.lodSource(t) !== null)) : null;
     this.fetchQueue = needed.filter(t => !t.bytes || viaLod?.has(t)); this.fetchCursor = 0;
     this.meshQueue = needed.filter(t => t.bytes && !t.meshing && (imagePath || !this.bakeable(t)) && !viaLod?.has(t)); this.meshCursor = 0;
     const want = new Map<string, number>();
@@ -1787,7 +1886,7 @@ export class TileMapRenderer {
     // A pack is up to a few MiB: cancelled once none of its tiles has been wanted for a while (the view moved on).
     const download = this.startDownload(() => members.some(tile => this.wantedNow(tile)));
     let failed: Response | null = null;
-    void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/region/${region.rx}/${region.rz}?v=${region.version}`, { signal: download.signal })
+    void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/region/${region.rx}/${region.rz}?v=${region.version}`, { signal: download.signal, headers: this.headers })
       .then(async response => {
         if (response.status === 409) {
           // The pack changed since the index answered: retry with the current version (a few times at most).
@@ -1843,7 +1942,7 @@ export class TileMapRenderer {
     this.fetches++; tile.fetching = true;
     const download = this.startDownload();
     let failed: Response | null = null;
-    void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/${tile.tx}/${tile.tz}?v=${tile.hash}`, { signal: download.signal })
+    void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/${tile.tx}/${tile.tz}?v=${tile.hash}`, { signal: download.signal, headers: this.headers })
       .then(async response => {
         if (response.status === 409) {
           const body = await response.json() as { hash?: unknown };
@@ -1908,7 +2007,7 @@ export class TileMapRenderer {
     const x0 = bx * LOD_INDEX_BLOCK, z0 = bz * LOD_INDEX_BLOCK, x1 = x0 + LOD_INDEX_BLOCK - 1, z1 = z0 + LOD_INDEX_BLOCK - 1;
     const download = this.startDownload();
     let failed: Response | null = null;
-    void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/lod?r=${rotation}&l=${level}&x0=${x0}&z0=${z0}&x1=${x1}&z1=${z1}`, { signal: download.signal })
+    void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/lod?r=${rotation}&l=${level}&x0=${x0}&z0=${z0}&x1=${x1}&z1=${z1}`, { signal: download.signal, headers: this.headers })
       .then(async response => {
         // No bake for this world (the index only answers 404 then): the client's own path from now on.
         if (response.status === 404) { this.answered(); this.disableLod(); return; }
@@ -1976,7 +2075,7 @@ export class TileMapRenderer {
    * wait: one pack serves 64 tiles; a block failing again sends its tiles their own way meanwhile).
    */
   private lodSource(tile: Tile): LodPack | null | undefined {
-    if (this.free || this.lodMode === "off" || this.tileBand !== TILE_MIN_BAND) return null;
+    if (this.meshView || this.lodMode === "off" || this.tileBand !== TILE_MIN_BAND) return null;
     const [x, z] = this.rotatedIndex(tile);
     const pack = this.lodPackAt(this.rotation, 0, x, z);
     if (pack === undefined) {
@@ -2013,7 +2112,7 @@ export class TileMapRenderer {
     // A merged view's pack is cancelled once the view moved on; level-0 packs serve tiles, which decide themselves.
     const download = this.startDownload(pack.level > 0 ? () => pack.wantedAt === this.frame && this.lodPacks.get(pack.key) === pack : undefined);
     let failed: Response | null = null;
-    void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/lod/${pack.rotation}/${pack.level}/${pack.px}/${pack.pz}?v=${pack.version}`, { signal: download.signal })
+    void fetch(`${this.api}/${encodeURIComponent(this.world.name)}/lod/${pack.rotation}/${pack.level}/${pack.px}/${pack.pz}?v=${pack.version}`, { signal: download.signal, headers: this.headers })
       .then(async response => {
         if (response.status === 409) {
           // Baked again since the index answered: take the current version (its index entry follows on the next refresh).
@@ -2158,7 +2257,7 @@ export class TileMapRenderer {
     const idle = this.workers.filter(w => w.ready && !w.busy);
     if (!idle.length) return;
     this.refreshQueues();
-    if (this.free) { this.scheduleWorldMeshes(idle); return; }
+    if (this.meshView) { this.scheduleWorldMeshes(idle); return; }
     const rot = this.rotation, queue = this.meshQueue, image = this.imagePath;
     // Trimmed here, not only after frames: a frame that found the budget full would otherwise stop the queue for good.
     this.trimMeshes();
@@ -2245,9 +2344,13 @@ export class TileMapRenderer {
     if (this.tiles.get(tile.key) !== tile) { this.requestFrame(); return; }
     if (message.type === "mesh-error" || message.type === "lod") { // "lod" answers only LOD requests: a mismatch is a failure
       // Unreadable bytes (a damaged transfer, an unknown format): downloaded again a few times, then drawn as nothing.
+      // A free-camera mesh given up leaves the free and direct views only (`worldEmpty`, which also stops them
+      // wanting it again: they would fetch and fail it forever); bakes of the same bytes may still succeed.
       if (tile.bytes) { this.stats.bytes -= tile.bytesSize; tile.bytes = null; }
-      if (++tile.decodeFailures >= MAX_DECODE_FAILURES) { tile.emptyRotations = 15; this.invalidateUnitsFor(tile.tx, tile.tz, true); this.visibleKey = ""; }
-      else { tile.retryAt = performance.now() + 5000; this.wakeAt(tile.retryAt); }
+      const failures = request.world ? ++tile.worldFailures : ++tile.decodeFailures;
+      if (failures < MAX_DECODE_FAILURES) { tile.retryAt = performance.now() + 5000; this.wakeAt(tile.retryAt); }
+      else if (request.world) { tile.worldEmpty = true; this.visibleKey = ""; this.queueBuiltAt = -Infinity; }
+      else { tile.emptyRotations = 15; this.invalidateUnitsFor(tile.tx, tile.tz, true); this.visibleKey = ""; }
       this.requestFrame(); return;
     }
     // GPU objects cannot be made without a context: the tile is meshed again once it is restored (the bytes stay).
@@ -2685,9 +2788,11 @@ export class TileMapRenderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, width, height);
     gl.clearColor(0.078, 0.09, 0.11, 1); gl.clearDepth(1);
-    // Tiles of this angle not baked yet that kept a free-camera mesh (back from a free view) show it meanwhile.
+    // Tiles of this angle not baked at this band yet that kept a free-camera mesh (back from a free or direct
+    // view) show it meanwhile, rather than an older bake magnified (a far view's, say); a direct view still
+    // waiting for some meshes (drawDirect) shows every one it has.
     const standIns = this.level === 0 && this.stats.worldBytes > 0 && this.programsLinked && this.atlas
-      ? this.visibleTiles.filter(t => t.world && !this.isEmpty(t) && !this.bestTexture(t)) : [];
+      ? this.visibleTiles.filter(t => t.world && !this.isEmpty(t) && (this.direct || (this.bestTexture(t)?.band ?? 0) < this.tileBand)) : [];
     gl.clear(gl.COLOR_BUFFER_BIT | (standIns.length ? gl.DEPTH_BUFFER_BIT : 0));
     if (!this.programsLinked) return; // using a program before its link finished would block on it
     const scale = this.cam.scale;
@@ -2697,8 +2802,9 @@ export class TileMapRenderer {
     const { sx: camX, sy: camY } = this.drawnCamera();
     const halfW = Math.floor(width / 2), halfH = Math.floor(height / 2);
     const standIn = new Set(standIns);
-    // Stand-ins fade their textures as the bake they stand in for will (baked at tileBand, drawn at scale).
-    if (standIns.length) this.setWorldUniforms(width, height, standIns, this.cam.sx - camX, this.cam.sy - camY, Math.log2(scale / this.tileBand));
+    // Stand-ins fade their textures as the bake they stand in for will (baked at tileBand, drawn at scale); a
+    // direct view's are what it draws, as sharp as the screen.
+    if (standIns.length) this.setWorldUniforms(width, height, standIns, this.cam.sx - camX, this.cam.sy - camY, this.direct ? 0 : Math.log2(scale / this.tileBand));
     gl.useProgram(this.quadProgram);
     gl.bindVertexArray(this.quadVao);
     gl.activeTexture(gl.TEXTURE0);
@@ -2752,8 +2858,9 @@ export class TileMapRenderer {
   /**
    * Free view: every visible tile's free-camera mesh, opaque faces front to back, then blended ones back to
    * front; at 1/`downscale` of the resolution on each side (freeDownscale), drawn into lowRes and scaled up.
+   * `panX`/`panY` (screen units) move the picture as stand-ins are moved: onto the camera as drawn (drawDirect).
    */
-  private drawFree(width: number, height: number, downscale = 1) {
+  private drawFree(width: number, height: number, downscale = 1, panX = 0, panY = 0) {
     const gl = this.gl;
     const tiles = this.programsLinked && this.atlas ? this.visibleTiles.filter(t => t.world) : [];
     const w = Math.ceil(width / downscale), h = Math.ceil(height / downscale);
@@ -2765,12 +2872,24 @@ export class TileMapRenderer {
     if (!tiles.length) return;
     // The canvas's clip space either way (the lower resolution only samples it more coarsely); the fade as
     // at full resolution, where a pixel spans `downscale` times fewer texels.
-    this.setWorldUniforms(width, height, tiles, 0, 0, low ? -Math.log2(downscale) : 0);
+    this.setWorldUniforms(width, height, tiles, panX, panY, low ? -Math.log2(downscale) : 0);
     this.drawWorlds(tiles);
     if (!low) return;
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, low); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
     gl.blitFramebuffer(0, 0, w, h, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.LINEAR);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  /**
+   * Direct standard view (see `direct`): the visible tiles' free-camera meshes, on the camera as a standard
+   * frame draws it (drawnCamera: on whole device pixels, which overlays and the baked frames before and after
+   * share), at 1/`downscale` of the resolution while it moves on a slow GPU (freeDownscale). Until every
+   * visible tile's mesh is in, draw() shows those built and the best texture of the others meanwhile.
+   */
+  private drawDirect(width: number, height: number, downscale: number) {
+    if (this.visibleTiles.some(t => this.awaitsWorld(t))) { this.draw(width, height); return; }
+    const { sx, sy } = this.drawnCamera();
+    this.drawFree(width, height, downscale, this.cam.sx - sx, this.cam.sy - sy);
   }
 
   /**
@@ -2935,7 +3054,7 @@ export class TileMapRenderer {
   private trimWorlds() {
     if (this.stats.worldBytes <= WORLD_BUDGET) return;
     const current = this.frame;
-    const candidates = [...this.tiles.values()].filter(t => t.world && !(this.free && t.lastVisible === current)).sort((a, b) => a.lastVisible - b.lastVisible);
+    const candidates = [...this.tiles.values()].filter(t => t.world && !(this.meshView && t.lastVisible === current)).sort((a, b) => a.lastVisible - b.lastVisible);
     for (const tile of candidates) { if (this.stats.worldBytes <= WORLD_BUDGET * 0.8) break; this.deleteWorld(tile); }
   }
 
@@ -2946,17 +3065,18 @@ export class TileMapRenderer {
     this.trimMeshes();
     this.trimWorlds();
     if (this.stats.textureBytes > TEXTURE_BUDGET) {
-      const candidates: { lastVisible: number; drop: () => void }[] = [];
+      // Seen this frame last, then largest age x size first (memory.ts): small far-view textures outlast close-up ones megabytes each.
+      const candidates: (EvictionCandidate & { drop: () => void })[] = [];
       const currentKey = textureKey(this.rotation, this.band);
       for (const tile of this.tiles.values()) for (const [key, baked] of tile.textures) {
         if (tile.lastVisible === current && key === currentKey) continue;
-        candidates.push({ lastVisible: seen(tile), drop: () => { this.deleteTexture(baked); tile.textures.delete(key); } });
+        candidates.push({ age: current - seen(tile), bytes: baked.bytes, drop: () => { this.deleteTexture(baked); tile.textures.delete(key); } });
       }
       for (const unit of this.units.values()) {
         if (!unit.tex || unit.lastVisible === current) continue;
-        candidates.push({ lastVisible: unit.lastVisible, drop: () => { this.deleteTexture(unit.tex!); unit.tex = null; } });
+        candidates.push({ age: current - unit.lastVisible, bytes: unit.tex.bytes, drop: () => { this.deleteTexture(unit.tex!); unit.tex = null; } });
       }
-      candidates.sort((a, b) => a.lastVisible - b.lastVisible);
+      candidates.sort(evictionOrder);
       for (const candidate of candidates) { if (this.stats.textureBytes <= TEXTURE_BUDGET * 0.8) break; candidate.drop(); }
     }
     if (this.stats.bytes > BYTES_BUDGET) {
@@ -2981,9 +3101,9 @@ export class TileMapRenderer {
     const [x, z] = this.centerWorld();
     const level = this.level;
     const leaves = this.wantedTiles.filter(t => this.needsTexture(t));
-    const free = this.free;
-    const visible = free || level === 0 ? this.visibleTiles.filter(t => !this.isEmpty(t)).length : this.visibleUnits.length;
-    const baked = free ? this.visibleTiles.filter(t => t.world).length
+    const free = this.free, meshes = this.meshView;
+    const visible = meshes || level === 0 ? this.visibleTiles.filter(t => !this.isEmpty(t)).length : this.visibleUnits.length;
+    const baked = meshes ? this.visibleTiles.filter(t => t.world).length
       : level === 0 ? this.visibleTiles.filter(t => !this.isEmpty(t) && t.textures.has(textureKey(this.rotation, this.band))).length : this.visibleUnits.filter(u => u.tex).length;
     this.onStatus({
       phase: this.error ? "error" : this.loading ? "loading" : "ready", message: this.error ?? undefined,
@@ -2993,7 +3113,7 @@ export class TileMapRenderer {
       pendingMesh: leaves.filter(t => t.bytes && !this.bakeable(t)).length,
       pendingBake: leaves.filter(t => this.bakeable(t)).length,
       band: this.band, level, rotation: this.nearRotation, scale: +this.cam.scale.toFixed(3), downloadedKiB: Math.round(this.stats.downloaded / 1024),
-      yaw: +this.yaw.toFixed(1), pitch: +this.pitch.toFixed(1), free,
+      yaw: +this.yaw.toFixed(1), pitch: +this.pitch.toFixed(1), free, direct: !free && this.direct,
       textureMiB: +(this.stats.textureBytes / 1048576).toFixed(1), meshMiB: +((this.stats.meshBytes + this.stats.worldBytes) / 1048576).toFixed(1),
       bakeMs: +this.stats.bakeMs.toFixed(2), meshMs: +this.stats.meshMs.toFixed(1), frameMs: +this.stats.frameMs.toFixed(2),
       center: { x: Math.round(x), z: Math.round(z) },
@@ -3059,7 +3179,7 @@ export class TileMapRenderer {
   /** Diagnostics: draws the current view now and reads it back (the drawing buffer is not kept between tasks). */
   debugFrame() {
     const gl = this.gl, width = this.canvas.width, height = this.canvas.height;
-    if (this.free) this.drawFree(width, height); else this.draw(width, height);
+    if (this.free) this.drawFree(width, height); else if (this.direct) this.drawDirect(width, height, 1); else this.draw(width, height);
     const pixels = new Uint8Array(width * height * 4);
     gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
     return { w: width, h: height, pixels };

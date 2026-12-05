@@ -44,7 +44,7 @@ const opt = (name, fallback) => { const i = args.indexOf(`--${name}`); return i 
 const flag = name => args.includes(`--${name}`);
 const world = opt("world");
 if (!world || !/^[A-Za-z0-9_][A-Za-z0-9_-]{0,127}$/.test(world)) { console.error("Usage: node scripts/map-lod.mjs --world <name> [--root dir] [--threads n] [--full]"); process.exit(2); }
-const tilesRoot = path.resolve(opt("root", process.env.BLOCKCANVAS_MAP_TILES_DIR || path.join(root, ".blockcanvas-map-cache/tiles-v1")));
+const tilesRoot = path.resolve(opt("root", process.env.BLOCKCANVAS_MAP_TILES_DIR || path.join(root, ".blockcanvas-map-cache/tiles-v2")));
 const worldDir = path.join(tilesRoot, world), lodDir = path.join(worldDir, "lod");
 const threads = Math.max(1, Math.min(16, Number(opt("threads", Math.max(1, Math.min(4, os.availableParallelism() - 1))))));
 if (!existsSync(path.join(worldDir, "manifest.json"))) throw new Error(`No extracted tiles for ${world} in ${tilesRoot}`);
@@ -85,7 +85,7 @@ const listed = Object.entries(extraction.regions && typeof extraction.regions ==
  */
 const bakerFingerprint = () => {
   const hash = createHash("sha256");
-  for (const file of ["scripts/map-lod-worker.mjs", ...["lod.ts", "mesher.ts", "png.ts", "projection.ts", "biome-colors.ts", "edge-water.ts"].map(f => `src/lib/map-tiles/client/${f}`)]) {
+  for (const file of ["scripts/map-lod-worker.mjs", ...["lod.ts", "mesher.ts", "png.ts", "projection.ts", "biome-colors.ts", "edge-water.ts", "fluid-surface.ts", "face-light.ts"].map(f => `src/lib/map-tiles/client/${f}`)]) {
     hash.update(`${file}\n`).update(readFileSync(path.join(root, file)));
   }
   return hash.digest("hex").slice(0, 16);

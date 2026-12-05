@@ -13,7 +13,10 @@ import {
 import type { MapView, TileMapRenderer } from "@/lib/map-tiles/client/renderer";
 import { plotWorldOrder, plotWorldTitle } from "@/lib/plotWorlds";
 import MapPlotContextMenu from "./MapPlotContextMenu";
-import { FREE_TURN_HINT, MapMoveButtons, mapButtonClass, mapProgress, useMapFullscreen, useTileRenderer, useTileWorldList, type RendererHandle } from "./tileMapShell";
+import {
+  FREE_TURN_HINT, MapMoveButtons, mapButtonClass, mapProgress, rememberPlotWorld, savedPlotWorld, useMapFullscreen, useTileRenderer, useTileWorldList,
+  type RendererHandle,
+} from "./tileMapShell";
 
 type Purchase = (plotId: string, world: string) => Promise<{ success: boolean; message?: string; error?: string }>;
 /**
@@ -66,7 +69,11 @@ export default function TilePlotMap({
   const keyboardMenuAt = useRef(-Infinity);
   const overlayState = useRef<OverlayState>({ world: "", plots: [], y: null, shown: false, selected: null });
 
-  const [chosenWorld, setChosenWorld] = useState<string | null>(null);
+  // A world picked by hand: shown again on the next visit, unless a selected plot shows its own.
+  const [chosenWorld, setChosenWorld] = useState<string | null>(() => {
+    const picked = plotId ? null : savedPlotWorld();
+    return picked && picked !== world && isPlotMapWorld(picked) ? picked : null;
+  });
   const [plotsVisible, setPlotsVisible] = useState(true);
   const [menu, setMenu] = useState<MapPlotSelection | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -156,10 +163,14 @@ export default function TilePlotMap({
   }, []);
 
   useEffect(() => () => { if (longPressTimer.current) clearTimeout(longPressTimer.current); }, []);
+  useEffect(() => { rememberPlotWorld(chosenWorld); }, [chosenWorld]);
 
-  // A new selection (or the same one chosen again) moves the map to it; runs before the renderer's effect below.
+  // A new selection (or the same one chosen again) moves the map to it once the map is open; runs before the
+  // renderer's effect below. Coming back to the tab leaves the map where it was left.
+  const focusedKey = useRef<string | null>(null);
   useEffect(() => {
-    if (!active) return;
+    if (!active || focusedKey.current === focusKey) return;
+    focusedKey.current = focusKey;
     focusRef.current = { world, plotId, x, z, placedAt: null };
     applyFocus();
   }, [active, focusKey, world, plotId, x, z, applyFocus]);

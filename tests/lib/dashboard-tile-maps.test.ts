@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -9,6 +9,8 @@ import { JSDOM } from "jsdom";
 import * as plotsModule from "../../src/lib/map-tiles/client/plots.ts";
 import * as plotMapModule from "../../src/lib/map-tiles/client/plot-map.ts";
 import * as plotWorldsModule from "../../src/lib/plotWorlds.ts";
+import * as savedViewsModule from "../../src/lib/map-tiles/client/saved-views.ts";
+import * as shareModule from "../../src/lib/map-tiles/share.ts";
 import { V, rotateXZ, type Rotation } from "../../src/lib/map-tiles/client/projection.ts";
 import type { MapPlotOverlay } from "../../src/lib/map-explorer.ts";
 
@@ -24,8 +26,8 @@ class FakeRenderer {
   static instances: FakeRenderer[] = [];
   readonly calls: unknown[][] = [];
   center: [number, number];
-  scale = 2; rotation: Rotation = 0; destroyed = false;
-  constructor(readonly options: { world: { name: string; center: { x: number; z: number } }; onView: (view: unknown) => void; onStatus: (status: unknown) => void }) {
+  scale = 2; rotation: Rotation = 0; destroyed = false; paused = false;
+  constructor(readonly options: { world: { name: string; center: { x: number; z: number } }; headers?: Record<string, string>; onView: (view: unknown) => void; onStatus: (status: unknown) => void }) {
     FakeRenderer.instances.push(this);
     this.center = [options.world.center.x, options.world.center.z];
   }
@@ -37,8 +39,12 @@ class FakeRenderer {
     const [rx, rz] = rotateXZ(this.center[0], this.center[1], this.rotation);
     return { sx: rx - rz, sy: (rx + rz) / 2 - 64 * V, scale: this.scale, rotation: this.rotation, yaw: this.rotation * 90, pitch: 30, width: 800, height: 600, dpr: 1 };
   }
+  pause() { this.paused = true; }
+  resume() { this.paused = false; }
   destroy() { this.destroyed = true; }
 }
+/** How long a map whose tab was closed is kept, paused (tileMapShell's keep-alive). */
+const KEEP_ALIVE_MS = 2 * 60_000;
 
 /** The plot feed (/api/map/plots every 15 s) replaced by a store the test publishes snapshots to. */
 const EMPTY: MapPlotOverlay[] = [];
@@ -61,6 +67,8 @@ function FakeMenu(props: Record<string, unknown>) {
   return React.createElement("div", { "data-testid": "plot-menu" });
 }
 
+/** The world list requests made (/api/map-tiles/worlds), with their init. */
+const listFetches: [string, RequestInit | undefined][] = [];
 const TILE_WORLDS = [
   { name: "plot_300", title: "plot_300", center: { x: 0, y: 64, z: 0 }, minY: -64, height: 384, bounds: null, tiles: 100 },
   { name: "plotworld", title: "plotworld", center: { x: 10, y: 64, z: 20 }, minY: -64, height: 384, bounds: null, tiles: 100 },
@@ -73,7 +81,9 @@ const MODULES: Record<string, unknown> = {
   "@/lib/map-tiles/client/plots": plotsModule,
   "@/lib/map-tiles/client/plot-map": plotMapModule,
   "@/lib/map-tiles/client/renderer": { TileMapRenderer: FakeRenderer },
-  "@/lib/map-tiles/client/retry": { fetchWithRetry: async () => ({ ok: true, json: async () => ({ worlds: TILE_WORLDS }) }) },
+  "@/lib/map-tiles/client/retry": { fetchWithRetry: async (url: string, init?: RequestInit) => { listFetches.push([url, init]); return { ok: true, json: async () => ({ worlds: TILE_WORLDS }) }; } },
+  "@/lib/map-tiles/share": shareModule,
+  "@/lib/map-tiles/client/saved-views": savedViewsModule,
   "@/lib/plotWorlds": plotWorldsModule,
   "./MapPlotContextMenu": { default: FakeMenu },
 };
@@ -295,12 +305,21 @@ test("tile plot map: deep link centring, picking by click / right click / long p
     assert.equal(back[1][0], "centerOn");
     assert.ok(Math.abs((back[1][1] as number) - 123) < 1e-9 && Math.abs((back[1][2] as number) - 456) < 1e-9, "back where it was left");
 
-    // Closing the tab drops the map and the count; a world without tiles says so instead of drawing.
+    // Closing the tab pauses the map and drops the count; opening it again shows the map as it was left:
+    // the selected plot does not pull it back.
+    const kept = renderer();
     await render({ world: "plotworld", plotId: "3;3", x: 70, z: 70, focusKey: "plotworld:3;3:0:2", active: false });
-    assert.equal(renderer().destroyed, true);
+    assert.deepEqual([kept.paused, kept.destroyed], [true, false]);
     assert.equal(markets.at(-1), null);
+    const moves = kept.calls.length;
+    await render({ world: "plotworld", plotId: "3;3", x: 70, z: 70, focusKey: "plotworld:3;3:0:2" });
+    assert.equal(renderer(), kept, "the same map");
+    assert.equal(kept.paused, false);
+    assert.equal(kept.calls.length, moves, "not moved");
+    // A world without tiles says so instead of drawing.
     const count = FakeRenderer.instances.length;
     await render({ world: "plot_1000", plotId: "0;0", x: 500, z: 500, focusKey: "plot_1000:0;0:0:3" });
+    assert.equal(kept.destroyed, true);
     assert.equal(FakeRenderer.instances.length, count, "no renderer without tiles");
     assert.match(window.document.body.textContent!, /1000×1000 플롯 지도는 아직 준비되지 않았습니다/);
   });
@@ -339,30 +358,110 @@ test("tile world map: opens at the border centre, keeps its view across tab swit
     await act(async () => button("월드 중심으로 이동").click());
     assert.deepEqual(renderer().calls.slice(1), [["rotateBy", 1], ["zoomBy", 1.5], ["centerOn", 120, -40, undefined]]);
 
-    // Closing the tab drops the renderer; opening it again puts back the view it was left with, not the border centre.
-    renderer().center = [300, 310];
-    await render({ active: false });
-    assert.equal(renderer().destroyed, true);
-    assert.match(window.document.body.textContent!, /지도 탭을 열면 지도를 표시합니다/);
+    /** The view a new renderer was put at: its rotation, then its centre. */
+    const restoredAt = (calls: unknown[][], x: number, z: number) => {
+      assert.deepEqual(calls[0], ["rotateBy", 1]);
+      assert.equal(calls[1][0], "centerOn");
+      assert.ok(Math.abs((calls[1][1] as number) - x) < 1e-9 && Math.abs((calls[1][2] as number) - z) < 1e-9, `back at ${x}, ${z}: ${JSON.stringify(calls[1])}`);
+      assert.equal(calls.length, 2, "not pulled to the border centre again");
+    };
+
+    // Closing the tab pauses the map (a hidden canvas has nothing to draw on); opening it again within two
+    // minutes shows the same map at once. Closed for longer, it goes, and the next one opens where it was left.
+    const first = renderer();
+    first.center = [300, 310];
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      await render({ active: false });
+      assert.deepEqual([first.paused, first.destroyed], [true, false]);
+      assert.match(window.document.body.textContent!, /지도 탭을 열면 지도를 표시합니다/);
+      await act(async () => { mock.timers.tick(KEEP_ALIVE_MS - 1000); });
+      await render({ active: true });
+      assert.equal(FakeRenderer.instances.length, 1, "the same map");
+      assert.equal(first.paused, false);
+      assert.equal(button("지도 확대").disabled, false, "ready at once");
+      await render({ active: false });
+      await act(async () => { mock.timers.tick(KEEP_ALIVE_MS); });
+      assert.equal(first.destroyed, true);
+    } finally { mock.timers.reset(); }
     await render({ active: true });
     assert.equal(FakeRenderer.instances.length, 2);
-    const back = renderer().calls;
-    assert.deepEqual(back[0], ["rotateBy", 1]);
-    assert.equal(back[1][0], "centerOn");
-    assert.ok(Math.abs((back[1][1] as number) - 300) < 1e-9 && Math.abs((back[1][2] as number) - 310) < 1e-9, "back where it was left");
-    assert.equal(back.length, 2, "not pulled to the border centre again");
+    restoredAt(renderer().calls, 300, 310);
 
     // The reload button makes the map again.
     await act(async () => button("지도 새로고침").click());
     assert.equal(FakeRenderer.instances.length, 3);
     assert.equal(FakeRenderer.instances[1].destroyed, true);
 
+    // Another world's detail shown in between (this map unmounted), or a later visit: back where it was left.
+    renderer().center = [-70, 80];
+    await act(async () => root.render(null));
+    assert.equal(renderer().destroyed, true);
+    await render();
+    restoredAt(renderer().calls, -70, 80);
+    renderer().center = [44, -55];
+    await act(async () => { window.dispatchEvent(new window.Event("pagehide")); }); // the page is left (a reload, a closed tab)
+    const stored = JSON.parse(window.localStorage.getItem(savedViewsModule.SAVED_VIEWS_KEY)!).views.w_private;
+    assert.ok(Math.abs(stored.x - 44) < 1e-9 && Math.abs(stored.z + 55) < 1e-9, "saved as the page went");
+    await act(async () => root.render(null));
+    const NextVisit = loadComponent("TileWorldMap"); // a new page in the same browser
+    await act(async () => root.render(React.createElement(NextVisit, base)));
+    await act(async () => {});
+    restoredAt(renderer().calls, 44, -55);
+
     // A world the tile list does not have (no tiles yet, or not readable) shows the fallback, or says so without one.
+    await act(async () => root.render(null));
+    const shown = FakeRenderer.instances.length;
     await render({ world: "w_none" });
     assert.ok(window.document.querySelector('[data-testid="dynmap"]'), "the Dynmap map stands in");
-    assert.equal(renderer().destroyed, true);
-    assert.equal(FakeRenderer.instances.length, 3, "no renderer without tiles");
+    assert.equal(FakeRenderer.instances.length, shown, "no renderer without tiles");
     await render({ world: "w_none", fallback: null });
     assert.match(window.document.body.textContent!, /이 월드의 지도는 아직 만들어지지 않았습니다/);
+  });
+});
+
+test("tile plot map: a world picked by hand is shown again on the next visit, unless a plot is selected", async () => {
+  await withDom(async (window, root) => {
+    const base = { world: "plotworld", plotId: null, focusKey: "overview:0:0", active: true, onClaim: async () => ({ success: true }), onBuyAuction: async () => ({ success: true }) };
+    const visit = async (props: Record<string, unknown> = {}) => {
+      await act(async () => root.render(null));
+      const TilePlotMap = loadComponent("TilePlotMap"); // a new page in the same browser
+      await act(async () => root.render(React.createElement(TilePlotMap, { ...base, ...props })));
+      await act(async () => {});
+    };
+    const shown = () => FakeRenderer.instances.at(-1)!.options.world.name;
+    const select = () => window.document.querySelector<HTMLSelectElement>('select[aria-label="플롯 지도 월드"]')!;
+    await visit();
+    assert.equal(shown(), "plotworld");
+    await act(async () => { select().value = "plot_300"; select().dispatchEvent(new window.Event("change", { bubbles: true })); });
+    assert.equal(shown(), "plot_300");
+    await visit();
+    assert.equal(shown(), "plot_300");
+    assert.equal(select().value, "plot_300");
+    await visit({ plotId: "0;0", x: 5, z: 5, focusKey: "plotworld:0;0:0:1" });
+    assert.equal(shown(), "plotworld", "a selected plot shows its own world");
+  });
+});
+
+test("tile world map on a share link: the world list and the map's requests carry the link's token", async () => {
+  await withDom(async (window, root) => {
+    const TileWorldMap = loadComponent("TileWorldMap");
+    const token = "s".repeat(32);
+    listFetches.length = 0;
+    await act(async () => root.render(React.createElement(TileWorldMap, { world: "w_private", title: "my world", share: token })));
+    await act(async () => {});
+    assert.equal(listFetches.length, 1);
+    assert.equal(new Headers(listFetches[0][1]?.headers).get(shareModule.MAP_SHARE_HEADER), token);
+    const renderer = FakeRenderer.instances.at(-1)!;
+    assert.deepEqual({ ...renderer.options.headers }, { [shareModule.MAP_SHARE_HEADER]: token });
+
+    // The dashboard's own maps send none.
+    await act(async () => root.render(null));
+    listFetches.length = 0;
+    const Dashboard = loadComponent("TileWorldMap");
+    await act(async () => root.render(React.createElement(Dashboard, { world: "w_private", title: "my world" })));
+    await act(async () => {});
+    assert.equal(new Headers(listFetches[0][1]?.headers).get(shareModule.MAP_SHARE_HEADER), null);
+    assert.equal(FakeRenderer.instances.at(-1)!.options.headers, undefined);
   });
 });

@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { sessionProfile } from "@/lib/server-auth";
 import { sameMinecraftUuid } from "@/lib/minecraftUuid";
 import { MC_SERVER_DIR } from "@/lib/mcServerDir";
+import { isMapShareToken } from "@/lib/map-tiles/share";
 
 export const MAP_RESPONSE_HEADERS = {
   "Cache-Control": "private, no-store, max-age=0",
@@ -88,6 +89,23 @@ export async function getAuthorizedMapWorld(name: string): Promise<NativeMapWorl
   const viewer = await sessionProfile();
   const rows = await prisma.minecraftWorld.findMany({ where: { mv_world: name, status: "active" }, select: WORLD_SELECT, take: 2 });
   if (rows.length !== 1 || !canReadWorld(rows[0], viewer)) return null;
+  return descriptor(name, rows[0].name, rows[0].flags);
+}
+
+/**
+ * The world a map share link opens (WorldMapShare.token; src/app/actions/worldMapShare.ts), to anyone who has
+ * the link, whatever their session, while the owner who made it still owns the world (a world given to
+ * someone else does not stay open through its old owner's link). The same rules as above otherwise: an
+ * active world whose folder no other active world names (the link is for that world, not for another under
+ * its folder), and not suspended from sharing by staff (explore_suspended closes link sharing too).
+ */
+export async function getSharedMapWorld(token: string): Promise<NativeMapWorld | null> {
+  if (!isMapShareToken(token)) return null;
+  const share = await prisma.worldMapShare.findUnique({ where: { token }, select: { world_id: true, owner_id: true, world: { select: { mv_world: true } } } });
+  const name = share?.world.mv_world;
+  if (!share || !name || !WORLD_NAME.test(name) || isPublicMapWorld(name)) return null;
+  const rows = await prisma.minecraftWorld.findMany({ where: { mv_world: name, status: "active" }, select: { ...WORLD_SELECT, id: true }, take: 2 });
+  if (rows.length !== 1 || rows[0].id !== share.world_id || rows[0].owner_id !== share.owner_id || rows[0].explore_suspended) return null;
   return descriptor(name, rows[0].name, rows[0].flags);
 }
 

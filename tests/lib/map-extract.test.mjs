@@ -117,6 +117,43 @@ test("optimized Rust core matches the straightforward reference on mixed terrain
   assert.ok(!at(18, 18).some(r => r.y === 9), "empty (barrier) blocks are never emitted");
 });
 
+test("the core lists the light of each open face where they differ, and tile version 2 carries the list", { skip: !existsSync(WASM) && "build the WASM core first" }, () => {
+  const reg = registry(), core = new ExtractorCore(readFileSync(WASM), reg);
+  assert.equal(core.abi, 2);
+  const { chunks, sections } = syntheticWindow();
+  // Full sky light everywhere except inside the open pit (x 20-22, z 40-42, y 5-8): sky 7 there.
+  for (const chunk of chunks) if (chunk) for (const section of chunk.sections) section.sky = new Uint8Array(2048).fill(0xff);
+  const pit = chunks[2 * WINDOW + 1].sections[0].sky;
+  for (let y = 5; y <= 8; y++) for (let z = 8; z <= 10; z++) for (let x = 4; x <= 6; x++) {
+    const i = x | (z << 4) | (y << 8), shift = (i & 1) * 4;
+    pit[i >> 1] = (pit[i >> 1] & ~(15 << shift)) | (7 << shift);
+  }
+  core.load(chunks, sections);
+  const built = core.build(sections, 0, 0);
+  assert.equal(built.faceLights.overflow, false);
+  const names = { stateNames: Array.from(built.states, id => STATES[id]), biomeNames: ["minecraft:plains"] };
+  const raw = encodeTile({ tx: 0, tz: 0, minY: 0, height: sections * 16, ...names, body: built.body, faceLights: built.faceLights });
+  assert.equal(raw[4], 2);
+  const tile = decodeTile(raw), records = tile.columns.flat(), lit = new Map(tile.faceLights.map(e => [e.record, e.lights]));
+  const indexOf = (x, y, z) => {
+    const c = (z - 16) * 64 + (x - 16), before = tile.columns.slice(0, c).reduce((n, column) => n + column.length, 0);
+    return before + tile.columns[c].findIndex(r => r.y === y);
+  };
+  // The grass on the pit's west rim: its top sees the sky, its east face the dim pit.
+  const rim = indexOf(19, 8, 41);
+  assert.equal(records[rim].faces, 1 | 32);
+  assert.equal(records[rim].light, 0xf0, "the record keeps the light of its top");
+  assert.deepEqual(lit.get(rim), [0xf0, 0x70], "up then east, in face-mask bit order");
+  assert.equal(lit.has(indexOf(19, 6, 41)), false, "a wall block seen only from the pit has one light");
+  assert.equal(lit.has(indexOf(21, 4, 41)), false, "the pit floor is seen only from above");
+  for (const [record, lights] of lit) assert.ok(lights.some(l => l !== records[record].light), "only records whose faces differ are listed");
+  // Version 1 stays exactly what it was.
+  const v1 = encodeTile({ tx: 0, tz: 0, minY: 0, height: sections * 16, ...names, body: built.body });
+  assert.equal(v1[4], 1); assert.equal(decodeTile(v1).faceLights, undefined);
+  assert.deepEqual(raw.subarray(5, v1.length), v1.subarray(5), "version 2 only appends the list");
+  assert.throws(() => decodeTile(raw.subarray(0, raw.length - 1)), /Truncated face lights|trailing/);
+});
+
 // ---- NBT, region files and pack files as the extractor meets them on disk
 const nbtString = text => { const bytes = Buffer.from(text, "utf8"), head = Buffer.alloc(2); head.writeUInt16BE(bytes.length); return Buffer.concat([head, bytes]); };
 const nbtInt = value => { const bytes = Buffer.alloc(4); bytes.writeInt32BE(value); return bytes; };

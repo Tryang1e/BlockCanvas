@@ -58,6 +58,7 @@ const SOURCE_LABEL: Record<string, string> = {
   shop_nickname: '닉네임 변경권',
   shop_nickname_reset: '닉네임 초기화권',
   shop_item: '상점 구매',
+  shop_user_level: '레벨 해금',
   plot_claim: '플롯 구매',
   auction_buy: '경매 낙찰',
   coin_transfer: '유저 송금',

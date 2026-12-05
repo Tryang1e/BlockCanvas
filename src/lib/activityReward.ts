@@ -72,7 +72,10 @@ export async function recordBlockReward(uuid: string, netDelta: number): Promise
     .catch(() => {});
 }
 
-/** 누적접속(분, 단조증가) 보고 → 마일스톤 지급. minutes 는 바닐라 PLAY_ONE_MINUTE 기반 누적치. */
+/**
+ * 누적접속(분, 단조증가) 보고 → 마일스톤 지급. minutes 는 바닐라 PLAY_ONE_MINUTE 기반 누적치.
+ * 레벨 자격용 합계(playtime_minutes_total)를 max 로 따라간다 — 보상 워터마크와 별개.
+ */
 export async function recordPlaytimeReward(uuid: string, minutes: number): Promise<void> {
   if (!uuid || !Number.isFinite(minutes) || minutes <= 0) return;
   const profile = await prisma.profile.findFirst({
@@ -81,9 +84,18 @@ export async function recordPlaytimeReward(uuid: string, minutes: number): Promi
   });
   if (!profile) return;
 
+  const total = Math.floor(minutes);
+  try {
+    await prisma.profile.updateMany({
+      where: { id: profile.id, playtime_minutes_total: { lt: total } }, // max(저장값, 보고값) — 작은 보고는 낮추지 않음
+      data: { playtime_minutes_total: total },
+    });
+  } catch (err) {
+    console.error("[activity] playtime total update failed:", err); // 합계 실패가 접속 코인 보상을 막지 않게 계속 진행
+  }
+
   const cfg = await getEconomyConfig();
   // 보상 대상 = 아직 보상 안 한 접속시간(누적분 − 워터마크)에서 step 으로 떨어지는 몫. 자투리는 다음 회차로 이월.
-  const total = Math.floor(minutes);
   const gained = Math.floor((total - profile.playtime_minutes_paid) / cfg.playtimeStep);
   if (gained <= 0 || cfg.playtimeCoin <= 0) return;
   const newPaidMinutes = profile.playtime_minutes_paid + gained * cfg.playtimeStep;

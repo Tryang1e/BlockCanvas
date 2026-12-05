@@ -1,5 +1,6 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { getWorldQuotaBytes, desiredQuotaState, formatBytes } from "@/lib/worldQuota";
+import { profileQuotaBytes, desiredQuotaState, formatBytes } from "@/lib/worldQuota";
 import { archiveWorld } from "@/lib/worldLifecycle";
 import { getMinecraftWorldInfo, notifyMinecraftPlayer } from "@/lib/minecraft";
 import { playerSchematicsBytes } from "@/lib/schematics";
@@ -18,15 +19,18 @@ const MESSAGES: Record<QuotaKind, string> = {
   unlocked: "클라우드 용량이 확보되어 잠금이 해제되었습니다. 월드를 다시 활성화하고 기능을 사용할 수 있습니다.",
 };
 
-interface OwnerProfile {
-  id: string;
-  creator_name: string;
-  role: string;
-  minecraft_uuid: string | null;
-  minecraft_username: string | null;
-  minecraft_nick: string | null;
-  world_quota_state: string;
-}
+// select 를 상수로 두고 타입을 거기서 유도한다 — user_level 이 빠지면 profileQuotaBytes 가 컴파일 에러를 낸다.
+const OWNER_SELECT = {
+  id: true,
+  creator_name: true,
+  role: true,
+  user_level: true,
+  minecraft_uuid: true,
+  minecraft_username: true,
+  minecraft_nick: true,
+  world_quota_state: true,
+} satisfies Prisma.ProfileSelect;
+type OwnerProfile = Prisma.ProfileGetPayload<{ select: typeof OWNER_SELECT }>;
 
 async function usedBytesForOwner(ownerId: string, minecraftUuid: string | null): Promise<number> {
   const agg = await prisma.minecraftWorld.aggregate({ where: { owner_id: ownerId }, _sum: { size_bytes: true } });
@@ -39,10 +43,10 @@ async function usedBytesForOwner(ownerId: string, minecraftUuid: string | null):
 export async function getQuotaUsage(ownerId: string): Promise<{ usedBytes: number; totalBytes: number | null; state: string }> {
   const profile = await prisma.profile.findUnique({
     where: { id: ownerId },
-    select: { role: true, minecraft_uuid: true, world_quota_state: true },
+    select: { role: true, user_level: true, minecraft_uuid: true, world_quota_state: true },
   });
   if (!profile) return { usedBytes: 0, totalBytes: null, state: "ok" };
-  const total = getWorldQuotaBytes(profile.role);
+  const total = profileQuotaBytes(profile);
   const used = await usedBytesForOwner(ownerId, profile.minecraft_uuid);
   return { usedBytes: used, totalBytes: Number.isFinite(total) ? total : null, state: profile.world_quota_state || "ok" };
 }
@@ -100,13 +104,13 @@ async function notifyAll(profile: OwnerProfile, kind: QuotaKind, used: number, t
  * create/import/delete/getWorldLive 및 스윕에서 호출.
  */
 export async function evaluateQuota(ownerId: string): Promise<{ state: string; usedBytes: number; totalBytes: number | null }> {
-  const profile = (await prisma.profile.findUnique({
+  const profile = await prisma.profile.findUnique({
     where: { id: ownerId },
-    select: { id: true, creator_name: true, role: true, minecraft_uuid: true, minecraft_username: true, minecraft_nick: true, world_quota_state: true },
-  })) as OwnerProfile | null;
+    select: OWNER_SELECT,
+  });
   if (!profile) return { state: "ok", usedBytes: 0, totalBytes: null };
 
-  const total = getWorldQuotaBytes(profile.role);
+  const total = profileQuotaBytes(profile);
   const used = await usedBytesForOwner(ownerId, profile.minecraft_uuid);
   const desired = desiredQuotaState(used, total);
   const prev = profile.world_quota_state || "ok";

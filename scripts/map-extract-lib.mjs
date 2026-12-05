@@ -282,7 +282,9 @@ export class ExtractorCore {
   constructor(wasmBytes, registry) {
     const instance = new WebAssembly.Instance(new WebAssembly.Module(wasmBytes));
     const x = this.x = instance.exports;
-    if (x.mx_abi() !== 1 || x.mx_limits(0) !== MAX_SECTIONS || x.mx_limits(2) !== WINDOW || x.mx_limits(3) !== TILE) throw new Error("Map extractor ABI mismatch");
+    // ABI 1 cores write records only; ABI 2 cores also list per-face lights (encodeTile faceLights).
+    this.abi = x.mx_abi();
+    if ((this.abi !== 1 && this.abi !== 2) || x.mx_limits(0) !== MAX_SECTIONS || x.mx_limits(2) !== WINDOW || x.mx_limits(3) !== TILE) throw new Error("Map extractor ABI mismatch");
     const mem = x.memory.buffer, p = kind => x.mx_ptr(kind);
     this.outCap = x.mx_limits(1);
     this.states = new Uint16Array(mem, p(0), WINDOW * WINDOW * 256 * 16 * MAX_SECTIONS);
@@ -298,6 +300,7 @@ export class ExtractorCore {
     this.localList = new Uint16Array(mem, p(10), 65536);
     this.biomeList = new Uint8Array(mem, p(11), 256);
     this.stats = new Uint32Array(mem, p(12), 16);
+    this.faceOut = this.abi >= 2 ? new Uint8Array(mem, p(13), x.mx_limits(4)) : null;
     this.flags.set(registry.flags);
     this.groups.set(registry.groups);
   }
@@ -324,9 +327,11 @@ export class ExtractorCore {
   build(sections, minY, options = 0) {
     const length = this.x.mx_build(sections, minY, options);
     if (length === 0xffffffff || length > this.outCap) throw new Error("Tile output overflow or invalid input");
-    const stats = Array.from(this.stats.subarray(0, 8));
+    const stats = Array.from(this.stats.subarray(0, 11));
     return {
       body: Buffer.from(this.out.subarray(0, length)),
+      // The tile's face-light list (ABI 2): null from an ABI 1 core; a list too long for the core comes back empty.
+      faceLights: this.faceOut ? { entries: stats[8], bytes: Buffer.from(this.faceOut.subarray(0, stats[9])), overflow: stats[10] === 1 } : null,
       states: this.localList.slice(0, stats[2]),
       biomes: this.biomeList.slice(0, stats[3]),
       stats: { records: stats[0], faces: stats[1], states: stats[2], biomes: stats[3], bytes: stats[4], extCells: stats[5], seeds: stats[6], columns: stats[7] },
@@ -335,20 +340,35 @@ export class ExtractorCore {
 }
 
 // ---------------------------------------------------------------- tile + pack formats
-export function encodeTile({ tx, tz, minY, height, stateNames, biomeNames, body }) {
+/**
+ * Version 1 tiles end with the columns. With `faceLights` ({ entries, bytes } from ExtractorCore.build) the tile is
+ * version 2: the columns are followed by the face-light list, its entry count (varint) then the entries.
+ */
+export function encodeTile({ tx, tz, minY, height, stateNames, biomeNames, body, faceLights = null }) {
   const strings = list => { const parts = list.map(s => Buffer.from(s, "utf8")); return { parts, bytes: parts.reduce((n, p) => n + 2 + p.length, 2) }; };
   const st = strings(stateNames), bi = strings(biomeNames);
-  const buf = Buffer.alloc(20 + st.bytes + bi.bytes + body.length);
-  buf.write("BCT1", 0, "ascii"); buf[4] = 1; buf[5] = 1; buf.writeUInt16LE(0, 6);
+  const lights = faceLights ? Buffer.concat([varint(faceLights.entries), faceLights.bytes]) : null;
+  const buf = Buffer.alloc(20 + st.bytes + bi.bytes + body.length + (lights?.length ?? 0));
+  buf.write("BCT1", 0, "ascii"); buf[4] = lights ? 2 : 1; buf[5] = 1; buf.writeUInt16LE(0, 6);
   buf.writeInt32LE(tx, 8); buf.writeInt32LE(tz, 12); buf.writeInt16LE(minY, 16); buf.writeUInt16LE(height, 18);
   let o = 20;
   for (const { parts } of [st, bi]) { buf.writeUInt16LE(parts.length, o); o += 2; for (const p of parts) { buf.writeUInt16LE(p.length, o); o += 2; p.copy(buf, o); o += p.length; } }
   body.copy(buf, o);
+  if (lights) lights.copy(buf, o + body.length);
   return buf;
 }
 
+const popcount = mask => { let n = 0; for (; mask; mask &= mask - 1) n++; return n; };
+
+function varint(value) {
+  const bytes = [];
+  do { bytes.push((value & 127) | (value > 127 ? 128 : 0)); value >>>= 7; } while (value);
+  return Buffer.from(bytes);
+}
+
+/** Decodes a whole tile for checks and tests; version 2 tiles also give `faceLights`: [{ record, lights }] (record = index in column order). */
 export function decodeTile(buf) {
-  if (buf.toString("ascii", 0, 4) !== "BCT1" || buf[4] !== 1) throw new Error("Not a BCT1 tile");
+  if (buf.toString("ascii", 0, 4) !== "BCT1" || (buf[4] !== 1 && buf[4] !== 2)) throw new Error("Not a BCT1 tile");
   const tile = { tx: buf.readInt32LE(8), tz: buf.readInt32LE(12), minY: buf.readInt16LE(16), height: buf.readUInt16LE(18), states: [], biomes: [], columns: [] };
   let o = 20;
   for (const target of [tile.states, tile.biomes]) {
@@ -361,6 +381,19 @@ export function decodeTile(buf) {
     const records = [];
     for (let r = 0; r < count; r++, o += 8) records.push({ y: buf.readInt16LE(o), state: buf.readUInt16LE(o + 2), faces: buf[o + 4], light: buf[o + 5], biome: buf[o + 6], flags: buf[o + 7] });
     tile.columns.push(records);
+  }
+  if (buf[4] === 2) {
+    const readVarint = () => { let value = 0, shift = 0, byte; do { if (o >= buf.length) throw new Error("Truncated face lights"); byte = buf[o++]; value += (byte & 127) * 2 ** shift; shift += 7; } while (byte & 128); return value; };
+    const masks = tile.columns.flat().map(r => r.faces);
+    tile.faceLights = [];
+    let record = -1;
+    for (let n = readVarint(); n > 0; n--) {
+      record += readVarint() + 1;
+      if (record >= masks.length) throw new Error("Face light of a missing record");
+      const count = popcount(masks[record]);
+      if (o + count > buf.length) throw new Error("Truncated face lights");
+      tile.faceLights.push({ record, lights: Array.from(buf.subarray(o, o + count)) }); o += count;
+    }
   }
   if (o !== buf.length) throw new Error(`Tile has ${buf.length - o} trailing bytes`);
   return tile;
@@ -499,10 +532,10 @@ export async function renameWithRetry(from, to, attempts = 40) {
  * visibility rule), an incremental run re-extracts every region instead of keeping tiles made by older
  * code next to new ones. Only tile-shaping code counts, so edits elsewhere here cost no re-extraction.
  */
-export function extractorFingerprint(wasmPath) {
-  const hash = createHash("sha256").update(readFileSync(wasmPath));
+export function extractorFingerprint(wasmPath, tileFormat = 1) {
+  const hash = createHash("sha256").update(readFileSync(wasmPath)).update(`tile format ${tileFormat}`);
   hash.update(readFileSync(new URL("./map-extract-worker.mjs", import.meta.url)));
-  for (const part of [loadRegistry, PaletteMapper, parseChunkNbt, unpack, decodeChunk, RegionReader, inflate, ExtractorCore, encodeTile, encodePack, compressTile, tileHash, tileTop]) hash.update(String(part));
+  for (const part of [loadRegistry, PaletteMapper, parseChunkNbt, unpack, decodeChunk, RegionReader, inflate, ExtractorCore, encodeTile, varint, encodePack, compressTile, tileHash, tileTop]) hash.update(String(part));
   hash.update(JSON.stringify({ FLAG, TILE, TILE_CHUNKS, WINDOW, MAX_SECTIONS, SECTION_CELLS, UNKNOWN_BASE, PACK_HEADER, PACK_ENTRY, TOP_BIAS, FIXED: [...FIXED], ROOT_KEYS: [...ROOT_KEYS] }));
   return hash.digest("hex").slice(0, 16);
 }

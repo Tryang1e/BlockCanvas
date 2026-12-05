@@ -20,7 +20,9 @@ import {
 import { isCreatorOrAbove } from "@/lib/roles";
 import { pushWebRoleToLp } from "@/lib/roleSync";
 import { evaluateQuota } from "@/lib/worldQuotaEnforcement";
-import { getWorldQuotaBytes, getMaxWorlds } from "@/lib/worldQuota";
+import { roleQuotaBytes, getMaxWorlds } from "@/lib/worldQuota";
+import type { UserLevelSnapshot } from "@/lib/userLevel";
+import { buildUserLevelSnapshot } from "@/lib/userLevelPurchase";
 import { getEconomyConfig, logCoinSpend } from "@/lib/economyConfig";
 import { beginCharge, markCharged, resolveIntent, refundIntent } from "@/lib/shopChargeGuard";
 import { normalizeMinecraftUuid } from "@/lib/minecraftUuid";
@@ -118,6 +120,7 @@ export interface ShopSnapshot {
     limit: number | null; // 현재 최종 한도(base+bonus). 0=무제한.
     owned: number | null; // 현재 소유 플롯 수
   };
+  userLevel: UserLevelSnapshot; // 일반 사용자 클라우드 레벨(Lv.1~4)
 }
 
 /**
@@ -125,7 +128,8 @@ export interface ShopSnapshot {
  * 카탈로그·닉가격·구독 정책은 전부 단일 소스(lib/shop, lib/subscription)에서 읽어 진실원본 일치.
  */
 export async function buildShopSnapshot(
-  profile: { id: string; role: string; minecraft_uuid: string | null; subscription_until: Date | null; lite_subscription_until: Date | null; plot_slot_bonus: number }
+  profile: { id: string; role: string; minecraft_uuid: string | null; subscription_until: Date | null; lite_subscription_until: Date | null; plot_slot_bonus: number;
+    user_level: number; playtime_minutes_total: number; block_net_total: number }
 ): Promise<ShopSnapshot> {
   const owned = await prisma.purchase.findMany({
     where: { profile_id: profile.id },
@@ -156,7 +160,7 @@ export async function buildShopSnapshot(
     subscription: {
       price: cfg.subscriptionPrice,
       days: cfg.subscriptionDays,
-      quotaBytes: getWorldQuotaBytes("creator"),
+      quotaBytes: roleQuotaBytes("creator"),
       worldLimit: getMaxWorlds("creator"),
       coinBoostPercent: cfg.subscriberBoostPercent,
       active: isSubscribed(profile.subscription_until),
@@ -166,7 +170,7 @@ export async function buildShopSnapshot(
     liteSubscription: {
       price: cfg.liteSubscriptionPrice,
       days: cfg.subscriptionDays,
-      quotaBytes: getWorldQuotaBytes("lite"),
+      quotaBytes: roleQuotaBytes("lite"),
       worldLimit: getMaxWorlds("lite"),
       coinBoostPercent: cfg.subscriberBoostPercent,
       active: isSubscribed(profile.lite_subscription_until),
@@ -182,6 +186,7 @@ export async function buildShopSnapshot(
       limit: claim.limit ?? null,
       owned: claim.owned ?? null,
     },
+    userLevel: buildUserLevelSnapshot(cfg, profile),
   };
 }
 
@@ -271,7 +276,7 @@ export async function subscribeForProfile(profile: {
  * 라이트 구독 구매/연장 코어 — 웹 세션 액션(actions/shop.purchaseLiteSubscription)과
  * 인게임 인바운드 라우트(api/shop/subscription, tier=lite)가 공유. profile 은 호출 측에서 인증/해석.
  * 혜택 = 프리미엄과 동일(월드 14개 · 전송 2배 · 코인 부스트 · 인게임 Creator 역할).
- *   차이는 둘뿐 — **클라우드 5GB**(프리미엄 10GB)와 **웹 포트폴리오 페이지 미해금**(role=lite 는 canManagePortfolio=false).
+ *   차이는 둘뿐 — **클라우드 10GB**(프리미엄 20GB)와 **웹 포트폴리오 페이지 미해금**(role=lite 는 canManagePortfolio=false).
  * ⚠ 구매 자격 = user/lite 만. creator 이상은 이미 상위 혜택을 보유하므로 차단(스냅샷 eligible 과 동일 판정).
  * 코인 차감 → lite_subscription_until 연장(+user→lite 승격, 실패 시 환불) → 쿼터 재평가 → 인게임 동기화.
  */
@@ -325,7 +330,7 @@ export async function subscribeLiteForProfile(profile: {
     return { success: false, error: "구독 처리에 실패했습니다. (코인 환불됨)" };
   }
   await resolveIntent(intentId);
-  // 3) 쿼터 재평가 — 용량 상향(1GB→5GB)으로 잠금/경고가 풀릴 수 있다(실패는 무시).
+  // 3) 쿼터 재평가 — 용량 상향(구독으로 1GB→10GB/20GB)으로 잠금/경고가 풀릴 수 있다(실패는 무시).
   try { await evaluateQuota(profile.id); } catch { /* 평가 실패는 무시 */ }
   // 4) 인게임 동기화 — 구독자 표식(두 클럭 중 더 먼 만료일) + 역할(LP creator). 라이트도 인게임 혜택은 프리미엄과 동일.
   try { await syncSubscription(profile.minecraft_uuid, latestSubscriptionUntil(profile.subscription_until, until)); } catch { /* 동기화 실패는 무시 */ }

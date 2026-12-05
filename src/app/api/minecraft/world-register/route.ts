@@ -4,7 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { verifyInboundSignature, adoptLocalMinecraftWorld, setMinecraftWorldAccess, deleteMinecraftWorld } from "@/lib/minecraft";
 import { isOfficialOrAbove } from "@/lib/roles";
 import { minecraftUuidVariants } from "@/lib/minecraftUuid";
-import { getWorldQuotaBytes, getMaxWorlds } from "@/lib/worldQuota";
+import { profileQuotaBytes, getMaxWorlds } from "@/lib/worldQuota";
 import { playerSchematicsBytes } from "@/lib/schematics";
 import { evaluateQuota } from "@/lib/worldQuotaEnforcement";
 import { computeWorldKey, worldFolderFromKey } from "@/lib/worldNaming";
@@ -68,7 +68,7 @@ export async function POST(req: NextRequest) {
       if (activeCount >= limit) return NextResponse.json({ success: false, error: `월드는 최대 ${limit}개까지 보유할 수 있습니다.` });
     }
 
-    const total = getWorldQuotaBytes(profile.role);
+    const total = profileQuotaBytes(profile);
     if (Number.isFinite(total) && (await usedBytesFor(profile.id, profile.minecraft_uuid)) + size > total) {
       return NextResponse.json({ success: false, error: "클라우드 쿼터를 초과합니다. 월드나 스키매틱을 정리하세요." });
     }

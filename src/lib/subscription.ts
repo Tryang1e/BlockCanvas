@@ -5,9 +5,9 @@
 //
 //  2티어(2026-07-28): 프리미엄(subscription_until, 기존 BLOCKCANVAS 구독)과
 //  라이트(lite_subscription_until)는 서로 독립 클럭이다. 라이트는 프리미엄과 혜택이 같고(월드 14개·전송 2배·
-//  코인 부스트·인게임 Creator) **클라우드 5GB**와 **포트폴리오 미해금** 두 가지만 다르다.
+//  코인 부스트·인게임 Creator) **클라우드 10GB**와 **포트폴리오 미해금** 두 가지만 다르다.
 //  ⚠ 클라우드 용량은 '역할 기본 쿼터'(worldQuota) 하나로만 표현한다 — 구독에 별도 용량 보너스를 더하지 않는다.
-//  (프리미엄=creator 10GB / 라이트=lite 5GB. 2026-08-03 상향: lite 3→5GB, creator 5→10GB.)
+//  (프리미엄=creator 20GB / 라이트=lite 10GB. 2026-08-03 상향: lite 3→5GB, creator 5→10GB. 2026-12-05 상향: lite 5→10GB, creator 10→20GB.)
 //  라이트 이용 중 프리미엄을 구매하면 즉시 creator 로 승격되고, 라이트 잔여 기간은 클럭에 그대로 남아
 //  프리미엄 만료 후 lite 로 폴백된다(환산·소멸 없음 — resolveSubGrantedRole 이 단일 판정).
 //
@@ -131,7 +131,7 @@ export function latestSubscriptionUntil(
 /**
  * 구독으로 부여된 역할(role_granted_by_sub=true)의 현재 "올바른" 역할을 두 클럭으로 판정한다.
  *  - 프리미엄(subscription_until) 활성 → creator (포트폴리오 포함 전체 혜택)
- *  - 프리미엄 만료 + 라이트(lite_subscription_until) 활성 → lite (용량 5GB로 축소, 포트폴리오 잠김)
+ *  - 프리미엄 만료 + 라이트(lite_subscription_until) 활성 → lite (용량 10GB로 축소, 포트폴리오 잠김)
  *  - 둘 다 만료 → null (user 강등 + 표식 해제 대상)
  * 만료 스윕(subscriptionLifecycle)·어드민 구독 조정(adminEconomy)이 공유하는 단일 판정.
  * ⚠ 원래 크리에이터(role_granted_by_sub=false)에는 절대 적용하지 말 것 — 호출측이 표식을 먼저 확인한다.

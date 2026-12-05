@@ -7,6 +7,8 @@
  * block, a surface lined up with a neighbouring surface. Across a tile edge it reads the neighbour's
  * offers here instead; without them it assumes more water, as before. The renderer compares one
  * tile's needs with a neighbour's offers to tell whether a neighbour arriving later changes faces.
+ * Each entry also carries its cell's fluid level (fluid-surface.ts code: amount 1..8, FULL), which
+ * slopes the water surfaces beside it across the edge.
  *
  * Sides follow the rim bands and the mesher's SIDES order: north (z = 0), south (z = 63), west (x = 0),
  * east (x = 63). The position along a side is x for north/south and z for west/east, so the two tiles
@@ -28,7 +30,14 @@ export const EDGE_NEEDS_SIDE = 8;
 export const EDGE_NEEDS_WALL = 16;
 /** Need: a water-filled block whose own surface shows only if a neighbouring cell has one at its height. */
 export const EDGE_NEEDS_SURFACE = 32;
-const NEEDS = EDGE_NEEDS_SIDE | EDGE_NEEDS_WALL | EDGE_NEEDS_SURFACE;
+/** Need: water open on top, whose surface corners also average the water beyond this side (fluid-surface.ts). */
+export const EDGE_NEEDS_CORNERS = 64;
+/**
+ * With EDGE_NEEDS_CORNERS: every water cell beside it inside its tile has its level, so water of that same level
+ * beyond the side leaves its corners as they are; other water there moves them.
+ */
+export const EDGE_UNIFORM = 128;
+const NEEDS = EDGE_NEEDS_SIDE | EDGE_NEEDS_WALL | EDGE_NEEDS_SURFACE | EDGE_NEEDS_CORNERS;
 
 export const EDGE_SIDES = 4;
 export const EDGE_COLUMNS = EDGE_SIDES * TILE_BLOCKS;
@@ -38,6 +47,8 @@ export type EdgeWater = {
   start: Uint32Array;
   y: Int16Array;
   bits: Uint8Array;
+  /** Fluid level of each entry's cell (fluid-surface.ts code). */
+  level: Uint8Array;
 };
 
 /** neighbourSlot of the tile beyond each side. */
@@ -57,27 +68,38 @@ export function edgeColumn(side: number, position: number) {
  */
 export function edgeBits(water: EdgeWater | null | undefined, side: number, position: number, y: number): number {
   if (water === undefined) return -1;
-  if (water === null) return 0;
+  const at = edgeIndex(water, side, position, y);
+  return at < 0 ? 0 : water!.bits[at];
+}
+
+/** Fluid level (fluid-surface.ts code) of the entry at height y in side column (side, position); 0 when there is none or it is unknown. */
+export function edgeLevel(water: EdgeWater | null | undefined, side: number, position: number, y: number): number {
+  const at = edgeIndex(water, side, position, y);
+  return at < 0 ? 0 : water!.level[at];
+}
+
+function edgeIndex(water: EdgeWater | null | undefined, side: number, position: number, y: number): number {
+  if (!water) return -1;
   const k = side * TILE_BLOCKS + position;
   let lo = water.start[k], hi = water.start[k + 1] - 1;
   while (lo <= hi) { // top-down: y decreases with the index
     const mid = (lo + hi) >> 1, my = water.y[mid];
-    if (my === y) return water.bits[mid];
+    if (my === y) return mid;
     if (my > y) lo = mid + 1; else hi = mid - 1;
   }
-  return 0;
+  return -1;
 }
 
 /** Packs per-side-column entries (visited in side, position order) into EdgeWater; null when there are none. */
-export function packEdgeWater(entries: (push: (y: number, bits: number) => void, side: number, position: number) => void): EdgeWater | null {
-  const start = new Uint32Array(EDGE_COLUMNS + 1), ys: number[] = [], bits: number[] = [];
-  const push = (y: number, b: number) => { if (b) { ys.push(y); bits.push(b); } };
+export function packEdgeWater(entries: (push: (y: number, bits: number, level?: number) => void, side: number, position: number) => void): EdgeWater | null {
+  const start = new Uint32Array(EDGE_COLUMNS + 1), ys: number[] = [], bits: number[] = [], levels: number[] = [];
+  const push = (y: number, b: number, level = 0) => { if (b) { ys.push(y); bits.push(b); levels.push(level); } };
   for (let side = 0; side < EDGE_SIDES; side++) for (let position = 0; position < TILE_BLOCKS; position++) {
     start[side * TILE_BLOCKS + position] = ys.length;
     entries(push, side, position);
   }
   start[EDGE_COLUMNS] = ys.length;
-  return ys.length ? { start, y: Int16Array.from(ys), bits: Uint8Array.from(bits) } : null;
+  return ys.length ? { start, y: Int16Array.from(ys), bits: Uint8Array.from(bits), level: Uint8Array.from(levels) } : null;
 }
 
 /** Whether the neighbour's offers beyond `side` change a face that `own` waits on (vs. assuming more water). */
@@ -93,6 +115,13 @@ export function edgeSideChanges(own: EdgeWater, neighbour: EdgeWater | null | un
       if ((need & EDGE_NEEDS_SIDE) && !(offer & EDGE_WET)) return true;
       if ((need & EDGE_NEEDS_WALL) && (offer & EDGE_FILLED)) return true;
       if ((need & EDGE_NEEDS_SURFACE) && (offer & EDGE_SURFACE)) return true;
+      // Corners average the cell beyond and the two beside it (unknown water was left out).
+      if (need & EDGE_NEEDS_CORNERS) {
+        for (let q = Math.max(0, position - 1); q <= Math.min(TILE_BLOCKS - 1, position + 1); q++) {
+          const at = edgeIndex(neighbour, opposite, q, own.y[e]);
+          if (at >= 0 && (neighbour!.bits[at] & EDGE_WET) && (!(need & EDGE_UNIFORM) || neighbour!.level[at] !== own.level[e])) return true;
+        }
+      }
     }
   }
   return false;

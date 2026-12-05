@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { awardCoins } from "@/lib/minecraft";
 import { minecraftUuidVariants } from "@/lib/minecraftUuid";
+import { USER_LEVEL_DEFAULTS, type UserLevelConfig } from "@/lib/userLevel";
 
 /**
  * 경제 전역 설정 — 코인 보상 금액 + 상점 가격을 SiteSetting 으로 중앙 관리(어드민 UI 편집, 재배포 불필요).
@@ -15,7 +16,7 @@ const envNum = (key: string, fallback: number): number => {
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 };
 
-export interface EconomyConfig {
+export interface EconomyConfig extends UserLevelConfig {
   // --- 코인 보상(획득) — 다운로드/반응은 2트랙: 기본(개당) + 보너스(N개 누적) ---
   downloadStep: number; // (기본) 블루프린트 고유 다운로드 N회마다 — 개당은 1
   downloadCoin: number;
@@ -35,7 +36,7 @@ export interface EconomyConfig {
   // --- 상점 가격(소비) ---
   subscriptionPrice: number;
   subscriptionDays: number; // 프리미엄·라이트 공용 1회 구매 기간(일)
-  liteSubscriptionPrice: number; // 라이트 구독(프리미엄과 동일 혜택 · 클라우드 5GB · 포트폴리오 없음) 1회 가격
+  liteSubscriptionPrice: number; // 라이트 구독(프리미엄과 동일 혜택 · 클라우드 10GB · 포트폴리오 없음) 1회 가격
   nickPrice: number;
   nickResetPrice: number;
   plotSlotBase: number; // 플롯 확장 구매권 첫 구매 가격(코인). 다음 구매마다 2배(base×2^보유수).
@@ -120,6 +121,7 @@ export const ECONOMY_DEFAULTS: EconomyConfig = {
   blueprintPriceMax: 10_000_000,
   dailyEarnCap: 0, // 기본 무제한
   reportAutohide: 3,
+  ...USER_LEVEL_DEFAULTS,
 };
 
 // 필드 → SiteSetting 키. 다운로드/이모지/신고는 갤러리 기존 키 재사용(호환).
@@ -144,6 +146,15 @@ export const ECONOMY_KEYS: Record<keyof EconomyConfig, string> = {
   nickResetPrice: "shop_nick_reset_price",
   plotSlotBase: "shop_plot_slot_price",
   plotSlotMax: "shop_plot_slot_max",
+  userLevel2Price: "shop_user_level2_price",
+  userLevel3Price: "shop_user_level3_price",
+  userLevel4Price: "shop_user_level4_price",
+  userLevel2PlaytimeHours: "user_level2_playtime_hours",
+  userLevel3PlaytimeHours: "user_level3_playtime_hours",
+  userLevel4PlaytimeHours: "user_level4_playtime_hours",
+  userLevel2Blocks: "user_level2_blocks",
+  userLevel3Blocks: "user_level3_blocks",
+  userLevel4Blocks: "user_level4_blocks",
   signupBonusCoin: "signup_bonus_coin",
   forumWeeklyCoin: "forum_weekly_coin",
   forumPostCoin: "forum_post_coin",

@@ -7,7 +7,7 @@ import { minecraftUuidVariants } from "@/lib/minecraftUuid";
 /**
  * POST /api/shop/subscription  (인게임 상점 GUI — BlockCanvasLink 가 HMAC 서명해 호출)
  * body: { uuid, tier? } → 연동 프로필 해석 후 구독 구매/연장(코인 차감·연장·승격·동기화·환불은 코어가 처리).
- *  - tier 생략/"full" = 프리미엄(기존 BLOCKCANVAS 구독), "lite" = 라이트 구독(혜택 동일 · 용량 5GB · 포트폴리오 없음).
+ *  - tier 생략/"full" = 프리미엄(기존 BLOCKCANVAS 구독), "lite" = 라이트 구독(혜택 동일 · 용량 10GB · 포트폴리오 없음).
  *  - ⚠ "light" 는 구 표기 별칭(2026-07-30 lite 로 개명). 구버전 jar 가 보내면 lite 로 받는다 —
  *    별칭이 없으면 else 로 떨어져 **라이트 구매가 프리미엄 결제로 둔갑**하므로 jar 전량 교체 전까지 제거 금지.
  * 웹 세션 상점(actions/shop.purchaseSubscription·purchaseLiteSubscription)과 동일 코어를 써 일관.

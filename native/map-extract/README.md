@@ -19,7 +19,7 @@ Lodeway식 지도 구조의 **서버 쪽 1단계**입니다. 저장된 월드 �
 - `src/lib.rs` — Rust(no_std, 외부 crate 없음) 핵심. 6×6청크 창의 블록 상태 id를 받아
   하늘·창 경계와 이어진 빈 공간(외부)을 찾고, 외부에 닿은 면이 있는 블록의 레코드를 만듭니다.
   메모리 할당·import가 없고 고정 버퍼(약 56MiB)만 씁니다. `wasm32v1-none`으로 빌드합니다.
-- `scripts/build-map-extract-wasm.mjs` — 저장소에 고정된 로컬 Rust(`tools/rust/1.99.1`)로 빌드하고 ABI를 검사합니다.
+- `scripts/build-map-extract-wasm.mjs` — 저장소에 고정된 로컬 Rust(`tools/rust/1.99.1`)로 빌드하고 ABI를 검사합니다(지금 ABI 2: 면마다 빛 목록 버퍼가 생김. 실행기는 ABI 1 WASM도 받습니다).
 - `scripts/map-extract-registry.mjs` — 공식 26.3 블록 모델(이미 준비된 `.blockcanvas-map-cache/assets`)과
   데이터 생성기 블록 보고서로 상태 35,723개의 가림 정보·가림 그룹·대략 색상을 만듭니다.
 - `scripts/map-extract.mjs` — 실행기. 지역을 작업자 스레드에 나눠 주고 `manifest.json`을 씁니다.
@@ -41,10 +41,10 @@ Windows용 Rust 표준 라이브러리(`rust-std-x86_64-pc-windows-msvc`)가 로
 ./tools/node-v24.22.1/node.exe --experimental-transform-types --import ./scripts/native-map-register.mjs scripts/map-extract-registry.mjs
 # 2) Rust 핵심 빌드
 ./tools/node-v24.22.1/node.exe scripts/build-map-extract-wasm.mjs
-# 3) 월드 하나 추출 + 먼 보기 LOD 굽기 (기본 출력: .blockcanvas-map-cache/tiles-v1/<월드>/)
+# 3) 월드 하나 추출 + 먼 보기 LOD 굽기 (기본 출력: .blockcanvas-map-cache/tiles-v2/<월드>/, 타일 버전 2)
 ./tools/node-v24.22.1/node.exe scripts/map-extract.mjs --world w_44de819e7e2002433df0945e --threads 3
 # 4) 검증 + 미리보기
-./tools/node-v24.22.1/node.exe scripts/map-tile-inspect.mjs .blockcanvas-map-cache/tiles-v1/<월드>/*.bctp --png preview.png
+./tools/node-v24.22.1/node.exe scripts/map-tile-inspect.mjs .blockcanvas-map-cache/tiles-v2/<월드>/*.bctp --png preview.png
 ```
 
 주요 옵션:
@@ -54,6 +54,7 @@ Windows용 Rust 표준 라이브러리(`rust-std-x86_64-pc-windows-msvc`)가 로
   필터 없이 전체를 실행하면, 월드에서 사라진 지역 파일의 묶음을 지웁니다.
 - 주기 실행: 작업 스케줄러가 15분마다 `scripts/map-refresh.mjs`로 지도가 있는 월드를 `--incremental` 추출합니다(`docs/reference/map-tiles-api.md`의 "자동 갱신").
 - `--no-lod` — 추출 뒤의 LOD 굽기를 건너뜁니다. 기본으로는 추출을 마치면 같은 월드를 증분으로 굽습니다(`scripts/map-lod.mjs`, 출력 폴더에 `client/` 렌더러 자원이 있을 때). 굽기가 실패하면 추출 결과는 그대로 두고 종료 코드 1로 끝납니다. 자세한 동작은 `docs/reference/map-tiles-api.md`의 "추출 후 자동 굽기"에 있습니다.
+- `--tile-format 1|2` — 타일 버전입니다. 기본은 2이고, 폴더 이름이 `tiles-v1`이면 1입니다. `tiles-v1`은 버전 2 이전에 빌드한 사이트가 읽는 폴더라서 버전 2를 쓰려 하면 거부합니다. 같은 WASM의 버전 1 출력은 이전 추출기와 바이트 단위로 같습니다(2026-12-05 실측 28/28).
 - `--verify N` — 지역마다 N개 타일을 단순한 JS 기준 구현과 레코드 단위로 대조합니다.
 - `--regions "rx,rz;..."`, `--limit-regions N` — 일부 지역만 처리합니다.
   - 추출기 코드·높이 범위가 이전 매니페스트와 다르면, 처리하지 않은 지역의 기록은 도장을 잃습니다. 매니페스트는 이번 실행의 설정으로 쓰이므로, 그대로 두면 이후 증분 실행이 예전 추출기로 만든 묶음을 최신으로 보고 계속 건너뛰기 때문입니다. 그 지역들은 다음 실행(15분 갱신 포함)이 다시 추출합니다.
@@ -65,7 +66,7 @@ Windows용 Rust 표준 라이브러리(`rust-std-x86_64-pc-windows-msvc`)가 로
 | 위치 | 크기 | 내용 |
 |---|---|---|
 | 0 | 4 | `BCT1` |
-| 4 | 1 | 버전 1 |
+| 4 | 1 | 버전 1 또는 2 (2 = 열 뒤에 면마다 빛 목록) |
 | 5 | 1 | 플래그 (bit0 = 면 마스크 6비트) |
 | 6 | 2 | 예약 |
 | 8 | 4 | 타일 X (i32, 블록 원점 = X×64) |
@@ -81,9 +82,18 @@ Windows용 Rust 표준 라이브러리(`rust-std-x86_64-pc-windows-msvc`)가 로
 - `y` (i16, 월드 Y)
 - 팔레트 번호 (u16)
 - 면 마스크 (u8): bit0 위, bit1 아래, bit2 북(-z), bit3 남(+z), bit4 서(-x), bit5 동(+x)
-- 빛 (u8): 하늘빛 << 4 | 블록빛. 보이는 쪽 외부 칸 기준, 빛 데이터가 없으면 하늘빛 15
+- 빛 (u8): 하늘빛 << 4 | 블록빛. 첫 번째 열린 면(위·북·남·서·동·아래 순)이 닿은 바깥 칸의 빛, 빛 데이터가 없으면 하늘빛 15
 - 바이옴 번호 (u8)
 - 플래그 (u8): bit0 열의 최상단 블록, bit1 물에 잠김, bit2 레지스트리에 없는 상태
+
+**버전 2의 면마다 빛 목록**(2026-12-05)은 열 4,096개 바로 뒤에 붙습니다. 레코드 하나의 빛은 한 면의 바깥 칸에서 가져오므로,
+위는 동굴 안처럼 어둡고 옆은 하늘을 보는 블록(절벽 가장자리 등)이 통째로 한 면의 밝기로 그려지던 문제를 고치려고 넣었습니다.
+
+- 항목 개수 (varint), 그다음 항목마다: 앞 항목과의 레코드 번호 간격(varint, 레코드 번호 − 앞 항목 번호 − 1, 첫 항목은 −1부터) +
+  그 레코드의 열린 면마다 빛 1바이트(면 마스크 비트 순서: 위·아래·북·남·서·동)
+- 열린 면들의 빛이 레코드의 빛과 모두 같은 레코드는 넣지 않습니다(beachcave 실측: 레코드의 2.5%, 묶음 크기 +16%).
+- 목록이 WASM 버퍼(2MiB)를 넘는 타일은 빈 목록으로 씁니다(요약의 `faceLightOverflows`). 그 타일은 버전 1처럼 그려집니다.
+- 렌더러(`src/lib/map-tiles/client/face-light.ts`)는 목록에 있는 레코드의 각 면을 그 면의 빛으로 칠합니다.
 
 ## 묶음 형식 BCTP (지역 하나 = 타일 최대 64개)
 

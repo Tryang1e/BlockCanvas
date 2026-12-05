@@ -252,7 +252,8 @@ test("whole faces that look the same merge, and every block of a merged face sho
   records.push({ x: 8, z: 5, y: 64, state: 1, faces: 1 | 4 | 8 | 16 }, { x: 9, z: 5, y: 64, state: 1, faces: 1 | 4 | 8 | 32 });
   const t = tile(records), mesh = buildWorldMesh(t, context), merged = faces(mesh.vertices);
   assert.equal(mesh.opaqueFaces, 5, "one top and one face per side of the patch, instead of 6 + 3 + 3 + 2 + 2");
-  assert.equal(mesh.blendFaces, 5, "the water: one surface, its two long sides and its two ends");
+  // Water open on top stops at its level (a source's 14/16, fluid-surface.ts), so its sides are not whole faces.
+  assert.equal(mesh.blendFaces, 1 + 6, "the water: one surface, and its sides one per block");
   const tops = merged.slice(0, mesh.opaqueFaces).filter(face => normalOf(face.corners)[1] > 0);
   assert.equal(tops.length, 1);
   const xs = tops[0].corners.map(c => c[0]), zs = tops[0].corners.map(c => c[2]);
@@ -301,7 +302,7 @@ test("blended faces: side faces merge along their row only, and every blended fa
   const blended = faces(mesh.vertices, mesh.blendFaces, mesh.opaqueFaces);
   const span = (face: WorldFace, i: number) => Math.max(...face.corners.map(c => c[i])) - Math.min(...face.corners.map(c => c[i]));
   const middle = (face: WorldFace) => face.corners.reduce((sum, c) => sum + c[1], 0) / 4;
-  assert.deepEqual(blended.map(face => +middle(face).toFixed(3)), [64.5, 65.5, 66, 66.5], "lower first: a top at its plane, a side at its middle");
+  assert.deepEqual(blended.map(face => +middle(face).toFixed(3)), [64.5, 65.5, 65.875, 66.5], "lower first: a top at its plane (a source's 14/16), a side at its middle");
   assert.deepEqual(blended.filter(face => span(face, 1) > 0).map(face => [+span(face, 0).toFixed(3), +span(face, 1).toFixed(3)]),
     Array(3).fill([+(2 + 2 * GROW).toFixed(3), +(1 + 2 * GROW).toFixed(3)]));
 });

@@ -179,7 +179,7 @@ export default function TileMapViewer({ initialWorld }: { initialWorld?: string 
             : status ? (
               <>
                 <div>{status.phase === "loading" ? "블록 정보 불러오는 중…" : loadingText || "타일 없음"}{status.notice ? <span className="text-amber-300"> · {status.notice}</span> : null}</div>
-                <div>{status.free ? "자유 시점" : `단계 ${status.band}${status.level ? ` (병합 ${2 ** status.level}×${2 ** status.level})` : ""}`} · 회전 {status.free ? Math.round(status.yaw) % 360 : status.rotation * 90}°{status.free ? ` · 기울기 ${Math.round(status.pitch)}°` : ""} · 배율 {status.scale} · 중심 X {status.center.x} Z {status.center.z}</div>
+                <div>{status.free ? "자유 시점" : status.direct ? "직접 그리기" : `단계 ${status.band}${status.level ? ` (병합 ${2 ** status.level}×${2 ** status.level})` : ""}`} · 회전 {status.free ? Math.round(status.yaw) % 360 : status.rotation * 90}°{status.free ? ` · 기울기 ${Math.round(status.pitch)}°` : ""} · 배율 {status.scale} · 중심 X {status.center.x} Z {status.center.z}</div>
                 <div>받음 {status.downloadedKiB}KiB (구운 지도 {status.lodKiB}KiB · {LOD_LABEL[status.lod]}) · 텍스처 {status.textureMiB}MiB · 메시 {status.meshMiB}MiB · 굽기 {status.bakeMs}ms · 조립 {status.meshMs}ms · 프레임 {status.frameMs}ms</div>
               </>
             ) : null}

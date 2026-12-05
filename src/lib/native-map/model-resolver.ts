@@ -3,12 +3,14 @@ import type { BiomeTintKind } from "./biome-tints";
 export type Direction = "down" | "up" | "north" | "south" | "west" | "east";
 export type Vec3 = [number, number, number];
 export type AtlasRect = [number, number, number, number];
-export type ModelFace = { positions: number[]; normal: Vec3; uv: number[]; atlas: AtlasRect; tint: Vec3; emissive: number; cullface?: Direction; biomeTint?: BiomeTintKind };
+export type ModelFace = { positions: number[]; normal: Vec3; uv: number[]; atlas: AtlasRect; tint: Vec3; emissive: number; cullface?: Direction; biomeTint?: BiomeTintKind;
+  /** How the face is shaded when not by its own direction: "none" (model `shade: false`) or the 26.3 `shade_direction_override` (rotated with the blockstate). */
+  shade?: Direction | "none" };
 export type ResolvedBlockModel = { faces: ModelFace[]; occluding: boolean; invisible: boolean; fallback: boolean };
 export type TextureEntry = { atlas: AtlasRect; opaque: boolean };
 type Json = Record<string, unknown>;
 type Application = { model: string; x?: number; y?: number; uvlock?: boolean; weight?: number };
-type Element = { from: Vec3; to: Vec3; rotation?: { origin: Vec3; axis?: "x" | "y" | "z"; angle?: number; x?: number; y?: number; z?: number; rescale?: boolean }; faces: Partial<Record<Direction, { texture: string; uv?: number[]; rotation?: number; cullface?: Direction; tintindex?: number }>> };
+type Element = { from: Vec3; to: Vec3; rotation?: { origin: Vec3; axis?: "x" | "y" | "z"; angle?: number; x?: number; y?: number; z?: number; rescale?: boolean }; faces: Partial<Record<Direction, { texture: string; uv?: number[]; rotation?: number; cullface?: Direction; tintindex?: number }>>; shade?: boolean; shade_direction_override?: string };
 type Model = { parent?: string; textures?: Record<string, string | { sprite: string }>; elements?: Element[] };
 const directions: Direction[] = ["down", "up", "north", "south", "west", "east"];
 const normals: Record<Direction, Vec3> = { down: [0, -1, 0], up: [0, 1, 0], north: [0, 0, -1], south: [0, 0, 1], west: [-1, 0, 0], east: [1, 0, 0] };
@@ -262,8 +264,17 @@ export class BlockModelResolver {
           const transformed = stateRotation(normals[face.cullface], app, false);
           cullface = directions.find(d => normals[d].every((n, i) => Math.abs(n - transformed[i]) < 1e-5));
         }
+        // The game shades a face by its direction unless the element says otherwise: `shade: false` turns directional
+        // shading off, and the 26.3 `shade_direction_override` (crossed plants: "up") shades it like another face.
+        let shade: Direction | "none" | undefined;
+        if (element.shade === false) shade = "none";
+        else if (typeof element.shade_direction_override === "string" && (directions as readonly string[]).includes(element.shade_direction_override)) {
+          const turned = stateRotation(normals[element.shade_direction_override as Direction], app, false);
+          shade = directions.find(d => normals[d].every((n, i) => Math.abs(n - turned[i]) < 1e-5));
+        }
         faces.push({ positions, normal, uv, atlas: texture.atlas, tint: typeof face.tintindex === "number" ? tint(name, properties) : [1, 1, 1], emissive: emission(name, properties), cullface,
-          ...(typeof face.tintindex === "number" && biomeTint(name, face.tintindex) ? { biomeTint: biomeTint(name, face.tintindex) } : {}) });
+          ...(typeof face.tintindex === "number" && biomeTint(name, face.tintindex) ? { biomeTint: biomeTint(name, face.tintindex) } : {}),
+          ...(shade ? { shade } : {}) });
         if (faces.length > 2048) throw new Error("Model face count exceeds limit");
       }
     }

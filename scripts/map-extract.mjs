@@ -14,6 +14,12 @@
 //
 //   node scripts/map-extract.mjs --world <name|dimension dir> [--out dir] [--threads n]
 //        [--regions "rx,rz;rx,rz"] [--limit-regions n] [--compression gzip|br] [--level n] [--incremental] [--verify n] [--no-lod]
+//        [--tile-format 1|2]
+//
+// Tile format (native/map-extract/README.md): version 2 adds each block's per-face light. A tiles root named
+// tiles-v1 is the one sites built before version 2 read (src/lib/map-tiles/root.ts then pointed there), so it
+// gets version 1 tiles and refuses version 2; any other root gets version 2 unless --tile-format 1.
+// BLOCKCANVAS_MAP_EXTRACT_WASM names another WASM core (tests); the default is the built one.
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { mkdir, readdir, rm } from "node:fs/promises";
 import os from "node:os";
@@ -34,10 +40,14 @@ const worldDir = existsSync(path.join(world, "region")) ? path.resolve(world) : 
 const regionDir = path.join(worldDir, "region");
 if (!existsSync(regionDir)) throw new Error(`Region directory not found: ${regionDir}`);
 const worldName = path.basename(worldDir);
-const outRoot = path.resolve(opt("out", path.join(root, ".blockcanvas-map-cache/tiles-v1")));
+const outRoot = path.resolve(opt("out", path.join(root, ".blockcanvas-map-cache/tiles-v2")));
+const legacyRoot = path.basename(outRoot) === "tiles-v1";
+const tileFormat = Number(opt("tile-format", legacyRoot ? 1 : 2));
+if (tileFormat !== 1 && tileFormat !== 2) throw new Error("--tile-format must be 1 or 2");
+if (legacyRoot && tileFormat !== 1) throw new Error("tiles-v1 is read by sites that only know tile version 1; use --tile-format 1 or another root");
 const outDir = path.join(outRoot, worldName);
 const registryPath = path.resolve(opt("registry", path.join(outRoot, "registry.json")));
-const wasmPath = path.join(root, "native/map-extract/target/map-extract.wasm");
+const wasmPath = path.resolve(process.env.BLOCKCANVAS_MAP_EXTRACT_WASM || path.join(root, "native/map-extract/target/map-extract.wasm"));
 if (!existsSync(registryPath)) throw new Error(`Registry missing: ${registryPath} (run scripts/map-extract-registry.mts)`);
 if (!existsSync(wasmPath)) throw new Error("WASM core missing (run scripts/build-map-extract-wasm.mjs)");
 const threads = Math.max(1, Math.min(16, Number(opt("threads", Math.max(1, Math.min(4, os.availableParallelism() - 1))))));
@@ -58,7 +68,7 @@ if (lock.busy) {
   console.error(`Error: ${worldName} is being extracted or baked by another run (pid ${lock.busy.pid ?? "?"} since ${lock.busy.startedAt ?? "?"})`);
   process.exit(75);
 }
-const extractor = extractorFingerprint(wasmPath);
+const extractor = extractorFingerprint(wasmPath, tileFormat);
 
 // ---- regions
 const listing = (await readdir(regionDir)).map(f => /^r\.(-?\d+)\.(-?\d+)\.mca$/.exec(f)).filter(Boolean).map(m => [Number(m[1]), Number(m[2])]);
@@ -141,7 +151,7 @@ const done = [];
 const totals = { regions: 0, tiles: 0, records: 0, faces: 0, raw: 0, compressed: 0, packBytes: 0, regionsWithErrors: 0 };
 await Promise.all(buckets.filter(b => b.regions.length).map(bucket => new Promise((resolve, reject) => {
   const worker = new Worker(new URL("./map-extract-worker.mjs", import.meta.url), {
-    workerData: { regionDir, outDir, regions: bucket.regions, registryPath, wasmPath, sections, minSection, compression, compressionLevel, verifyPerRegion, cacheChunks: 320, statusFilter: true },
+    workerData: { regionDir, outDir, regions: bucket.regions, registryPath, wasmPath, sections, minSection, compression, compressionLevel, verifyPerRegion, cacheChunks: 320, statusFilter: true, tileFormat },
   });
   worker.on("message", message => {
     if (message.type === "region") {
@@ -180,7 +190,7 @@ for (const file of await readdir(outDir)) {
   if (!isPublishTemp(file)) continue;
   try { if (Date.now() - statSync(path.join(outDir, file)).mtimeMs > 10 * 60_000) await rm(path.join(outDir, file), { force: true }); } catch { /* gone meanwhile */ }
 }
-const manifest = { format: 1, world: worldName, registryHash, extractor, sections, minSection, generatedAt: new Date().toISOString(), regions: Object.fromEntries(results) };
+const manifest = { format: 1, tileFormat, world: worldName, registryHash, extractor, sections, minSection, generatedAt: new Date().toISOString(), regions: Object.fromEntries(results) };
 manifest.stamp = manifestStamp(manifest);
 // Rewritten only when something changed: the tile server re-reads the manifest whenever the file does.
 const unchanged = previous?.stamp === manifest.stamp && previous.world === manifest.world && previous.format === manifest.format &&
@@ -211,7 +221,7 @@ const timing = {};
 for (const d of done) for (const [k, v] of Object.entries(d.timings)) timing[k] = Math.round((timing[k] || 0) + v);
 const chunks = sum("chunksDecoded");
 console.log(JSON.stringify({
-  world: worldName, threads, sections, minY: minSection * 16, regionsTotal: regions.length, regionsBuilt: totals.regions, regionsSkipped: regions.length - todo.length, packsPruned: pruned,
+  world: worldName, tileFormat, threads, sections, minY: minSection * 16, regionsTotal: regions.length, regionsBuilt: totals.regions, regionsSkipped: regions.length - todo.length, packsPruned: pruned,
   tiles: totals.tiles, emptyTilesSkipped: sum("emptyTiles"), chunksDecoded: chunks, protoSkipped: sum("protoSkipped"), seconds: +seconds.toFixed(2),
   tilesPerSecond: +(totals.tiles / seconds).toFixed(1), chunksPerSecond: +(chunks / seconds).toFixed(0),
   rawMiB: +(totals.raw / 1048576).toFixed(2), compressedMiB: +(totals.compressed / 1048576).toFixed(2), packMiB: +(totals.packBytes / 1048576).toFixed(2),
@@ -222,6 +232,6 @@ console.log(JSON.stringify({
   readErrors: done.reduce((s, d) => s + d.io.errors, 0) + sum("misplacedChunks"), regionsWithErrors: totals.regionsWithErrors,
   unsupportedChunks: done.reduce((s, d) => s + (d.io.unsupported || 0), 0) + sum("legacyChunks"),
   unknownStates: done.reduce((s, d) => s + d.unknownCount, 0), unknownSample: done.flatMap(d => d.unknownStates).slice(0, 5),
-  manifestWritten, ...(damagedPacks ? { damagedPacks } : {}),
+  manifestWritten, ...(damagedPacks ? { damagedPacks } : {}), ...(sum("faceLightOverflows") ? { faceLightOverflows: sum("faceLightOverflows") } : {}),
   lod,
 }));

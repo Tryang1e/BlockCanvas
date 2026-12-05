@@ -4,7 +4,7 @@ import type { WorldDownloadVersion } from "@/lib/worldDownloadVersions";
 import { promises as fs } from "fs";
 import { prisma } from "@/lib/prisma";
 import { sessionProfile, resolveViewProfile } from "@/lib/server-auth";
-import { getWorldQuotaBytes } from "@/lib/worldQuota";
+import { profileQuotaBytes, clampUserLevel } from "@/lib/worldQuota";
 import { canModerate } from "@/lib/roles";
 import { WORLD_ICON_KEYS } from "@/lib/worldIcons";
 import { computeWorldKey, worldFolderFromKey } from "@/lib/worldNaming";
@@ -120,7 +120,7 @@ export async function getMyWorlds(viewAs?: string) {
     const worldBytes = worlds.reduce((s, w) => s + w.sizeBytes, 0);
     const schemBytes = profile.minecraft_uuid ? await playerSchematicsBytes(profile.minecraft_uuid) : 0;
     const usedBytes = worldBytes + schemBytes;
-    const totalRaw = getWorldQuotaBytes(profile.role);
+    const totalRaw = profileQuotaBytes(profile);
 
     // 대시보드 진입 시 쿼터 재평가(경고/잠금 enforcement) — 상태를 배너용으로 반환.
     // 읽기 전용(어드민 조회) 시엔 enforcement(자동 비활성화 등 부수효과)를 일으키지 않고 현재 상태만 표시.
@@ -140,6 +140,7 @@ export async function getMyWorlds(viewAs?: string) {
         worldCount: worlds.length,
         worldBytes, // 분해 표시용(월드 / 스키매틱 공동 풀)
         schemBytes,
+        level: (profile.role || "").toLowerCase() === "user" ? clampUserLevel(profile.user_level) : null, // 일반 사용자만
       },
       quotaState,
     };
@@ -337,7 +338,7 @@ export async function importWorld(
       return { success: false as const, error: res.error || "서버에 월드를 삽입하지 못했습니다. (서버 연결/zip 확인)" };
     }
     // 압축 해제 후 실제 용량이 쿼터를 넘으면 등록 취소(롤백) — zip 사전검사를 통과해도 확정 차단. 공동 풀(월드+스키매틱) 기준.
-    const total = getWorldQuotaBytes(profile.role);
+    const total = profileQuotaBytes(profile);
     if (Number.isFinite(total)) {
       const agg = await prisma.minecraftWorld.aggregate({ where: { owner_id: profile.id }, _sum: { size_bytes: true } });
       const schemBytes = profile.minecraft_uuid ? await playerSchematicsBytes(profile.minecraft_uuid) : 0;

@@ -191,3 +191,46 @@ export async function setSubscriptionForUser(
     return { error: e instanceof Error ? e.message : "서버 처리 중 문제가 발생했습니다." };
   }
 }
+
+/**
+ * 클라우드 레벨(Lv.1~4) 직접 변경 — 환불·CS 처리용. 코인 차감 없이 레벨만 바꾼다(최종 관리자 전용).
+ * 레벨을 낮추면 용량이 줄 수 있어 변경 직후 쿼터를 다시 평가한다(월드 자동 비활성화 가능).
+ */
+export async function setUserLevelForUser(userId: string, level: number, expectedLevel: number, reason?: string | null) {
+  try {
+    const admin = await requireSuperAdmin();
+    if (!Number.isInteger(level) || level < 1 || level > 4) return { error: "레벨은 1~4 사이 정수여야 합니다." };
+
+    const t = await prisma.profile.findUnique({
+      where: { id: userId },
+      select: { id: true, creator_name: true, user_level: true },
+    });
+    if (!t) return { error: "대상 회원을 찾을 수 없습니다." };
+    const old = t.user_level;
+    const STALE = "화면이 오래됐어요. 새로고침한 뒤 다시 해 주세요.";
+    if (old !== expectedLevel) return { error: STALE };
+    if (old === level) return { error: `이미 Lv.${level} 입니다.` };
+
+    // 화면이 본 레벨(expectedLevel)일 때만 쓴다 — 그 사이 레벨이 바뀌었으면 0건.
+    const res = await prisma.profile.updateMany({ where: { id: t.id, user_level: expectedLevel }, data: { user_level: level } });
+    if (res.count !== 1) return { error: STALE };
+    try { await evaluateQuota(t.id); } catch { /* 쿼터 평가 실패 무시 */ }
+
+    const note = reason && reason.trim() ? ` · ${reason.trim()}` : "";
+    await prisma.creatorLog
+      .create({
+        data: {
+          creator_name: t.creator_name,
+          action: "ADMIN_SET_USER_LEVEL",
+          target_id: String(level),
+          details: `Lv.${old} → Lv.${level}${note}`,
+        },
+      })
+      .catch(() => {});
+    await audit(admin, "SET_USER_LEVEL", t.id, `${t.creator_name} Lv.${old} → Lv.${level}${note}`);
+    revalidatePath(`/adminpage/users/${userId}`);
+    return { success: true, message: `Lv.${level}(으)로 바꿨습니다.` };
+  } catch (e: unknown) {
+    return { error: e instanceof Error ? e.message : "서버 처리 중 문제가 발생했습니다." };
+  }
+}

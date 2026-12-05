@@ -9,7 +9,9 @@ import path from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
 import { ExtractorCore, PaletteMapper, RegionReader, TILE_CHUNKS, WINDOW, compressTile, decodeChunk, decodeTile, encodePack, encodeTile, loadRegistry, packContentHash, parseChunkNbt, publishFile, referenceTile, tileHash, tileTop } from "./map-extract-lib.mjs";
 
-const { regionDir, outDir, regions, registryPath, wasmPath, sections, minSection, compression, compressionLevel, verifyPerRegion, cacheChunks, statusFilter } = workerData;
+const { regionDir, outDir, regions, registryPath, wasmPath, sections, minSection, compression, compressionLevel, verifyPerRegion, cacheChunks, statusFilter, tileFormat = 1 } = workerData;
+// Tile version 2 carries the face-light list; an ABI 1 core has none to give (an empty list).
+const NO_FACE_LIGHTS = { entries: 0, bytes: Buffer.alloc(0) };
 const registry = loadRegistry(registryPath);
 const core = new ExtractorCore(readFileSync(wasmPath), registry);
 const mapper = new PaletteMapper(registry);
@@ -92,7 +94,9 @@ for (const [rx, rz] of regions) {
     // Saved-but-empty tiles (void, or only unfinished chunks) carry nothing to draw.
     if (built.stats.records === 0) { counters.emptyTiles = (counters.emptyTiles || 0) + 1; continue; }
     const names = biomeNames();
-    const raw = encodeTile({ tx, tz, minY, height: sections * 16, stateNames: Array.from(built.states, id => mapper.stateName(id)), biomeNames: Array.from(built.biomes, id => names[id] ?? "minecraft:plains"), body: built.body });
+    const faceLights = tileFormat === 2 ? built.faceLights ?? NO_FACE_LIGHTS : null;
+    if (built.faceLights?.overflow) counters.faceLightOverflows = (counters.faceLightOverflows || 0) + 1;
+    const raw = encodeTile({ tx, tz, minY, height: sections * 16, stateNames: Array.from(built.states, id => mapper.stateName(id)), biomeNames: Array.from(built.biomes, id => names[id] ?? "minecraft:plains"), body: built.body, faceLights });
     const hash = tileHash(raw);
     t.encode += now() - start; start = now();
     const compressed = compressTile(raw, compression, compressionLevel);

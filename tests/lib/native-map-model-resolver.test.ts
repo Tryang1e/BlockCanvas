@@ -106,6 +106,27 @@ test("omitted 26.3 palette properties hydrate registry defaults rather than firs
   assert.equal(r.resolve("minecraft:oak_slab", { type: "double" }).occluding, true);
 });
 
+test("26.3 shade_direction_override and shade:false say how a face is shaded (crossed plants are lit like tops)", () => {
+  // The 26.3 block/cross: a 45-degree plane the game shades as if it faced up (full brightness), not by its diagonal normal.
+  const plane = { from: [0.8, 0, 8], to: [15.2, 16, 8], rotation: { origin: [8, 8, 8], axis: "y", angle: 45, rescale: true }, faces: { north: { texture: "#all" }, south: { texture: "#all" } } };
+  const top = { from: [0, 0, 0], to: [16, 16, 16], shade_direction_override: "up", faces: { up: { texture: "#all", cullface: "up" } } };
+  const r = resolver({
+    short_grass: { variants: { "": { model: "block/cross" } } }, old_grass: { variants: { "": { model: "block/old_cross" } } },
+    stone: { variants: { "": { model: "block/stone" } } }, log: { variants: { "": { model: "block/top", x: 90 } } },
+  }, {
+    "block/cross": { textures: { all: "block/stone" }, elements: [{ ...plane, shade_direction_override: "up" }] },
+    "block/old_cross": { textures: { all: "block/stone" }, elements: [{ ...plane, shade: false }] },
+    "block/stone": { textures: { all: "block/stone" }, elements: [cube] },
+    "block/top": { textures: { all: "block/stone" }, elements: [top] },
+  });
+  assert.deepEqual(r.resolve("short_grass").faces.map(face => face.shade), ["up", "up"]);
+  assert.deepEqual(r.resolve("old_grass").faces.map(face => face.shade), ["none", "none"], "shade:false means no directional shading");
+  assert.ok(r.resolve("stone").faces.every(face => face.shade === undefined), "ordinary faces shade by their own direction");
+  const [turned] = r.resolve("log").faces;
+  assert.ok(turned.cullface && turned.cullface !== "up");
+  assert.equal(turned.shade, turned.cullface, "the override turns with the blockstate rotation, like cullface");
+});
+
 test("a multipart wall state with no post or connected sides stays intentionally empty", () => {
   const r = resolver({ wall: { multipart: [{ when: { up: "true" }, apply: { model: "block/post" } }, { when: { north: "low|tall" }, apply: { model: "block/side" } }] } }, {});
   assert.deepEqual(r.resolve("wall", { up: "false", north: "none" }), { faces: [], occluding: false, invisible: true, fallback: false });

@@ -9,8 +9,11 @@ import {
   purchaseSubscription,
   purchaseLiteSubscription,
   purchasePlotSlot,
+  purchaseUserLevel,
 } from '@/app/actions/shop'
 import { formatBytes } from '@/lib/worldQuota'
+import { gbLabel, type UserLevelSnapshot } from '@/lib/userLevel'
+import UserLevelCard from './UserLevelCard'
 
 interface Item { key: string; label: string; description: string; price: number }
 interface NickInfo { price: number; resetPrice: number; minLen: number; maxLen: number }
@@ -28,6 +31,7 @@ export default function ShopClient() {
   const [sub, setSub] = useState<SubInfo | null>(null)
   const [liteSub, setLiteSub] = useState<LiteSubInfo | null>(null)
   const [slot, setSlot] = useState<SlotInfo | null>(null)
+  const [userLevel, setUserLevel] = useState<UserLevelSnapshot | null>(null)
   const [nickInput, setNickInput] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
@@ -42,6 +46,7 @@ export default function ShopClient() {
       setSub(r.subscription)
       setLiteSub(r.liteSubscription)
       setSlot(r.plotSlot)
+      setUserLevel(r.userLevel)
     } else {
       setMsg({ type: 'err', text: r.error || '상점을 불러오지 못했습니다.' })
     }
@@ -123,6 +128,31 @@ export default function ShopClient() {
     setBusy(null)
   }
 
+  const buyUserLevel = async () => {
+    const next = userLevel?.next // 화면에 보인 다음 레벨 그대로 보낸다(현재+1 재계산 금지)
+    if (!next || busy) return
+    const ok = window.confirm(`Lv.${next.level} 해금 — ${next.price > 0 ? `${next.price.toLocaleString()} 코인이 차감돼요.` : '무료예요.'}
+클라우드 레벨 용량이 ${gbLabel(next.quotaBytes)}가 돼요. 진행할까요?`)
+    if (!ok) return
+    setBusy('level'); setMsg(null)
+    let bought = false
+    try {
+      const r = await purchaseUserLevel(next.level)
+      if (r.success) {
+        bought = true
+        setMsg({ type: 'ok', text: r.message || '클라우드 레벨을 해금했어요.' })
+        if (typeof r.balance === 'number') setBalance(r.balance) // 무료 구매는 null — 이전 잔액 유지 후 reload
+      } else {
+        setMsg({ type: 'err', text: r.error || '해금에 실패했습니다.' })
+      }
+    } catch {
+      setMsg({ type: 'err', text: '해금에 실패했습니다.' })
+    }
+    // 구매는 이미 끝났다 — 새로고침이 실패해도 성공 메시지를 덮지 않는다.
+    if (bought) { try { await reload() } catch { /* 다음 방문 때 갱신 */ } }
+    setBusy(null)
+  }
+
   if (!loaded) return <div className="text-neutral-400 text-sm font-medium">불러오는 중…</div>
 
   const nickLen = [...nickInput.trim()].length
@@ -175,6 +205,10 @@ export default function ShopClient() {
         <div className={`p-3 rounded-xl text-xs font-medium border ${msg.type === 'ok' ? 'bg-emerald-50 text-emerald-700 border-emerald-100' : 'bg-rose-50 text-rose-700 border-rose-100'}`}>
           {msg.text}
         </div>
+      )}
+
+      {userLevel?.available && (
+        <UserLevelCard info={userLevel} balance={balance} linked={linked} busy={busy === 'level'} onBuy={buyUserLevel} />
       )}
 
       {/* BLOCKCANVAS 구독 — 하우스 톤: 인디고 → 웜 칩(#F1EFE8 계열) + 잉크 + 시그니처 레드 액센트 */}

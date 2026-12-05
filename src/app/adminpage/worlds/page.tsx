@@ -1,6 +1,6 @@
 import { prisma } from '@/lib/prisma'
 import { Globe2, HardDrive, Archive, Share2 } from 'lucide-react'
-import { formatBytes, getWorldQuotaBytes } from '@/lib/worldQuota'
+import { formatBytes, profileQuotaBytes } from '@/lib/worldQuota'
 import { currentAdminRole } from '@/lib/admin-auth'
 import { isSuperAdmin } from '@/lib/roles'
 import { AdminPageHeader, StatCard, StatGrid, Panel, PanelHeader } from '@/components/admin/ui'
@@ -44,7 +44,7 @@ export default async function AdminWorldsPage({
     prisma.profile.findMany({
       where: { minecraft_worlds: { some: {} } },
       select: {
-        id: true, creator_name: true, minecraft_username: true, minecraft_nick: true, minecraft_uuid: true, role: true, world_quota_state: true,
+        id: true, creator_name: true, minecraft_username: true, minecraft_nick: true, minecraft_uuid: true, role: true, user_level: true, world_quota_state: true,
         minecraft_worlds: { select: { size_bytes: true } },
       },
     }),
@@ -57,7 +57,7 @@ export default async function AdminWorldsPage({
   const usageRows: QuotaRow[] = quotaOwners
     .map((p) => {
       const used = p.minecraft_worlds.reduce((s, w) => s + Number(w.size_bytes), 0)
-      const total = getWorldQuotaBytes(p.role)
+      const total = profileQuotaBytes(p)
       return {
         id: p.id,
         name: p.minecraft_nick || p.minecraft_username || p.creator_name,

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { CELL_COLOR_STRIDE, MeshContext, buildTileMesh, computeCellColors, computeEdgeWater, computeTileRim, decodeTile, rasterizeTile, VERTEX_BYTES, type ClientRegistry, type TileImage } from "../../src/lib/map-tiles/client/mesher.ts";
 import {
-  EDGE_FILLED, EDGE_NEEDS_SIDE, EDGE_NEEDS_SURFACE, EDGE_NEEDS_WALL, EDGE_SURFACE, EDGE_WET, edgeBits, edgeWaterChanges,
+  EDGE_FILLED, EDGE_NEEDS_CORNERS, EDGE_NEEDS_SIDE, EDGE_NEEDS_SURFACE, EDGE_NEEDS_WALL, EDGE_SURFACE, EDGE_UNIFORM, EDGE_WET, edgeBits, edgeLevel, edgeWaterChanges,
 } from "../../src/lib/map-tiles/client/edge-water.ts";
 import {
   RIM_CELLS, RIM_EMPTY, neighbourSlot, rimCell, rimIndex, rimRegionMixed, rimsChangeTints, type TileRim,
@@ -41,7 +41,7 @@ const registry: ClientRegistry = {
 };
 
 type TestRecord = { x: number; z: number; y: number; state: number; faces: number; light?: number; biome?: number; flags?: number };
-function tile(records: TestRecord[], states: string[], biomeNames = ["minecraft:plains"]) {
+function tile(records: TestRecord[], states: string[], biomeNames = ["minecraft:plains"], faceLights?: { entries: number; bytes: Buffer }) {
   const columns: Buffer[] = [];
   for (let c = 0; c < 4096; c++) {
     const list = records.filter(r => r.z * 64 + r.x === c).sort((a, b) => b.y - a.y);
@@ -50,7 +50,7 @@ function tile(records: TestRecord[], states: string[], biomeNames = ["minecraft:
     list.forEach((r, i) => { const o = 1 + i * 8; column.writeInt16LE(r.y, o); column.writeUInt16LE(r.state, o + 2); column[o + 4] = r.faces; column[o + 5] = r.light ?? 0xf0; column[o + 6] = r.biome ?? 0; column[o + 7] = r.flags ?? 0; });
     columns.push(column);
   }
-  const raw: Buffer = encodeTile({ tx: 3, tz: -2, minY: -64, height: 384, stateNames: states, biomeNames, body: Buffer.concat(columns) });
+  const raw: Buffer = encodeTile({ tx: 3, tz: -2, minY: -64, height: 384, stateNames: states, biomeNames, body: Buffer.concat(columns), faceLights });
   return decodeTile(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.length) as ArrayBuffer);
 }
 
@@ -93,6 +93,25 @@ test("vertex colours carry shade, biome tint and light; blended faces come last"
   assert.ok(dark[0] < 0x91 * 0.4 && dark[1] < 0xbd * 0.4, "no light darkens to the ambient floor");
   const water = mesh.indices[mesh.opaqueCount];
   assert.deepEqual(color(water).slice(0, 3), [0x3f, 0x76, 0xe4], "water tint on the blended pass");
+});
+
+test("a face's shade mode (material bits 21-23) replaces shading by its direction", () => {
+  // A crossed plant's diagonal plane (normal toward south-east, facing the camera) with a grass tint.
+  const plane = [[0, 0, 1], [1, 0, 0], [1, 1, 0], [0, 1, 1]].flat().map(v => v * 256);
+  const geometry = [...plane, 0, 0, 256, 0, 256, 256, 0, 256, -1];
+  const shaded = (mode: number) => ({
+    ...registry, geometries: [geometry], models: [[0, mat(1, 1) | (mode << 21)]], unknownModel: 0, states: { "minecraft:short_grass": 0 },
+  });
+  const colour = (mode: number) => {
+    const mesh = buildTileMesh(tile([{ x: 0, z: 0, y: 64, state: 0, faces: UP }], ["minecraft:short_grass"]), new MeshContext(shaded(mode)));
+    const bytes = new Uint8Array(mesh.vertices);
+    return Array.from(bytes.subarray(16, 19));
+  };
+  const grass = [0x91, 0xbd, 0x59];
+  assert.deepEqual(colour(2), grass, "shade like an up face: full brightness, like the game's crossed plants");
+  assert.deepEqual(colour(1), grass, "no directional shading (model shade:false)");
+  assert.ok(colour(0)[1] < 0xbd * 0.75, "without a mode the diagonal normal shades it like a side");
+  assert.deepEqual(colour(4), grass.map(v => Math.round(v * 0.8)), "shade like a north face");
 });
 
 test("unknown states draw the placeholder model and bounds follow the projection", () => {
@@ -450,17 +469,21 @@ const eastNeighbourRim = (context: MeshContext, records: TestRecord[]): TileRim 
 test("edge water lists what each edge cell offers and which faces wait on the neighbour", () => {
   const context = new MeshContext(waterRegistry);
   const water = computeEdgeWater(edgeWaterCentre(), context)!;
-  assert.equal(edgeBits(water, EAST_SIDE, 10, 64), EDGE_WET | EDGE_FILLED | EDGE_NEEDS_SIDE);
-  assert.equal(edgeBits(water, EAST_SIDE, 30, 62), EDGE_WET | EDGE_SURFACE | EDGE_NEEDS_WALL);
-  assert.equal(edgeBits(water, EAST_SIDE, 40, 60), EDGE_WET | EDGE_FILLED | EDGE_NEEDS_SIDE | EDGE_NEEDS_SURFACE);
-  assert.equal(edgeBits(water, WEST_SIDE, 20, 62), EDGE_WET | EDGE_SURFACE);
+  // Surfaces open on top also wait on the neighbour's water for their corners (alone in the tile: uniform).
+  const CORNERS = EDGE_NEEDS_CORNERS | EDGE_UNIFORM;
+  assert.equal(edgeBits(water, EAST_SIDE, 10, 64), EDGE_WET | EDGE_FILLED | EDGE_NEEDS_SIDE | CORNERS);
+  assert.equal(edgeBits(water, EAST_SIDE, 30, 62), EDGE_WET | EDGE_SURFACE | EDGE_NEEDS_WALL | CORNERS);
+  assert.equal(edgeBits(water, EAST_SIDE, 40, 60), EDGE_WET | EDGE_FILLED | EDGE_NEEDS_SIDE | EDGE_NEEDS_SURFACE, "no surface of its own unless one is beside it");
+  assert.equal(edgeBits(water, WEST_SIDE, 20, 62), EDGE_WET | EDGE_SURFACE | CORNERS);
   assert.equal(edgeBits(water, EAST_SIDE, 10, 63), 0, "nothing wet stored there");
-  assert.equal(water.y.length, 4, "inner cells are not listed");
+  // Inner cells are not listed; the water the two water cells closed below stand on is (stored nowhere, see cellCode).
+  assert.equal(water.y.length, 4 + 2);
+  assert.equal(edgeBits(water, EAST_SIDE, 30, 61), EDGE_WET);
   assert.equal(edgeBits(undefined, EAST_SIDE, 10, 64), -1, "unknown edge water");
   // A corner cell belongs to two sides.
   const corner = computeEdgeWater(tile([{ x: 0, z: 0, y: 62, state: 1, faces: UP | 4 | 16, flags: TOP }], [SLAB, WATER]), context)!;
-  assert.equal(edgeBits(corner, NORTH_SIDE, 0, 62), EDGE_WET | EDGE_SURFACE | EDGE_NEEDS_WALL);
-  assert.equal(edgeBits(corner, WEST_SIDE, 0, 62), EDGE_WET | EDGE_SURFACE | EDGE_NEEDS_WALL);
+  assert.equal(edgeBits(corner, NORTH_SIDE, 0, 62), EDGE_WET | EDGE_SURFACE | EDGE_NEEDS_WALL | CORNERS);
+  assert.equal(edgeBits(corner, WEST_SIDE, 0, 62), EDGE_WET | EDGE_SURFACE | EDGE_NEEDS_WALL | CORNERS);
   assert.equal(computeEdgeWater(tile([{ x: 0, z: 0, y: 64, state: 0, faces: UP, flags: TOP }], ["minecraft:grass_block[snowy=false]"]), context), null, "a dry edge has none");
 });
 
@@ -520,4 +543,118 @@ test("a neighbour's edge water makes a mesh stale only where it changes a face",
   const rims: (TileRim | null)[] = new Array(9).fill(null), ids = new Int32Array(9), built = new Int32Array(9);
   rims[neighbourSlot(0, 0)] = centre; rims[east] = eastNeighbourRim(context, []); ids[east] = built[east] = 2;
   assert.equal(edgeWaterChanges(built, ids, rims), false);
+});
+
+// ------------------------------------------------------------------ per-face light and sloped water
+test("tile version 2 lights each face from its own side; version 1 lights every face like its record", () => {
+  const context = new MeshContext(registry);
+  const record = { x: 0, z: 0, y: 64, state: 0, faces: UP | SOUTH | EAST, light: 0xf0 }, states = ["minecraft:grass_block[snowy=false]"];
+  // Red of the visible faces in model order (up, south, east): the first vertex of each.
+  const reds = (t: ReturnType<typeof tile>) => { const bytes = new Uint8Array(buildTileMesh(t, context).vertices); return [0, 1, 2].map(f => bytes[f * 4 * VERTEX_BYTES + 16]); };
+  const v1 = reds(tile([record], states));
+  // Record 0 listed (gap 0) with the lights of its open faces: up, south, east.
+  const v2 = reds(tile([record], states, undefined, { entries: 1, bytes: Buffer.from([0, 0xf0, 0x00, 0xf0]) }));
+  assert.equal(v2[0], v1[0], "the top keeps the sky light");
+  assert.ok(v2[1] < v1[1] * 0.5, "the south face looks into a dark cell");
+  assert.equal(v2[2], v1[2], "the east face keeps the sky light");
+  assert.equal(tile([record], states, undefined, { entries: 0, bytes: Buffer.alloc(0) }).faceLights, null, "an empty list");
+});
+
+const LEVEL3 = "minecraft:water[level=3]";
+const slopeRegistry: ClientRegistry = { ...waterRegistry, states: { ...waterRegistry.states, [LEVEL3]: 4 } };
+/** Top quads (every corner above the cell's floor) over column (x, z) at height y. */
+const topsOver = (quads: number[][][], x: number, z: number, y: number) =>
+  quads.filter(q => q.every(([cx, cy, cz]) => cy > y + 0.1 && cy <= y + 1 && cx >= x && cx <= x + 1 && cz >= z && cz <= z + 1));
+const yAt = (q: number[][], x: number, z: number) => q.find(([cx, , cz]) => cx === x && cz === z)![1];
+const SHARED_SOURCE_LEVEL3 = 62 + Math.round((8 / 9 * 10 + 5 / 9) / 11 * (63 / 64) * 4096) / 4096;
+
+test("water of different levels meets in a slope, like the game, instead of a step that leaves a gap", () => {
+  const context = new MeshContext(slopeRegistry);
+  const quads = blendedQuads(buildTileMesh(tile([
+    { x: 4, z: 4, y: 62, state: 0, faces: UP | 4 | SOUTH | 16, flags: TOP },   // a source
+    { x: 5, z: 4, y: 62, state: 1, faces: UP | 4 | SOUTH | EAST, flags: TOP }, // flowing water (level 3) east of it
+  ], [WATER, LEVEL3]), context));
+  const [source] = topsOver(quads, 4, 4, 62), [flowing] = topsOver(quads, 5, 4, 62);
+  assert.ok(source && flowing);
+  for (const z of [4, 5]) {
+    assert.equal(yAt(source, 4, z), 62.875, "the source's far side stays at its height");
+    assert.ok(Math.abs(yAt(source, 5, z) - yAt(flowing, 5, z)) < 1e-3, "both cells share the corners of their common edge");
+    assert.ok(Math.abs(yAt(flowing, 5, z) - SHARED_SOURCE_LEVEL3) < 2e-3);
+    assert.ok(Math.abs(yAt(flowing, 6, z) - (62 + 5 / 9 * 63 / 64)) < 2e-3, "the flowing water's far side is at its own height");
+  }
+  const south = quads.filter(q => q.every(([cx, , cz]) => cz === 5 && cx >= 5 && cx <= 6));
+  assert.equal(south.length, 1, "the flowing water's south side");
+  assert.deepEqual(south[0].filter(c => c[1] > 62).map(c => c[0]).sort(), [5, 6]);
+  assert.ok(Math.abs(yAt(south[0].filter(c => c[1] > 62), 5, 5) - yAt(flowing, 5, 5)) < 1e-3, "sides rise to the corner heights");
+});
+
+test("on a tile edge water slopes toward the neighbour's water, and both tiles agree on the shared corners", () => {
+  const context = new MeshContext(slopeRegistry);
+  const centre = tile([{ x: 63, z: 30, y: 62, state: 0, faces: UP | 4 | SOUTH, flags: TOP }], [WATER]); // its east face meets water
+  const neighbour = tile([{ x: 0, z: 30, y: 62, state: 1, faces: UP | 4 | SOUTH | EAST, flags: TOP }], [WATER, LEVEL3]);
+  const rimOf = (t: ReturnType<typeof tile>) => ({ ...uniformRim("minecraft:plains"), water: computeEdgeWater(t, context) });
+  const edgeYs = (t: ReturnType<typeof tile>, x: number, rims: (TileRim | null)[] | null) =>
+    topsOver(blendedQuads(buildTileMesh(t, context, 0, rims)), x === 64 ? 63 : 0, 30, 62)[0].filter(([cx]) => cx === x).map(c => c[1]);
+  assert.deepEqual(edgeYs(centre, 64, null), [62.875, 62.875], "an unknown neighbour leaves the cell at its own height");
+  const fromCentre = edgeYs(centre, 64, around([[1, 0, rimOf(neighbour)]]));
+  assert.ok(fromCentre.every(y => Math.abs(y - SHARED_SOURCE_LEVEL3) < 2e-3), "the level-3 water beyond the edge pulls the east corners down");
+  assert.deepEqual(edgeYs(neighbour, 0, around([[-1, 0, rimOf(centre)]])), fromCentre);
+  assert.equal(edgeLevel(computeEdgeWater(neighbour, context), WEST_SIDE, 30, 62), 5, "a rim carries each edge cell's fluid level");
+});
+
+test("a waterlogged block on a tile edge that shows its surface only beside the neighbour's water slopes with it", () => {
+  const context = new MeshContext(slopeRegistry);
+  // Nothing stored above the slab, so its water shows a surface only beside one; here the neighbour's level-3 water.
+  const centre = tile([{ x: 63, z: 30, y: 62, state: 0, faces: UP | 4 | SOUTH | EAST, flags: WATERLOGGED }], [SLAB]);
+  const neighbour = tile([{ x: 0, z: 30, y: 62, state: 1, faces: UP | 4 | SOUTH | EAST, flags: TOP }], [WATER, LEVEL3]);
+  const rimOf = (t: ReturnType<typeof tile>) => ({ ...uniformRim("minecraft:plains"), water: computeEdgeWater(t, context) });
+  const edge = (t: ReturnType<typeof tile>, x: number, rims: (TileRim | null)[]) => {
+    const [top] = topsOver(blendedQuads(buildTileMesh(t, context, 0, rims)), x === 64 ? 63 : 0, 30, 62);
+    assert.ok(top, "a surface");
+    return top.filter(([cx]) => cx === x).sort((a, b) => a[2] - b[2]).map(c => c[1]);
+  };
+  const fromCentre = edge(centre, 64, around([[1, 0, rimOf(neighbour)]]));
+  assert.ok(fromCentre.every(y => Math.abs(y - SHARED_SOURCE_LEVEL3) < 2e-3), "the slab's water is a source beside the level-3 water");
+  assert.deepEqual(edge(neighbour, 0, around([[-1, 0, rimOf(centre)]])), fromCentre, "the neighbour sees the slab's surface too");
+});
+
+test("water under a step that the extractor left out still lifts the lower surface to the step, like the game", () => {
+  const context = new MeshContext(slopeRegistry);
+  // A source on a one-block step, closed below (more water there, stored nowhere: closed all round), beside a lower
+  // source: in game the same water above the cell next to it lifts their shared corners to the full block.
+  const step = (x: number, faces = UP | 4 | SOUTH | 16 | EAST) => ({ x, z: 10, y: 63, state: 0, faces, flags: TOP });
+  const low = (x: number, faces: number) => ({ x, z: 10, y: 62, state: 0, faces, flags: TOP });
+  const [top] = topsOver(blendedQuads(buildTileMesh(tile([step(10), low(11, UP | 4 | SOUTH | EAST)], [WATER]), context)), 11, 10, 62);
+  assert.deepEqual([yAt(top, 11, 10), yAt(top, 11, 11)], [63, 63], "the corners at the step reach its water: no gap");
+  assert.deepEqual([yAt(top, 12, 10), yAt(top, 12, 11)], [62.875, 62.875]);
+  // Open below: air under the step's water, nothing to lift the corners.
+  const [open] = topsOver(blendedQuads(buildTileMesh(tile([step(10, UP | 2 | 4 | SOUTH | 16 | EAST), low(11, UP | 4 | SOUTH | 16 | EAST)], [WATER]), context)), 11, 10, 62);
+  assert.equal(yAt(open, 11, 10), 62.875);
+  // Across a tile edge: the step's tile lists the water under it, so the neighbour's surface rises to it too.
+  const water = computeEdgeWater(tile([step(63)], [WATER]), context);
+  assert.equal(edgeLevel(water, EAST_SIDE, 10, 62), 9, "full: the same water continues above it");
+  const rims = around([[-1, 0, { ...uniformRim("minecraft:plains"), water }]]);
+  const [beyond] = topsOver(blendedQuads(buildTileMesh(tile([low(0, UP | 4 | SOUTH | EAST)], [WATER]), context, 0, rims)), 0, 10, 62);
+  assert.deepEqual([yAt(beyond, 0, 10), yAt(beyond, 0, 11)], [63, 63]);
+});
+
+test("edge surfaces wait on the neighbour's water only where it can move their corners", () => {
+  const context = new MeshContext(slopeRegistry);
+  const centre = tile([
+    { x: 63, z: 30, y: 62, state: 0, faces: UP | 4 | SOUTH, flags: TOP }, // a lone source on the east edge
+    { x: 63, z: 40, y: 62, state: 0, faces: UP | 4, flags: TOP }, { x: 63, z: 41, y: 62, state: 1, faces: UP | SOUTH, flags: TOP }, // mixed levels
+  ], [WATER, LEVEL3]);
+  const water = computeEdgeWater(centre, context)!;
+  assert.equal(edgeBits(water, EAST_SIDE, 30, 62) & (EDGE_NEEDS_CORNERS | EDGE_UNIFORM), EDGE_NEEDS_CORNERS | EDGE_UNIFORM);
+  assert.equal(edgeBits(water, EAST_SIDE, 40, 62) & (EDGE_NEEDS_CORNERS | EDGE_UNIFORM), EDGE_NEEDS_CORNERS, "a different level beside it");
+  const changes = (records: TestRecord[]) => {
+    const rims: (TileRim | null)[] = new Array(9).fill(null), ids = new Int32Array(9);
+    rims[neighbourSlot(0, 0)] = { ...uniformRim("minecraft:plains"), water }; ids[neighbourSlot(0, 0)] = 1;
+    rims[neighbourSlot(1, 0)] = { ...uniformRim("minecraft:plains"), water: computeEdgeWater(tile(records, [WATER, LEVEL3]), context) }; ids[neighbourSlot(1, 0)] = 2;
+    return edgeWaterChanges(new Int32Array(9), ids, rims);
+  };
+  assert.equal(changes([{ x: 0, z: 30, y: 62, state: 0, faces: UP | 4 | SOUTH | EAST, flags: TOP }]), false, "more of the same level: corners stay");
+  assert.equal(changes([{ x: 0, z: 31, y: 62, state: 1, faces: UP | 4 | SOUTH | EAST, flags: TOP }]), true, "another level diagonally beyond");
+  assert.equal(changes([{ x: 0, z: 40, y: 62, state: 0, faces: UP | 4 | EAST, flags: TOP }]), true, "beside a cell whose corners already slope");
+  assert.equal(changes([{ x: 0, z: 30, y: 64, state: 1, faces: UP | 4 | SOUTH | EAST, flags: TOP }]), false, "water at another height");
 });
