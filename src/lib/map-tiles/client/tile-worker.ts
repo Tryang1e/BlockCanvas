@@ -25,8 +25,11 @@ export type TileWorkerRequest =
   | ({ type: "world" } & Omit<TileJob, "rotation">)
   | { type: "lod"; id: number; bytes: ArrayBuffer; rotation: Rotation; level: number; px: number; pz: number };
 export type TileWorkerResponse =
-  /** `images`: the atlas could be averaged here, so "image" requests are supported; `means`: those averages as texels. */
-  | { type: "ready"; images: boolean; means: CellMeans | null }
+  /**
+   * `images`: the atlas could be averaged here, so "image" requests are supported; `means`: those averages as
+   * texels; `cells`: the atlas's cell stride and size in texels (free meshes name cells by column and row).
+   */
+  | { type: "ready"; images: boolean; means: CellMeans | null; cells: { stride: number; size: number } }
   | { type: "init-error"; message: string }
   | { type: "mesh"; id: number; mesh: TileMesh; rim: TileRim | null; decodeMs: number; meshMs: number }
   | { type: "image"; id: number; image: TileImage; rim: TileRim | null; decodeMs: number; meshMs: number }
@@ -109,7 +112,9 @@ scope.onmessage = event => {
       means = cellColors ? cellMeanTexels(cellColors, registry) : null;
     })();
     ready.then(
-      () => scope.postMessage({ type: "ready", images: !!cellColors, means }, means ? [means.pixels] : []),
+      () => scope.postMessage({
+        type: "ready", images: !!cellColors, means, cells: { stride: context!.registry.cellStride, size: context!.registry.cellSize },
+      }, means ? [means.pixels] : []),
       error => scope.postMessage({ type: "init-error", message: String(error) }),
     );
     return;

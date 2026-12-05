@@ -26,8 +26,8 @@
  * Free camera ("자유 회전", camera.ts): a middle-button or Alt drag, a two-finger twist or the turn keys
  * leave the four baked angles for any yaw and a pitch up to straight down. Baked images hold one angle
  * each, so a free view draws every visible tile's free-camera mesh (world-mesh.ts: every face but the
- * bottoms, built by the workers from the same bytes) directly each frame, with depth testing and
- * back-face culling. That cost follows the ground on screen, so a free view keeps close enough for
+ * bottoms, neighbouring whole block faces that look the same merged into one, built by the workers from
+ * the same bytes) directly each frame, with depth testing and back-face culling. That cost follows the ground on screen, so a free view keeps close enough for
  * about FREE_TILE_LIMIT tiles (freeMinScale): turning from further out zooms in first, and zooming out
  * past it turns back to the nearest standard view, where baking and merging carry on as before. Free
  * meshes are kept within WORLD_BUDGET; back in a standard view they stand in for tiles whose texture
@@ -49,7 +49,7 @@ import { VERTEX_BYTES, type TileImage, type TileMesh } from "./mesher";
 import { REGION_TILES, parsePack } from "./pack";
 import { fetchWithRetry, retryDelay } from "./retry";
 import type { LodWorkerImage, TileWorkerRequest, TileWorkerResponse } from "./tile-worker";
-import { quadIndices, type WorldBox } from "./world-mesh";
+import { LOCAL_BIAS, LOCAL_SCALE, WORLD_VERTEX_BYTES, quadIndices, type WorldBox } from "./world-mesh";
 
 /** `top`: the Y just above the world's highest block (null or absent: not recorded, the whole height counts). */
 export type MapWorldInfo = {
@@ -132,12 +132,14 @@ const MAX_LOD_FAILURES = 4;
  */
 const MAX_VISIBLE_RANGE = 250_000;
 /**
- * Faces a free view may draw. Every face is 80 bytes of free mesh and work for every frame while the view
- * turns, and a tile has from 4096 (plain ground: a top per column) to over 100k (plotworld's spawn averaged
- * 29k), so past this a free view keeps closer (freeFloor): about FREE_TILE_LIMIT tiles of plain ground, far
- * fewer of a busy town. 1M faces drew in ~50 ms a frame on a 2009 GeForce 210.
+ * Faces a free view may draw. Every face is 96 bytes of free mesh and work for every frame while the view
+ * turns, and a tile has from 1 (plain ground: its 4096 tops merged, world-mesh.ts) to over 300k (a town of
+ * stairs, fences and slabs, which do not merge), so past this a free view keeps closer (freeFloor): about
+ * FREE_TILE_LIMIT tiles of plain ground, fewer of a busy town. On a GPU whose moving frames were found too
+ * slow (FREE_SLOW_MS) the limit is FREE_FACES_SLOW: the lower resolution there saves pixels, not faces, and a
+ * 2009 GeForce 210 spends about 50 ns a face (42 ms for 824k), 15 ms for FREE_FACES_SLOW.
  */
-const FREE_FACES = 1_000_000;
+const FREE_FACES = 1_000_000, FREE_FACES_SLOW = 300_000;
 /** Faces guessed on top of its column tops for a tile known by nothing better (freeFaces) whose stored size is not known either. */
 const FREE_UNKNOWN_FACES = 16_384;
 /** However busy the ground, a free view may come out to FREE_COST_MAX times the canvas limit's scale (1/16 of its ground)... */
@@ -145,7 +147,17 @@ const FREE_COST_MAX = 4;
 /** ...and eases closer (exponentially, FREE_EASE_MS) once its faces call for FREE_EASE_START times its scale. */
 const FREE_EASE_START = 1.08, FREE_EASE_MS = 120;
 /**
- * GPU memory for free-camera meshes (world-mesh.ts): a free view's FREE_FACES (76 MiB), the tiles it lists
+ * A free view is moving while its camera changed in the last FREE_MOVING_MS (and frames follow one another
+ * meanwhile). On a GPU too slow for its canvas, moving frames draw at 1/FREE_MOVING_DOWNSCALE of the
+ * resolution (each side), scaled up, and the frame after the view stops is sharp. A free frame costs about
+ * 30 ns a pixel on a GeForce 210 (its atlas reads): 72 ms at 1920 x 1035, about 35 ms at half. Too slow: the
+ * median time between FREE_SLOW_FRAMES moving frames at full resolution is FREE_SLOW_MS or more (under ~28
+ * frames a second; frames land on display refreshes, so a 38 ms frame comes 31 or 47 ms after the last). A
+ * gap over FREE_PAUSE_MS is no frame's (the page was hidden).
+ */
+const FREE_MOVING_MS = 150, FREE_MOVING_DOWNSCALE = 2, FREE_SLOW_MS = 36, FREE_PAUSE_MS = 1000, FREE_SLOW_FRAMES = 6;
+/**
+ * GPU memory for free-camera meshes (world-mesh.ts): a free view's FREE_FACES (92 MiB), the tiles it lists
  * while their real boxes are not known, and the ones just turned away from; the least recently visible go first.
  */
 const WORLD_BUDGET = 192 * 1024 * 1024;
@@ -281,16 +293,17 @@ void main() {
     outColor = vec4(mix(t.rgb, m.rgb, far) * vColor.rgb * a, a);
   }
 }`;
-// Free-camera meshes straight onto the canvas (camera.ts projection; BAKE_FS colours them as a bake does).
+// Free-camera meshes straight onto the canvas (camera.ts projection; WORLD_FS colours them as BAKE_FS does a bake).
 // uOffset: the tile's origin minus the whole blocks of the view centre, and -64 in y (the centre's
 // height); uFrac: the centre's fraction of a block in x and z. Whole-block offsets keep a corner that two
 // tiles share bit-identical in both, so no crack opens between them. uScreen: clip units per screen unit
 // (x, y) and the clip position of the centre pixel; uPan: screen units added (a standard view's
-// whole-pixel camera); uDepth: the depth range of the drawn tiles.
-const FREE_VS = `#version 300 es
-layout(location=0) in vec3 aPos; layout(location=1) in vec2 aUV; layout(location=2) in vec4 aColor;
+// whole-pixel camera); uDepth: the depth range of the drawn tiles. Vertices: world-mesh.ts (aLocal: the
+// texture coordinate in 1/LOCAL_SCALE cells, LOCAL_BIAS added; aCell: the atlas cell's column and row, the face's extent in cells).
+const WORLD_VS = `#version 300 es
+layout(location=0) in vec3 aPos; layout(location=1) in vec2 aLocal; layout(location=2) in vec4 aColor; layout(location=3) in vec4 aCell;
 uniform vec3 uOffset; uniform vec2 uFrac; uniform vec4 uAxes; uniform vec4 uScreen; uniform vec2 uPan; uniform vec2 uDepth;
-out vec2 vUV; out vec4 vColor;
+out vec2 vLocal; out vec4 vCell; out vec4 vColor;
 void main() {
   vec3 p = aPos + uOffset;
   p.xz -= uFrac;
@@ -298,7 +311,34 @@ void main() {
   float sx = xr - zr + uPan.x, sy = uAxes.z * (xr + zr) - uAxes.w * p.y + uPan.y;
   float d = 0.5 * uAxes.w * (xr + zr) + uAxes.z * p.y;
   gl_Position = vec4(sx * uScreen.x + uScreen.z, uScreen.w - sy * uScreen.y, 1.0 - 2.0 * (d - uDepth.x) / (uDepth.y - uDepth.x), 1.0);
-  vUV = aUV; vColor = aColor;
+  vLocal = aLocal * ${(1 / LOCAL_SCALE).toFixed(9)} - ${LOCAL_BIAS.toFixed(9)}; vCell = aCell; vColor = aColor;
+}`;
+// BAKE_FS for free meshes, whose merged faces repeat their cell's texture once per block (world-mesh.ts
+// texturePoint: the coordinate wraps every cell, the face's far edge keeping its last texel). Mip level and
+// fade come from the unwrapped coordinate, which has no jump where the texture repeats: the level is the one
+// texture() picks (the longer step, in texels, of one pixel), given to textureLod; textureGrad with the same
+// steps took 40% longer a frame on a GeForce 210. uCellGrid: the atlas's cell stride and cell size
+// (texels); uCells only switches the fade on (the averages arrived).
+const WORLD_FS = `#version 300 es
+precision highp float;
+uniform sampler2D uAtlas; uniform sampler2D uMean; uniform int uPass; uniform float uCells; uniform float uLodBias; uniform vec2 uCellGrid;
+in vec2 vLocal; in vec4 vCell; in vec4 vColor; out vec4 outColor;
+void main() {
+  vec2 size = vec2(textureSize(uAtlas, 0)), cell = floor(vCell.xy + 0.5), extent = max(floor(vCell.zw + 0.5), 1.0);
+  vec2 c = clamp(vLocal, vec2(0.0), extent);
+  vec2 f = c - min(floor(c), extent - 1.0);
+  vec2 dx = dFdx(vLocal) * uCellGrid.y, dy = dFdy(vLocal) * uCellGrid.y;
+  vec4 t = textureLod(uAtlas, (cell * uCellGrid.x + 1.0 + f * uCellGrid.y) / size, 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-8)));
+  float lod = 0.5 * log2(max(abs(dx.x * dy.y - dx.y * dy.x), 1e-8)) + uLodBias;
+  float far = uCells > 0.0 ? smoothstep(${TEXTURE_FADE_FROM.toFixed(3)}, ${TEXTURE_FADE_TO.toFixed(3)}, lod) : 0.0;
+  vec4 m = texelFetch(uMean, ivec2(cell), 0);
+  if (uPass == 0) {
+    if (vColor.a < 0.999 && mix(t.a, m.a, far) < 0.5) discard;
+    outColor = vec4(mix(t.a < 0.5 ? m.rgb : t.rgb, m.rgb, far) * vColor.rgb, 1.0);
+  } else {
+    float a = clamp(mix(t.a, m.a, far), 0.35, 0.9);
+    outColor = vec4(mix(t.rgb, m.rgb, far) * vColor.rgb * a, a);
+  }
 }`;
 const QUAD_VS = `#version 300 es
 layout(location=0) in vec2 aCorner;
@@ -344,9 +384,11 @@ export class TileMapRenderer {
   private freeOffset!: WebGLUniformLocation; private freeFrac!: WebGLUniformLocation; private freeAxes!: WebGLUniformLocation;
   private freeScreen!: WebGLUniformLocation; private freePan!: WebGLUniformLocation; private freeDepth!: WebGLUniformLocation; private freePass!: WebGLUniformLocation;
   private freeLodBias!: WebGLUniformLocation;
+  /** The atlas's cell stride and size (texels), from the first worker ready (WORLD_FS uCellGrid). */
+  private cellGrid: { stride: number; size: number } | null = null;
   /** Index buffer shared by every free-camera mesh (world-mesh.ts quadIndices), `quadFaces` quads long. */
   private quadIbo!: WebGLBuffer; private quadFaces = 0;
-  /** Whole blocks of the view centre the free-camera meshes are drawn relative to this frame (FREE_VS uOffset). */
+  /** Whole blocks of the view centre the free-camera meshes are drawn relative to this frame (WORLD_VS uOffset). */
   private worldOrigin: [number, number] = [0, 0];
   private quadVao!: WebGLVertexArrayObject; private quadBuffer!: WebGLBuffer;
   /** The decoded atlas, kept to upload again after a lost WebGL context is restored. */
@@ -377,6 +419,16 @@ export class TileMapRenderer {
    */
   private freeShown = 0; private freeShownScale = 1;
   private easing = false; private easedAt = 0;
+  /**
+   * Free-view motion (FREE_MOVING_MS): the pose last drawn (centre, scale, yaw, pitch), when it changed,
+   * whether the view is `moving`, the last moving frame and the times between the latest ones; `slowPixels`:
+   * the canvas size (pixels) its moving frames were too slow at (0: not found slow); `lowRes`: the target of
+   * the lower resolution (`lowResFailed`: it could not be made).
+   */
+  private drawnPose = [NaN, NaN, NaN, NaN, NaN]; private movedAt = -Infinity; private moving = false;
+  private lastMovingFrame = -Infinity; private movingGaps: number[] = []; private slowPixels = 0;
+  private lowRes: { fb: WebGLFramebuffer; color: WebGLRenderbuffer; depth: WebGLRenderbuffer; w: number; h: number } | null = null;
+  private lowResFailed = false;
   private frame = 0; private raf = 0; private destroyed = false;
   /** Level 0: tiles to draw/bake. Level >= 1: units to draw, plus leaf tiles they still need. */
   private visibleTiles: Tile[] = [];
@@ -540,7 +592,7 @@ export class TileMapRenderer {
     this.parallelCompile = gl.getExtension("KHR_parallel_shader_compile");
     this.bakeProgram = this.startProgram(BAKE_VS, BAKE_FS);
     this.quadProgram = this.startProgram(QUAD_VS, QUAD_FS);
-    this.freeProgram = this.startProgram(FREE_VS, BAKE_FS);
+    this.freeProgram = this.startProgram(WORLD_VS, WORLD_FS);
     this.quadVao = gl.createVertexArray()!;
     gl.bindVertexArray(this.quadVao);
     const buffer = this.quadBuffer = gl.createBuffer()!;
@@ -620,6 +672,15 @@ export class TileMapRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     this.uploadMeans();
+    this.uploadCellGrid();
+  }
+
+  /** Tells WORLD_FS where the atlas cells are (once a worker sent the registry's layout). */
+  private uploadCellGrid() {
+    const gl = this.gl, grid = this.cellGrid;
+    if (!grid || !this.programsLinked || gl.isContextLost()) return;
+    gl.useProgram(this.freeProgram);
+    gl.uniform2f(gl.getUniformLocation(this.freeProgram, "uCellGrid"), grid.stride, grid.size);
   }
 
   /** Uploads the atlas cells' average colours (once a worker sent them) and enables the shaders' fade. */
@@ -737,14 +798,16 @@ export class TileMapRenderer {
 
   /**
    * The smallest scale a free view may use here: the canvas's (freeMin), and close enough that its tiles draw
-   * no more than FREE_FACES — faces follow the ground on screen, which shrinks with the square of the scale.
-   * A free view weighs what it shows (easeToFloor goes on weighing as it comes closer). A standard view, about
-   * to turn, weighs the free view at its own angles, the one it would turn into, and weighs again where that
-   * takes it: busy builds crowd together, so coming closer drops faces slower than ground.
+   * no more than FREE_FACES (FREE_FACES_SLOW on a GPU found slow) — faces follow the ground on screen, which
+   * shrinks with the square of the scale. A free view weighs what it shows (easeToFloor goes on weighing as it
+   * comes closer). A standard view, about to turn, weighs the free view at its own angles, the one it would
+   * turn into, and weighs again where that takes it: busy builds crowd together, so coming closer drops faces
+   * slower than ground.
    */
   private freeFloor(width = this.canvas.width, height = this.canvas.height) {
     const min = this.freeMin(width, height), max = Math.min(MAX_SCALE, min * FREE_COST_MAX);
-    const need = (faces: number, at: number) => Math.min(max, at * Math.sqrt(faces / FREE_FACES));
+    const budget = this.slowPixels ? FREE_FACES_SLOW : FREE_FACES;
+    const need = (faces: number, at: number) => Math.min(max, at * Math.sqrt(faces / budget));
     if (this.free) return Math.max(min, need(this.freeShown, this.freeShownScale));
     let scale = Math.max(min, this.cam.scale);
     for (let i = 0; i < 4; i++) {
@@ -1114,7 +1177,7 @@ export class TileMapRenderer {
     this.units.clear(); this.visibleUnits = [];
     for (const pack of this.lodPacks.values()) if (pack.state === "done") pack.state = "listed";
     this.stats.textureBytes = 0; this.stats.meshBytes = 0; this.stats.worldBytes = 0; this.unbakedCount = 0;
-    this.targetVerified.fill(false); this.depthSize = [0, 0];
+    this.targetVerified.fill(false); this.depthSize = [0, 0]; this.lowRes = null;
     this.programsLinked = false; this.atlas = null; this.means = null;
     this.initGl();
     void this.finishGl().then(() => {
@@ -1153,8 +1216,9 @@ export class TileMapRenderer {
       this.setWanted(this.visibleTiles);
       this.lodWanted = [];
       this.pump();
-      this.drawFree(width, height);
+      this.drawFree(width, height, this.freeDownscale(width, height, started));
     } else {
+      this.moving = false;
       this.updateVisible(width, height);
       this.loadLodIndexes();
       // Merged views built from a fresh bake need no tile at all; while the first LOD answer is out, they wait for it.
@@ -1167,8 +1231,9 @@ export class TileMapRenderer {
     this.evict();
     this.stats.frameMs = performance.now() - started;
     this.emitStatus();
-    // Keep ticking only while bakes/merges are queued or the camera animates; fetch/mesh/index completions and back-off wakes (wakeAt) wake the loop.
-    if (pending || animating || easing || this.tween) this.requestFrame();
+    // Keep ticking only while bakes/merges are queued, the camera animates or a free view moves (freeDownscale);
+    // fetch/mesh/index completions and back-off wakes (wakeAt) wake the loop.
+    if (pending || animating || easing || this.tween || this.moving) this.requestFrame();
   }
 
   /**
@@ -2148,6 +2213,7 @@ export class TileMapRenderer {
     if (message.type === "ready") {
       slot.ready = true; slot.images = message.images;
       if (!this.cellMeans && message.means) { this.cellMeans = message.means; this.uploadMeans(); }
+      if (!this.cellGrid) { this.cellGrid = message.cells; this.uploadCellGrid(); }
       this.pump(); this.requestFrame(); return;
     }
     if (message.type === "init-error") { this.halt(`블록 정보를 불러오지 못했습니다: ${message.message}`); return; }
@@ -2220,9 +2286,10 @@ export class TileMapRenderer {
     const vao = gl.createVertexArray()!, vbo = gl.createBuffer()!;
     gl.bindVertexArray(vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferData(gl.ARRAY_BUFFER, mesh.vertices, gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, VERTEX_BYTES, 0);
-    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 2, gl.UNSIGNED_SHORT, true, VERTEX_BYTES, 12);
-    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, VERTEX_BYTES, 16);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, WORLD_VERTEX_BYTES, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 2, gl.UNSIGNED_SHORT, false, WORLD_VERTEX_BYTES, 12);
+    gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, false, WORLD_VERTEX_BYTES, 16);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, WORLD_VERTEX_BYTES, 20);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.quadIbo);
     gl.bindVertexArray(null);
     const bytes = mesh.vertices.byteLength;
@@ -2682,18 +2749,87 @@ export class TileMapRenderer {
     gl.bindVertexArray(null);
   }
 
-  /** Free view: every visible tile's free-camera mesh, opaque faces front to back, then blended ones back to front. */
-  private drawFree(width: number, height: number) {
+  /**
+   * Free view: every visible tile's free-camera mesh, opaque faces front to back, then blended ones back to
+   * front; at 1/`downscale` of the resolution on each side (freeDownscale), drawn into lowRes and scaled up.
+   */
+  private drawFree(width: number, height: number, downscale = 1) {
     const gl = this.gl;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, width, height);
+    const tiles = this.programsLinked && this.atlas ? this.visibleTiles.filter(t => t.world) : [];
+    const w = Math.ceil(width / downscale), h = Math.ceil(height / downscale);
+    const low = downscale > 1 && tiles.length ? this.lowResTarget(w, h) : null;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, low);
+    gl.viewport(0, 0, low ? w : width, low ? h : height);
     gl.clearColor(0.078, 0.09, 0.11, 1); gl.clearDepth(1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    if (!this.programsLinked || !this.atlas) return;
-    const tiles = this.visibleTiles.filter(t => t.world);
     if (!tiles.length) return;
-    this.setWorldUniforms(width, height, tiles, 0, 0);
+    // The canvas's clip space either way (the lower resolution only samples it more coarsely); the fade as
+    // at full resolution, where a pixel spans `downscale` times fewer texels.
+    this.setWorldUniforms(width, height, tiles, 0, 0, low ? -Math.log2(downscale) : 0);
     this.drawWorlds(tiles);
+    if (!low) return;
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, low); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+    gl.blitFramebuffer(0, 0, w, h, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.LINEAR);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  /**
+   * The resolution divisor of this free frame (FREE_MOVING_MS): FREE_MOVING_DOWNSCALE while the view moves
+   * on a GPU found too slow for this canvas size, else 1. The loop keeps ticking while the view moves (tick),
+   * so moving frames follow one another as fast as the GPU and the display allow, whatever the input's pace:
+   * the time between them at full resolution measures the GPU; the first frame after the view stopped is
+   * sharp again.
+   */
+  private freeDownscale(width: number, height: number, now: number) {
+    const pose = this.drawnPose, { sx, sy, scale } = this.cam;
+    if (pose[0] !== sx || pose[1] !== sy || pose[2] !== scale || pose[3] !== this.yaw || pose[4] !== this.pitch) {
+      pose[0] = sx; pose[1] = sy; pose[2] = scale; pose[3] = this.yaw; pose[4] = this.pitch;
+      this.movedAt = now;
+    }
+    const pixels = width * height, gaps = this.movingGaps;
+    if (this.slowPixels && Math.abs(pixels - this.slowPixels) > this.slowPixels * 0.3) { this.slowPixels = 0; gaps.length = 0; } // resized: measure again
+    this.moving = now - this.movedAt < FREE_MOVING_MS;
+    if (!this.moving) { this.lastMovingFrame = -Infinity; return 1; }
+    if (!this.slowPixels) {
+      const gap = now - this.lastMovingFrame;
+      this.lastMovingFrame = now;
+      if (gap <= FREE_PAUSE_MS) gaps.push(gap);
+      if (gaps.length >= FREE_SLOW_FRAMES) {
+        gaps.sort((a, b) => a - b);
+        const middle = gaps.length >> 1;
+        if ((gaps[middle - 1] + gaps[middle]) / 2 >= FREE_SLOW_MS) this.slowPixels = pixels;
+        gaps.length = 0;
+      }
+    }
+    return this.slowPixels ? FREE_MOVING_DOWNSCALE : 1;
+  }
+
+  /** The framebuffer (colour and depth, `w` x `h`) a moving free view draws into at the lower resolution; null if it cannot be made. */
+  private lowResTarget(w: number, h: number): WebGLFramebuffer | null {
+    const gl = this.gl;
+    if (this.lowResFailed) return null;
+    if (this.lowRes && (this.lowRes.w !== w || this.lowRes.h !== h)) this.deleteLowRes();
+    if (this.lowRes) return this.lowRes.fb;
+    const fb = gl.createFramebuffer()!, color = gl.createRenderbuffer()!, depth = gl.createRenderbuffer()!;
+    gl.bindRenderbuffer(gl.RENDERBUFFER, color); gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, w, h);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, depth); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+    this.lowRes = { fb, color, depth, w, h };
+    // A synchronous round trip, once per size.
+    const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (complete) return fb;
+    this.deleteLowRes(); this.lowResFailed = true; // full resolution from now on
+    return null;
+  }
+
+  private deleteLowRes() {
+    const gl = this.gl, target = this.lowRes;
+    if (!target) return;
+    gl.deleteFramebuffer(target.fb); gl.deleteRenderbuffer(target.color); gl.deleteRenderbuffer(target.depth);
+    this.lowRes = null;
   }
 
   /**
@@ -2940,7 +3076,7 @@ export class TileMapRenderer {
     const gl = this.gl;
     if (this.atlas) gl.deleteTexture(this.atlas);
     if (this.means) gl.deleteTexture(this.means);
-    gl.deleteFramebuffer(this.fbo); gl.deleteRenderbuffer(this.depth);
+    gl.deleteFramebuffer(this.fbo); gl.deleteRenderbuffer(this.depth); this.deleteLowRes();
     gl.deleteVertexArray(this.quadVao); gl.deleteBuffer(this.quadBuffer); gl.deleteBuffer(this.quadIbo);
     gl.deleteProgram(this.bakeProgram); gl.deleteProgram(this.quadProgram); gl.deleteProgram(this.freeProgram);
   }

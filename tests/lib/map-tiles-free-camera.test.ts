@@ -4,9 +4,9 @@ import {
   FREE_TILE_LIMIT, STANDARD_PITCH, axesOf, clampPitch, depthAt, freeMinScale, groundUnder, isStandardAngle, nearestRotation, normalizeYaw,
   screenOf, turnBetween,
 } from "../../src/lib/map-tiles/client/camera.ts";
-import { MeshContext, VERTEX_BYTES, buildTileMesh, decodeTile, type ClientRegistry } from "../../src/lib/map-tiles/client/mesher.ts";
+import { ANY_VIEW, MeshContext, VERTEX_BYTES, buildTileMesh, decodeTile, visitFaces, type ClientRegistry } from "../../src/lib/map-tiles/client/mesher.ts";
 import { D, V, groundAt, rotateLocal, rotateXZ, unrotateXZ, type Rotation } from "../../src/lib/map-tiles/client/projection.ts";
-import { buildWorldMesh, quadIndices } from "../../src/lib/map-tiles/client/world-mesh.ts";
+import { GROW, LOCAL_BIAS, LOCAL_SCALE, MAX_SPAN, WORLD_VERTEX_BYTES, buildWorldMesh, quadIndices, texturePoint } from "../../src/lib/map-tiles/client/world-mesh.ts";
 // @ts-expect-error -- plain ESM helper shared with the extractor (no type declarations)
 import { encodeTile } from "../../scripts/map-extract-lib.mjs";
 
@@ -123,13 +123,18 @@ function tile(records: TestRecord[]) {
 }
 const ALL = 63;
 
-/** The faces of a mesh in the VERTEX_BYTES layout, four vertices each: positions and the colour of corner 0. */
-function faces(vertices: ArrayBuffer, count = vertices.byteLength / VERTEX_BYTES / 4, first = 0) {
-  const f32 = new Float32Array(vertices), u8 = new Uint8Array(vertices), out: { corners: number[][]; rgba: number[] }[] = [];
+type WorldFace = { corners: number[][]; local: number[][]; cell: number[]; extent: number[]; rgba: number[] };
+/**
+ * The faces of a free mesh (WORLD_VERTEX_BYTES layout), four vertices each: positions, texture coordinates
+ * (cells), and corner 0's atlas cell (column, row), extent (cells) and colour.
+ */
+function faces(vertices: ArrayBuffer, count = vertices.byteLength / WORLD_VERTEX_BYTES / 4, first = 0) {
+  const f32 = new Float32Array(vertices), u16 = new Uint16Array(vertices), u8 = new Uint8Array(vertices), out: WorldFace[] = [];
   for (let f = first; f < first + count; f++) {
-    const corners = [0, 1, 2, 3].map(k => { const v = (f * 4 + k) * 5; return [f32[v], f32[v + 1], f32[v + 2]]; });
-    const o = f * 4 * VERTEX_BYTES + 16;
-    out.push({ corners, rgba: [u8[o], u8[o + 1], u8[o + 2], u8[o + 3]] });
+    const corners = [0, 1, 2, 3].map(k => { const v = (f * 4 + k) * 6; return [f32[v], f32[v + 1], f32[v + 2]]; });
+    const local = [0, 1, 2, 3].map(k => { const h = (f * 4 + k) * 12 + 6; return [u16[h] / LOCAL_SCALE - LOCAL_BIAS, u16[h + 1] / LOCAL_SCALE - LOCAL_BIAS]; });
+    const o = f * 4 * WORLD_VERTEX_BYTES;
+    out.push({ corners, local, cell: [u8[o + 16], u8[o + 17]], extent: [u8[o + 18], u8[o + 19]], rgba: [u8[o + 20], u8[o + 21], u8[o + 22], u8[o + 23]] });
   }
   return out;
 }
@@ -205,4 +210,109 @@ test("free-camera faces turn counter-clockwise on screen exactly when they face 
 test("one index list draws every free-camera mesh: two triangles per four vertices", () => {
   assert.deepEqual([...quadIndices(2)], [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
   assert.equal(quadIndices(100_000).length, 600_000);
+});
+
+/** Every face visitFaces gives a free view, unmerged: corners and texture coordinates in cells (cell-local, 0..1). */
+function unmergedFaces(t: ReturnType<typeof tile>, context: MeshContext) {
+  const out: { corners: number[][]; local: number[][]; cell: number; rgb: number[] }[] = [];
+  visitFaces(t, context, ANY_VIEW, face => {
+    const ox = (face.cell % 56) * 18 + 1, oy = Math.floor(face.cell / 56) * 18 + 1;
+    out.push({
+      corners: [0, 1, 2, 3].map(k => [face.corners[k * 3], face.corners[k * 3 + 1], face.corners[k * 3 + 2]]),
+      local: [0, 1, 2, 3].map(k => [(face.uvs[k * 2] * 1024 - ox) / 16, (face.uvs[k * 2 + 1] * 1024 - oy) / 16]),
+      cell: face.cell, rgb: [face.r, face.g, face.b].map(c => Math.round(c * 255)),
+    });
+  });
+  return out;
+}
+const sub = (p: number[], q: number[]) => p.map((v, i) => v - q[i]);
+const dot = (p: number[], q: number[]) => p.reduce((sum, v, i) => sum + v * q[i], 0);
+/** A point of a (rectangular) face at fractions (s, t) along its edges 0-1 and 0-3, and its texture coordinate there. */
+const pointOf = (face: { corners: number[][]; local: number[][] }, s: number, t: number) => {
+  const e1 = sub(face.corners[1], face.corners[0]), e3 = sub(face.corners[3], face.corners[0]);
+  const l1 = sub(face.local[1], face.local[0]), l3 = sub(face.local[3], face.local[0]);
+  return { at: face.corners[0].map((v, i) => v + s * e1[i] + t * e3[i]), local: face.local[0].map((v, i) => v + s * l1[i] + t * l3[i]) };
+};
+/** Fractions (s, t) of `at` along a rectangular face's edges 0-1 and 0-3 (null when it is off the face's plane or outside it). */
+const fractionsOn = (face: { corners: number[][] }, at: number[]) => {
+  const e1 = sub(face.corners[1], face.corners[0]), e3 = sub(face.corners[3], face.corners[0]), d = sub(at, face.corners[0]);
+  const s = dot(d, e1) / dot(e1, e1), t = dot(d, e3) / dot(e3, e3);
+  const off = sub(d, e1.map((v, i) => s * v + t * e3[i]));
+  return Math.hypot(...off) < 1e-9 && s >= 0 && s <= 1 && t >= 0 && t <= 1 ? [s, t] : null;
+};
+
+test("whole faces that look the same merge, and every block of a merged face shows its texture as before", () => {
+  const context = new MeshContext(registry);
+  // A 3 x 2 patch of grass (x 2..4, z 5..6) with its exposed faces: the tops and the patch's rim.
+  const records: TestRecord[] = [];
+  for (let x = 2; x <= 4; x++) for (let z = 5; z <= 6; z++) {
+    records.push({ x, z, y: 64, state: 0, faces: 1 | (z === 5 ? 4 : 0) | (z === 6 ? 8 : 0) | (x === 2 ? 16 : 0) | (x === 4 ? 32 : 0) });
+  }
+  // Water two wide, beside it: a merged blended surface and sides.
+  records.push({ x: 8, z: 5, y: 64, state: 1, faces: 1 | 4 | 8 | 16 }, { x: 9, z: 5, y: 64, state: 1, faces: 1 | 4 | 8 | 32 });
+  const t = tile(records), mesh = buildWorldMesh(t, context), merged = faces(mesh.vertices);
+  assert.equal(mesh.opaqueFaces, 5, "one top and one face per side of the patch, instead of 6 + 3 + 3 + 2 + 2");
+  assert.equal(mesh.blendFaces, 5, "the water: one surface, its two long sides and its two ends");
+  const tops = merged.slice(0, mesh.opaqueFaces).filter(face => normalOf(face.corners)[1] > 0);
+  assert.equal(tops.length, 1);
+  const xs = tops[0].corners.map(c => c[0]), zs = tops[0].corners.map(c => c[2]);
+  assert.deepEqual([Math.min(...xs), Math.max(...xs), Math.min(...zs), Math.max(...zs)], [2 - GROW, 5 + GROW, 5 - GROW, 7 + GROW].map(Math.fround), "grown by GROW past every edge");
+  assert.deepEqual([...tops[0].extent].sort(), [2, 3], "three by two copies of the texture");
+  // Each block face as it was before merging: the merged face covering it shows the same texture point
+  // everywhere on it (sampled off-centre, so a mirrored or turned texture would not pass), with its winding.
+  const reference = unmergedFaces(t, context);
+  assert.equal(reference.length, 16 + 8, "16 grass faces and 8 water faces");
+  for (const face of reference) {
+    for (const [s, u] of [[0.2, 0.7], [0.9, 0.1], [0.5, 0.5]]) {
+      const { at, local } = pointOf(face, s, u);
+      const covering = merged.filter(m => fractionsOn(m, at) && dot(normalOf(m.corners), normalOf(face.corners)) > 0);
+      assert.equal(covering.length, 1, `one merged face covers ${at}`);
+      const [ms, mt] = fractionsOn(covering[0], at)!, there = pointOf(covering[0], ms, mt).local;
+      const shown = there.map((v, i) => texturePoint(v, covering[0].extent[i]));
+      assert.ok(Math.abs(shown[0] - local[0]) < 1e-6 && Math.abs(shown[1] - local[1]) < 1e-6, `texture at ${at}: ${shown} vs ${local}`);
+      assert.deepEqual(covering[0].cell, [face.cell % 56, Math.floor(face.cell / 56)]);
+      assert.deepEqual(covering[0].rgba.slice(0, 3), face.rgb);
+    }
+  }
+});
+
+test("faces that differ in cell, height or shape stay apart; tall walls split at MAX_SPAN", () => {
+  const context = new MeshContext(registry);
+  const mesh = buildWorldMesh(tile([
+    { x: 0, z: 0, y: 64, state: 0, faces: 1 }, { x: 1, z: 0, y: 64, state: 2, faces: 1 }, // grass beside leaves: two cells
+    { x: 2, z: 0, y: 65, state: 0, faces: 1 }, // grass one higher
+    { x: 5, z: 0, y: 64, state: 3, faces: ALL }, { x: 6, z: 0, y: 64, state: 3, faces: ALL }, // two poppies: no whole faces
+  ]), context);
+  assert.equal(mesh.opaqueFaces, 3 + 4);
+  // A wall 70 blocks tall, seen from the west: two faces, 64 and 6 tall.
+  const wall = buildWorldMesh(tile(Array.from({ length: 70 }, (_, i) => ({ x: 10, z: 10, y: i, state: 0, faces: 16 }))), context);
+  const parts = faces(wall.vertices).map(face => Math.max(...face.corners.map(c => c[1])) - Math.min(...face.corners.map(c => c[1]))).sort((p, q) => p - q);
+  assert.deepEqual(parts.map(h => Math.round(h - 2 * GROW)), [70 - MAX_SPAN, MAX_SPAN]);
+});
+
+test("blended faces: side faces merge along their row only, and every blended face comes lower first", () => {
+  const context = new MeshContext(registry);
+  // Water as a wall two wide and three tall, its north side showing, and a water top beside it at 66.
+  const records: TestRecord[] = [];
+  for (let x = 20; x <= 21; x++) for (let y = 64; y <= 66; y++) records.push({ x, z: 30, y, state: 1, faces: 4 });
+  records.push({ x: 25, z: 30, y: 65, state: 1, faces: 1 });
+  const mesh = buildWorldMesh(tile(records), context);
+  assert.equal(mesh.blendFaces, 3 + 1, "one face per row of the wall, not one 2 x 3 face");
+  const blended = faces(mesh.vertices, mesh.blendFaces, mesh.opaqueFaces);
+  const span = (face: WorldFace, i: number) => Math.max(...face.corners.map(c => c[i])) - Math.min(...face.corners.map(c => c[i]));
+  const middle = (face: WorldFace) => face.corners.reduce((sum, c) => sum + c[1], 0) / 4;
+  assert.deepEqual(blended.map(face => +middle(face).toFixed(3)), [64.5, 65.5, 66, 66.5], "lower first: a top at its plane, a side at its middle");
+  assert.deepEqual(blended.filter(face => span(face, 1) > 0).map(face => [+span(face, 0).toFixed(3), +span(face, 1).toFixed(3)]),
+    Array(3).fill([+(2 + 2 * GROW).toFixed(3), +(1 + 2 * GROW).toFixed(3)]));
+});
+
+test("texturePoint wraps every cell but keeps a face's far edge on its own last texel", () => {
+  assert.equal(texturePoint(0, 3), 0);
+  assert.equal(texturePoint(2.25, 3), 0.25);
+  assert.equal(texturePoint(1, 3), 0, "a seam inside a merged face: either side's texel is the same texture's");
+  assert.equal(texturePoint(3, 3), 1, "the far edge: its own last texel, not the first");
+  assert.equal(texturePoint(1, 1), 1);
+  assert.equal(texturePoint(-0.001, 2), 0, "a hair outside the face: its edge");
+  assert.equal(texturePoint(2.001, 2), 1);
+  assert.equal(texturePoint(0.75, 1), 0.75, "an unmerged face's coordinate is its own");
 });
