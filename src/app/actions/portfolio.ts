@@ -3,6 +3,7 @@
 import { prisma } from '@/lib/prisma'
 import { revalidatePath } from 'next/cache'
 import { requireAuth } from '@/lib/server-auth'
+import { logger } from '@/lib/logger'
 
 export async function createPortfolioAction(creatorName: string) {
   const authCreatorId = await requireAuth(creatorName)
@@ -32,19 +33,19 @@ export async function createPortfolioAction(creatorName: string) {
 
 export async function deletePortfolioAction(creatorName: string) {
   try {
-    console.log(`[Delete Action] Deleting portfolio for creator: ${creatorName}`)
+    logger.debug(`[Delete Action] Deleting portfolio for creator: ${creatorName}`)
     const authCreatorId = await requireAuth(creatorName)
-    console.log(`[Delete Action] Auth Creator ID: ${authCreatorId}`)
+    logger.debug(`[Delete Action] Auth Creator ID: ${authCreatorId}`)
 
     const deleteResult = await prisma.portfolio.deleteMany({
       where: { creator_id: authCreatorId }
     })
-    console.log(`[Delete Action] Delete Result:`, deleteResult)
+    logger.debug(`[Delete Action] Delete Result:`, deleteResult)
 
     revalidatePath(`/sites/${creatorName}/dashboard`)
     revalidatePath(`/sites/${creatorName}/dashboard/portfolio`)
     return { success: true }
-  } catch (error: any) {
+  } catch (error) {
     console.error(`[Delete Action] Error deleting portfolio:`, error)
     throw error
   }

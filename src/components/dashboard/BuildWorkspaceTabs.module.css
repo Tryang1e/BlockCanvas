@@ -1,0 +1,104 @@
+.workspaceTabs { min-width: 0; }
+
+.tabList {
+  --tab-gap: 6px;
+  --tab-count: 3;
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--tab-gap);
+  padding: 4px;
+  border-bottom: 1px solid #d9ddd8;
+}
+.tabList[data-read-only] { --tab-count: 2; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+.tab {
+  --tab-accent: #42634c;
+  --tab-hover: #f0f4ef;
+  --tab-selected: #edf3ed;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 17px;
+  min-width: 0;
+  min-height: 72px;
+  padding: 10px 20px;
+  border: 1px solid transparent;
+  border-radius: 4px 4px 0 0;
+  background: transparent;
+  color: var(--tab-accent);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+}
+.tab[data-workspace='plots'], .activeIndicator[data-workspace='plots'] { --tab-accent: #755025; --tab-hover: #f7f1e8; --tab-selected: #f5ecdc; }
+.tab[data-workspace='schematic'], .activeIndicator[data-workspace='schematic'] { --tab-accent: #356085; --tab-hover: #f0f4f8; --tab-selected: #eaf1f7; }
+.tab[data-workspace='world'], .activeIndicator[data-workspace='world'] { --tab-accent: #42634c; --tab-hover: #f0f4ef; --tab-selected: #edf3ed; }
+.tab[aria-selected='true'] {
+  background: var(--tab-selected);
+  color: var(--tab-accent);
+}
+.tab:focus-visible { outline: 2px solid var(--tab-accent); outline-offset: -3px; }
+.tab:not(:disabled):not([aria-disabled='true']):active { background: var(--tab-selected); }
+
+.iconWrap { position: relative; display: flex; align-items: center; justify-content: center; width: 36px; flex-shrink: 0; }
+.icon { display: block; flex-shrink: 0; width: 30px; height: 30px; color: var(--tab-accent); opacity: .82; }
+.tab[aria-selected='true'] .icon { opacity: 1; }
+.tabContent { min-width: 0; flex: 1; }
+.titleRow { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.label { display: inline-block; font-size: 16px; font-weight: 650; letter-spacing: -.02em; line-height: 1.3; white-space: nowrap; }
+.count {
+  overflow: hidden;
+  max-width: 5.5em;
+  margin-left: auto;
+  color: #63645b;
+  font-size: 13px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.description { display: block; overflow: hidden; margin-top: 4px; color: #63645b; font-size: 13px; line-height: 1.5; text-overflow: ellipsis; white-space: nowrap; }
+.tab[aria-selected='true'] .count { color: var(--tab-accent); }
+.tab[aria-selected='true'] .description { color: #5e6258; }
+.activeIndicator {
+  position: absolute;
+  bottom: 4px;
+  left: 4px;
+  width: calc((100% - 8px - (var(--tab-count) - 1) * var(--tab-gap)) / var(--tab-count));
+  height: 3px;
+  background: var(--tab-accent);
+  pointer-events: none;
+  transform: translateX(calc(var(--selected-index) * (100% + var(--tab-gap))));
+  transition: transform 320ms cubic-bezier(.22, 1, .36, 1), width 220ms ease, background-color 220ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tab:not(:disabled):not([aria-disabled='true']):not([aria-selected='true']):hover { background: var(--tab-hover); color: var(--tab-accent); }
+  .tab:not(:disabled):not([aria-disabled='true']):hover .icon { opacity: 1; }
+}
+
+@media (min-width: 1000px) and (min-height: 540px) {
+  .workspaceTabs[data-compact] .tab { min-height: 60px; padding: 8px 14px; gap: 12px; }
+  .workspaceTabs[data-compact] .description { display: none; }
+  .workspaceTabs[data-compact] .label { font-size: 16px; }
+  .workspaceTabs[data-compact] .icon { width: 28px; height: 28px; }
+}
+
+@media (max-width: 767px) {
+  .tabList { --tab-gap: 4px; }
+  .tab { flex-direction: column; justify-content: center; gap: 7px; min-height: 76px; padding: 7px 3px; text-align: center; }
+  .iconWrap { width: 28px; height: 28px; }
+  .icon { width: 26px; height: 26px; }
+  .tabContent { flex: initial; width: 100%; }
+  .titleRow { justify-content: center; gap: 6px; }
+  .label { font-size: 14px; }
+  .count { margin-left: 0; max-width: 3em; font-size: 12px; }
+  .description { display: none; }
+  .activeIndicator { height: 2px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tab, .activeIndicator { transition: none; }
+}

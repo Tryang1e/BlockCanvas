@@ -1,11 +1,11 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
+import { useHydrated } from '@/lib/client-state'
 import { createPortfolioAction, deletePortfolioAction } from '@/app/actions/portfolio'
 import { updateSubdomainAction } from '@/app/actions/profile'
-import { useRouter } from 'next/navigation'
 import { Globe, AlertTriangle, CheckCircle2 } from 'lucide-react'
-import Link from 'next/link'
+import Link from '@/components/dashboard/CreatorSiteLink'
 
 export default function PortfolioManager({ 
   creatorName, 
@@ -17,7 +17,6 @@ export default function PortfolioManager({
   const [isLoading, setIsLoading] = useState(false)
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const [deleteConfirmText, setDeleteConfirmText] = useState('')
-  const router = useRouter()
 
   // Subdomain Change State
   const [newSubdomain, setNewSubdomain] = useState(creatorName)
@@ -27,23 +26,12 @@ export default function PortfolioManager({
   const [showSubdomainModal, setShowSubdomainModal] = useState(false)
 
   // Get base domain dynamically (e.g. craftopia.work or localhost:3000)
-  const [baseDomain, setBaseDomain] = useState('craftopia.work')
-  
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const host = window.location.host
-      const parts = host.split('.')
-      if (host.includes('localhost') || host.includes('127.0.0.1')) {
-        setBaseDomain('localhost:3000')
-      } else {
-        if (parts.length >= 3) {
-          setBaseDomain(parts.slice(1).join('.'))
-        } else {
-          setBaseDomain(host)
-        }
-      }
-    }
-  }, [])
+  const hydrated = useHydrated()
+  const host = hydrated ? window.location.host : 'craftopia.work'
+  const parts = host.split('.')
+  const baseDomain = host.includes('localhost') || host.includes('127.0.0.1')
+    ? 'localhost:3000'
+    : parts.length >= 3 ? parts.slice(1).join('.') : host
 
   const handleSubdomainChange = (val: string) => {
     const lowerVal = val.toLowerCase().replace(/\s+/g, '')
@@ -96,7 +84,7 @@ export default function PortfolioManager({
     try {
       await createPortfolioAction(creatorName)
       window.location.reload()
-    } catch (err) {
+    } catch {
       alert('포트폴리오 생성에 실패했습니다.')
     }
     setIsLoading(false)
@@ -107,15 +95,14 @@ export default function PortfolioManager({
     try {
       await deletePortfolioAction(creatorName)
       window.location.reload()
-    } catch (err) {
+    } catch {
       alert('포트폴리오 제거에 실패했습니다.')
     }
     setIsLoading(false)
   }
 
   const renderSubdomainSection = () => {
-    const isLocalhost = baseDomain.includes('localhost')
-    const currentUrl = typeof window !== 'undefined' 
+    const currentUrl = hydrated
       ? `${window.location.protocol}//${creatorName}.${baseDomain}`
       : `https://${creatorName}.${baseDomain}`
 
@@ -255,6 +242,7 @@ export default function PortfolioManager({
             <div className="flex gap-3">
               <Link 
                 href={`/`}
+                portfolioRoot
                 className="bg-green-600 text-white px-5 py-2.5 rounded-lg text-sm font-bold shadow hover:bg-green-700 transition-colors"
               >
                 내 사이트 꾸미기

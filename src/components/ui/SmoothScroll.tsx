@@ -1,20 +1,23 @@
 'use client'
 
 import React, { useEffect, useRef } from 'react'
-import { ReactLenis, useLenis } from '@studio-freight/react-lenis'
+import { ReactLenis, useLenis } from 'lenis/react'
+import 'lenis/dist/lenis.css'
 import { usePathname } from 'next/navigation'
 import gsap from 'gsap'
 import { ScrollTrigger } from 'gsap/ScrollTrigger'
+import { useHydrated, useMediaQuery } from '@/lib/client-state'
 
 if (typeof window !== 'undefined') {
   gsap.registerPlugin(ScrollTrigger)
 }
 
-export default function SmoothScroll({ children, isRoot = true, className }: { children: any, isRoot?: boolean, className?: string }) {
+export default function SmoothScroll({ children, isRoot = true, className }: { children: React.ReactNode, isRoot?: boolean, className?: string }) {
   const pathname = usePathname()
   const lenis = useLenis()
   const prevPathnameRef = useRef<string>('')
-  const [isMounted, setIsMounted] = React.useState(false)
+  const isMounted = useHydrated()
+  const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
 
   // 1. 관리자 대시보드(/adminpage) 라우트에서는 스무스 스크롤러를 완벽 배제하여
   // 내부 오버플로우 스크롤(overflow-auto)이 브라우저 순정 그대로 가장 자연스럽고 신속하게 동작 보장!
@@ -22,7 +25,6 @@ export default function SmoothScroll({ children, isRoot = true, className }: { c
   const isLandingPage = pathname === '/'
 
   useEffect(() => {
-    setIsMounted(true)
     if (!isRoot || isAdminPage || isLandingPage) return
     
     if (typeof window !== 'undefined') {
@@ -34,15 +36,15 @@ export default function SmoothScroll({ children, isRoot = true, className }: { c
       document.documentElement.style.overflow = ''
     }
     
+    // 직전 경로를 먼저 확보하고 즉시 갱신 — 기존에는 lenis 존재 시 cleanup return에 가로막혀
+    // 갱신 라인이 영원히 실행되지 않아 prevPath가 항상 빈 문자열이던 버그가 있었음
+    const prevPath = prevPathnameRef.current
+    prevPathnameRef.current = pathname
+
     if (lenis) {
-      if (typeof window !== 'undefined') {
-        (window as any).lenis = lenis
-      }
       // 페이지 이동 즉시 정지 상태였을 수 있는 스크롤러를 강제 깨워 동작 보증
       lenis.start()
-      
-      const prevPath = prevPathnameRef.current
-      
+
       // 브라우저 실시간 window.location.pathname 및 넥스트 pathname, 직전 경로를 전방위 입체 센싱!
       const currentRealLocation = typeof window !== 'undefined' ? window.location.pathname : ''
       const isProjectModalTransition = 
@@ -50,17 +52,8 @@ export default function SmoothScroll({ children, isRoot = true, className }: { c
         prevPath.includes('/project/') || 
         currentRealLocation.includes('/project/')
       
-      console.log('--- [DEBUG] SMOOTH SCROLL ROUTE CHANGE ---')
-      console.log('pathname (Next.js):', pathname)
-      console.log('prevPath (Stored):', prevPath)
-      console.log('currentRealLocation (Real window):', currentRealLocation)
-      console.log('isProjectModalTransition (Is Modal Active/Toggle):', isProjectModalTransition)
-      
       if (!isProjectModalTransition) {
-        console.log('🚨 SCROLLING TO TOP TRIGGERED!')
         lenis.scrollTo(0, { immediate: true })
-      } else {
-        console.log('🛡️ SCROLLING TO TOP BLOCKED!')
       }
 
       // 페이지 전환에 의한 바디 높이 변화 캐시 미갱신 스크롤락 예방용 리사이즈 콤보!
@@ -76,25 +69,21 @@ export default function SmoothScroll({ children, isRoot = true, className }: { c
 
       return () => clearTimeout(timer)
     }
-    
-    // 직전 경로 저장하여 다음 렌더링에 참조
-    prevPathnameRef.current = pathname
-  }, [pathname, lenis])
+  }, [pathname, lenis, isRoot, isAdminPage, isLandingPage])
 
   useEffect(() => {
-    // Synchronize Lenis with GSAP ScrollTrigger
-    const updateScrollTrigger = (time: number) => {
-      ScrollTrigger.update()
-    }
+    // Lenis 공식 권장 패턴: 스크롤 이벤트 시에만 ScrollTrigger 갱신
+    // (기존: gsap.ticker로 매 프레임 무조건 update — 스크롤이 없어도 상시 비용 발생)
+    if (!lenis) return
 
-    gsap.ticker.add(updateScrollTrigger)
+    lenis.on('scroll', ScrollTrigger.update)
 
     return () => {
-      gsap.ticker.remove(updateScrollTrigger)
+      lenis.off('scroll', ScrollTrigger.update)
     }
-  }, [])
+  }, [lenis])
 
-  if (!isMounted || isAdminPage) {
+  if (!isMounted || isAdminPage || reducedMotion) {
     return <div className={className}>{children}</div>
   }
 

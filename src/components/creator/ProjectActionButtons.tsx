@@ -1,20 +1,36 @@
 'use client'
 
-import React, { useState, useEffect } from 'react'
-import { deleteProjectAction } from '@/app/actions/projects'
+import React, { useState } from 'react'
+import { useHydrated } from '@/lib/client-state'
+import { deleteProjectAction, toggleProjectPublishAction } from '@/app/actions/projects'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import Tooltip from '@/components/ui/Tooltip'
+import { Eye, EyeOff } from 'lucide-react'
 
-export default function ProjectActionButtons({ projectId, creatorName, isOwner }: { projectId: string, creatorName: string, isOwner?: boolean }) {
+export default function ProjectActionButtons({ projectId, creatorName, isOwner, isPublished = true }: { projectId: string, creatorName: string, isOwner?: boolean, isPublished?: boolean }) {
   const router = useRouter()
-  const [mounted, setMounted] = useState(false)
+  const mounted = useHydrated()
   const [showConfirm, setShowConfirm] = useState(false)
   const [isDeleting, setIsDeleting] = useState(false)
+  const [isToggling, setIsToggling] = useState(false)
 
-  useEffect(() => {
-    setMounted(true)
-  }, [])
+  const handleTogglePublish = async (e: React.MouseEvent) => {
+    e.stopPropagation()
+    if (isToggling) return
+    try {
+      setIsToggling(true)
+      await toggleProjectPublishAction(projectId, creatorName, !isPublished)
+      router.refresh()
+    } catch (err) {
+      alert('공개 상태 변경에 실패했습니다.')
+      console.error(err)
+    } finally {
+      // ⚠ 삭제 버튼과 달리 이 버튼은 성공해도 언마운트되지 않는다(router.refresh 는 갱신일 뿐).
+      //    성공 경로에서 잠금을 안 풀면 disabled 인 채로 굳어 다시 공개로 못 돌린다.
+      setIsToggling(false)
+    }
+  }
 
   if (!isOwner) return null
   if (!mounted) return <div className="absolute top-3 right-3 opacity-0 flex gap-2 z-10 w-8 h-8" />
@@ -65,6 +81,16 @@ export default function ProjectActionButtons({ projectId, creatorName, isOwner }
 
   return (
     <div className="absolute top-3 right-3 opacity-0 group-hover:opacity-100 transition-opacity flex gap-2 z-10 pointer-events-auto">
+      <Tooltip text={isPublished ? '비공개로 전환' : '공개로 전환'} position="bottom">
+        <button
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={handleTogglePublish}
+          disabled={isToggling}
+          className={`${isPublished ? 'bg-white/90 hover:bg-white text-neutral-800' : 'bg-amber-500/90 hover:bg-amber-500 text-white'} p-2 rounded-full shadow-md text-xs font-bold w-8 h-8 flex items-center justify-center transition-all cursor-pointer hover:scale-110 disabled:opacity-50`}
+        >
+          {isPublished ? <Eye size={15} /> : <EyeOff size={15} />}
+        </button>
+      </Tooltip>
       <Tooltip text="수정하기" position="bottom">
         <Link 
           href={`/editor?project_id=${projectId}`}

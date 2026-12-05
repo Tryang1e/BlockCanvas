@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence, type HTMLMotionProps } from 'framer-motion';
 
 export function TextRotate({ texts, rotationInterval = 2500, className = '' }: { texts: string[], rotationInterval?: number, className?: string }) {
   const [index, setIndex] = useState(0);
@@ -60,18 +60,33 @@ export function TextMorph({ texts, rotationInterval = 3000, className = '' }: { 
 }
 
 export function TypingText({ text, className = '' }: { text: string, className?: string }) {
-  const chars = text.split('');
+  const [count, setCount] = useState(0);
+  const [deleting, setDeleting] = useState(false);
+
+  useEffect(() => {
+    // 타이핑 → 잠시 멈춤 → 삭제 → 재타이핑 루프
+    let timeout: ReturnType<typeof setTimeout>;
+    if (!deleting && count < text.length) {
+      timeout = setTimeout(() => setCount(count + 1), 90);
+    } else if (!deleting && count === text.length) {
+      timeout = setTimeout(() => setDeleting(true), 1600);
+    } else if (deleting && count > 0) {
+      timeout = setTimeout(() => setCount(count - 1), 45);
+    } else if (deleting && count === 0) {
+      timeout = setTimeout(() => setDeleting(false), 400);
+    }
+    return () => clearTimeout(timeout);
+  }, [count, deleting, text]);
+
   return (
-    <motion.span className={`inline-block ${className}`} initial="hidden" animate="visible" variants={{ visible: { transition: { staggerChildren: 0.05 } } }}>
-      {chars.map((char, i) => (
-        <motion.span key={i} variants={{ hidden: { opacity: 0 }, visible: { opacity: 1 } }}>{char}</motion.span>
-      ))}
-      <motion.span 
-        animate={{ opacity: [1, 0] }} 
+    <span className={`inline-block ${className}`}>
+      {text.slice(0, count)}
+      <motion.span
+        animate={{ opacity: [1, 0] }}
         transition={{ repeat: Infinity, duration: 0.8, ease: "linear" }}
         className="inline-block w-[2px] h-[1em] bg-black dark:bg-white ml-[1px] align-middle -mt-[0.2em]"
       />
-    </motion.span>
+    </span>
   );
 }
 
@@ -146,14 +161,75 @@ export function GradientText({ text, className = '' }: { text: string, className
   );
 }
 
-// --- Button Components ---
+export function ScrambleText({ text, className = '' }: { text: string, className?: string }) {
+  const [display, setDisplay] = useState(text);
+  useEffect(() => {
+    const glyphs = '!<>-_\\/[]{}=+*^?#________';
+    let frame = 0;
+    const id = setInterval(() => {
+      frame++;
+      const revealed = Math.floor(frame / 2);
+      let out = '';
+      for (let i = 0; i < text.length; i++) {
+        if (text[i] === ' ') out += ' ';
+        else if (i < revealed) out += text[i];
+        else out += glyphs[Math.floor(Math.random() * glyphs.length)];
+      }
+      setDisplay(out);
+      if (revealed >= text.length) clearInterval(id);
+    }, 45);
+    return () => clearInterval(id);
+  }, [text]);
+  return <span className={`inline-block ${className}`}>{display}</span>;
+}
 
-export const DefaultButton = React.forwardRef<HTMLAnchorElement, any>(({ href, children, className, style, ...props }, ref) => {
+export function WaveText({ text, className = '' }: { text: string, className?: string }) {
+  const chars = text.split('');
+  return (
+    <span className={`inline-block ${className}`}>
+      {chars.map((char, i) => (
+        <motion.span
+          key={i}
+          className="inline-block"
+          animate={{ y: ['0%', '-32%', '0%'] }}
+          transition={{ repeat: Infinity, duration: 1.4, ease: 'easeInOut', delay: i * 0.07 }}
+        >
+          {char === ' ' ? ' ' : char}
+        </motion.span>
+      ))}
+    </span>
+  );
+}
+
+export function NeonText({ text, className = '' }: { text: string, className?: string }) {
+  return (
+    <motion.span
+      className={`inline-block font-bold ${className}`}
+      style={{ color: '#ffffff' }}
+      animate={{
+        textShadow: [
+          '0 0 4px #fff, 0 0 11px #fff, 0 0 19px #ff2bd6, 0 0 40px #ff2bd6',
+          '0 0 4px #fff, 0 0 10px #fff, 0 0 16px #ff2bd6, 0 0 28px #ff2bd6',
+          '0 0 4px #fff, 0 0 11px #fff, 0 0 19px #ff2bd6, 0 0 40px #ff2bd6',
+        ],
+      }}
+      transition={{ repeat: Infinity, duration: 2.2, ease: 'easeInOut' }}
+    >
+      {text}
+    </motion.span>
+  );
+}
+
+// --- Button Components ---
+type AnimatedAnchorProps = Omit<HTMLMotionProps<'a'>, 'style' | 'children'> & { style?: React.CSSProperties; children?: React.ReactNode };
+
+export const DefaultButton = React.forwardRef<HTMLAnchorElement, React.ComponentPropsWithoutRef<'a'>>(({ href, children, className, style, ...props }, ref) => {
   return (
     <a
       ref={ref}
       href={href}
       target="_blank"
+      rel="noopener noreferrer"
       className={`inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md font-medium transition-all shadow-xs hover:opacity-90 !no-underline cursor-pointer ${className}`}
       style={style}
       {...props}
@@ -164,7 +240,7 @@ export const DefaultButton = React.forwardRef<HTMLAnchorElement, any>(({ href, c
 });
 DefaultButton.displayName = "DefaultButton";
 
-export const FlipButton = React.forwardRef<HTMLAnchorElement, any>(({ href, children, className, style, ...props }, ref) => {
+export const FlipButton = React.forwardRef<HTMLAnchorElement, AnimatedAnchorProps>(({ href, children, className, style, ...props }, ref) => {
   const frontVariants = {
     initial: { opacity: 1, rotateX: 0, y: '0%' },
     hover: { opacity: 0, rotateX: 90, y: '50%' },
@@ -174,13 +250,15 @@ export const FlipButton = React.forwardRef<HTMLAnchorElement, any>(({ href, chil
     hover: { opacity: 1, rotateX: 0, y: '0%' },
   };
 
-  const { backgroundColor, color, padding, fontSize, fontFamily, fontWeight, fontStyle, ...wrapperStyle } = style || {};
+  const wrapperStyle = { ...style };
+  for (const property of ['backgroundColor', 'color', 'padding', 'fontSize', 'fontFamily', 'fontWeight', 'fontStyle'] as const) delete wrapperStyle[property];
 
   return (
     <motion.a
-      ref={ref as any}
+      ref={ref}
       href={href}
       target="_blank"
+      rel="noopener noreferrer"
       initial="initial"
       whileHover="hover"
       whileTap={{ scale: 0.95 }}
@@ -220,7 +298,7 @@ export const FlipButton = React.forwardRef<HTMLAnchorElement, any>(({ href, chil
 });
 FlipButton.displayName = "FlipButton";
 
-export const RippleButton = React.forwardRef<HTMLAnchorElement, any>(({ href, children, className, style, onClick, ...props }, ref) => {
+export const RippleButton = React.forwardRef<HTMLAnchorElement, AnimatedAnchorProps>(({ href, children, className, style, onClick, ...props }, ref) => {
   const [ripples, setRipples] = React.useState<{ id: number; x: number; y: number }[]>([]);
 
   const handleClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
@@ -233,9 +311,10 @@ export const RippleButton = React.forwardRef<HTMLAnchorElement, any>(({ href, ch
 
   return (
     <motion.a
-      ref={ref as any}
+      ref={ref}
       href={href}
       target="_blank"
+      rel="noopener noreferrer"
       whileTap={{ scale: 0.95 }}
       whileHover={{ scale: 1.05 }}
       className={`relative inline-flex items-center justify-center overflow-hidden whitespace-nowrap rounded-md font-medium shadow-xs !no-underline cursor-pointer ${className}`}
@@ -262,12 +341,13 @@ export const RippleButton = React.forwardRef<HTMLAnchorElement, any>(({ href, ch
 });
 RippleButton.displayName = "RippleButton";
 
-export const LiquidButton = React.forwardRef<HTMLAnchorElement, any>(({ href, children, className, style, ...props }, ref) => {
+export const LiquidButton = React.forwardRef<HTMLAnchorElement, AnimatedAnchorProps>(({ href, children, className, style, ...props }, ref) => {
   return (
     <motion.a
-      ref={ref as any}
+      ref={ref}
       href={href}
       target="_blank"
+      rel="noopener noreferrer"
       whileTap={{ scale: 0.95 }}
       whileHover={{
         scale: 1.05,
@@ -279,7 +359,7 @@ export const LiquidButton = React.forwardRef<HTMLAnchorElement, any>(({ href, ch
           '--liquid-button-fill-height': { duration: 0 },
           '--liquid-button-delay': { duration: 0 },
         },
-      } as any}
+      }}
       style={{
         '--liquid-button-fill-width': '-1%',
         '--liquid-button-fill-height': '3px',
@@ -288,7 +368,7 @@ export const LiquidButton = React.forwardRef<HTMLAnchorElement, any>(({ href, ch
         background: 'linear-gradient(var(--liquid-button-color) 0 0) no-repeat calc(200% - var(--liquid-button-fill-width, -1%)) 100% / 200% var(--liquid-button-fill-height, 0.2em)',
         transition: `background 0.3s var(--liquid-button-delay, 0s), color 0.3s 0.3s, background-position 0.3s calc(0.3s - var(--liquid-button-delay, 0s))`,
         ...style
-      } as any}
+      } as React.CSSProperties & { [key: `--${string}`]: string | number }}
       className={`relative inline-flex items-center justify-center whitespace-nowrap rounded-md font-medium shadow-xs !no-underline cursor-pointer ${className}`}
       {...props}
     >
@@ -297,3 +377,50 @@ export const LiquidButton = React.forwardRef<HTMLAnchorElement, any>(({ href, ch
   );
 });
 LiquidButton.displayName = "LiquidButton";
+
+export const GlowButton = React.forwardRef<HTMLAnchorElement, AnimatedAnchorProps>(({ href, children, className, style, ...props }, ref) => {
+  const glow = (style && style.backgroundColor) || '#3b82f6';
+  return (
+    <motion.a
+      ref={ref}
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      whileHover={{ scale: 1.05, boxShadow: `0 0 18px ${glow}, 0 0 36px ${glow}` }}
+      whileTap={{ scale: 0.96 }}
+      transition={{ type: 'spring', stiffness: 300, damping: 20 }}
+      className={`inline-flex items-center justify-center whitespace-nowrap rounded-md font-medium !no-underline cursor-pointer ${className}`}
+      style={style}
+      {...props}
+    >
+      {children}
+    </motion.a>
+  );
+});
+GlowButton.displayName = "GlowButton";
+
+export const ShineButton = React.forwardRef<HTMLAnchorElement, AnimatedAnchorProps>(({ href, children, className, style, ...props }, ref) => {
+  return (
+    <motion.a
+      ref={ref}
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      initial="initial"
+      whileHover="hover"
+      whileTap={{ scale: 0.96 }}
+      className={`relative inline-flex items-center justify-center overflow-hidden whitespace-nowrap rounded-md font-medium shadow-xs !no-underline cursor-pointer ${className}`}
+      style={style}
+      {...props}
+    >
+      <span className="relative z-10">{children}</span>
+      <motion.span
+        className="absolute inset-0 block pointer-events-none"
+        style={{ background: 'linear-gradient(120deg, transparent 30%, rgba(255,255,255,0.45) 50%, transparent 70%)' }}
+        variants={{ initial: { x: '-120%' }, hover: { x: '120%' } }}
+        transition={{ duration: 0.7, ease: 'easeInOut' }}
+      />
+    </motion.a>
+  );
+});
+ShineButton.displayName = "ShineButton";

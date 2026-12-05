@@ -1,0 +1,78 @@
+.directory { min-width: 0; color: #3a3b37; }
+.toolbar { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 12px; padding: 20px; }
+.searchField { flex: 1 1 300px; min-width: 0; }
+.selectField { flex: 0 1 166px; min-width: 0; }
+.toolbar label { display: block; margin-bottom: 7px; color: #5d6058; font-size: 11px; font-weight: 650; }
+.searchInput { display: flex; align-items: center; gap: 9px; min-height: 42px; border: 1px solid #d9dad4; border-radius: 5px; padding: 0 11px; background: white; color: #878a80; }
+.searchInput:focus-within { border-color: #a54a40; outline: 2px solid #b9423420; }
+.searchInput > svg { flex-shrink: 0; }
+.searchInput input { width: 100%; min-width: 0; min-height: 40px; border: 0; outline: 0; padding: 0; color: #30322d; background: transparent; font-size: 12px; }
+.searchInput input::placeholder { color: #8a8c84; }
+.directory .searchInput input:focus-visible { outline: none; }
+.searchInput input::-webkit-search-cancel-button { display: none; }
+.searchInput > button { display: flex; align-items: center; justify-content: center; flex-shrink: 0; width: 30px; height: 32px; border: 0; border-radius: 3px; color: #7b7d74; background: transparent; }
+.searchInput > button:hover { color: #a8392e; background: #f6f3ef; }
+.selectField select { width: 100%; min-height: 42px; border: 1px solid #d9dad4; border-radius: 5px; padding: 0 10px; background: white; color: #484b43; font-size: 12px; }
+.toolbar .resetButton { min-height: 42px; flex-shrink: 0; }
+.resultBar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; padding: 0 20px 14px; font-size: 12px; color: #82857b; }
+.resultBar p { margin: 0; }
+.resultBar strong { color: #43473e; font-weight: 650; }
+.resultBar > span { font-size: 11px; font-variant-numeric: tabular-nums; }
+.scrollHint { margin: 0; border-top: 1px solid #e7e7e2; padding: 9px 20px; color: #85887e; background: #fbfbf9; font-size: 10px; }
+.tableScroll { width: 100%; max-width: 100%; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; scroll-margin-top: 110px; scrollbar-width: thin; scrollbar-color: #c5c7bd #f4f4f0; }
+.table { width: 100%; min-width: 1120px; border-collapse: collapse; table-layout: fixed; text-align: left; font-size: 12px; }
+.memberColumn { width: 189px; }
+.contactColumn { width: 220px; }
+.roleColumn { width: 110px; }
+.statusColumn { width: 105px; }
+.securityColumn { width: 150px; }
+.dateColumn { width: 116px; }
+.actionColumn { width: 230px; }
+.table th { border-block: 1px solid #e7e7e2; padding: 12px 14px; background: #f7f7f4; color: #707568; font-size: 11px; font-weight: 650; white-space: nowrap; }
+.table td { padding: 12px 14px; border-bottom: 1px solid #edeee8; vertical-align: middle; overflow-wrap: anywhere; }
+.table tbody tr:hover { background: #f9f9f6; }
+.table tbody tr:last-child td { border-bottom: 0; }
+.memberButton { display: block; width: 100%; min-height: 36px; border: 0; padding: 3px 0; background: transparent; text-align: left; color: #33372e; }
+.memberButton:hover { color: #ab3c31; }
+.memberName { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 700; }
+.displayName { display: block; margin-top: 3px; color: #797e70; font-size: 11px; line-height: 1.5; }
+.minecraftName { display: block; overflow: hidden; margin-top: 3px; color: #8b8f84; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.discordName { color: #5d6355; font-size: 11px; line-height: 1.6; }
+.email { margin-top: 3px; color: #888d7f; font-size: 11px; line-height: 1.6; }
+.security { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.resetSecurity { min-height: 30px; border: 0; border-radius: 3px; padding: 2px 4px; background: transparent; color: #8b6c35; font-size: 10px; font-weight: 600; }
+.resetSecurity:hover { background: #faf5e9; }
+.table .date { font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; color: #7b8172; }
+.actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 8px; align-items: center; }
+.actions > a, .actions > button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 32px; border: 1px solid transparent; border-radius: 4px; padding: 4px 7px; color: #777e6b; background: transparent; font-size: 11px; font-weight: 550; white-space: nowrap; text-decoration: none; }
+.actions > a:hover, .actions > button:hover { background: #eeefe8; color: #353c2d; }
+.actions .primaryAction { border-color: #dfe2d6; background: white; color: #4b5540; font-weight: 650; }
+.actions .deleteAction { color: #b04b40; }
+.actions .deleteAction:hover { color: #9c352b; background: #fbede9; }
+.directory button:disabled { cursor: default; opacity: .45; }
+.directory :is(button,a,select):focus-visible { outline: 2px solid #b94234; outline-offset: 3px; }
+.tableScroll:focus-visible { outline: 2px solid #b94234; outline-offset: -3px; }
+.pagination { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid #e7e7e2; padding: 13px 20px; color: #838979; font-size: 11px; font-variant-numeric: tabular-nums; }
+.pagination nav { display: flex; gap: 7px; }
+.srOnly { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (min-width: 1024px) {
+  .tableScroll { scroll-padding-right: 230px; }
+  .table th:last-child, .table td:last-child { position: sticky; right: 0; z-index: 1; box-shadow: -1px 0 0 #e3e3df, -6px 0 10px -7px #25262638; }
+  .table th:last-child { z-index: 2; background: #f7f7f4; }
+  .table td:last-child { background: #fff; }
+  .table tbody tr:hover td:last-child { background: #f9f9f6; }
+}
+@media (max-width: 760px) {
+  .toolbar { gap: 12px 10px; padding: 16px; }
+  .searchField { flex-basis: 100%; }
+  .selectField { flex: 1 1 120px; }
+  .toolbar .resetButton { flex-basis: 100%; justify-content: flex-start; }
+  .resultBar { padding: 0 16px 13px; }
+  .scrollHint { padding-inline: 16px; }
+  .searchInput input, .selectField select { font-size: 16px; }
+  .searchInput input::placeholder { font-size: 12px; }
+  .searchInput > button { width: 36px; min-height: 40px; }
+  .pagination { padding: 13px 16px; }
+  .pagination button { min-height: 44px; }
+  .actions > a, .actions > button, .resetSecurity, .memberButton { min-height: 44px; }
+}

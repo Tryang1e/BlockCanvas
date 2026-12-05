@@ -1,21 +1,15 @@
 'use client';
 
-import React, { createContext, useContext, useRef, useEffect, useState } from 'react';
-import { motion, useScroll, useSpring, SpringOptions } from 'framer-motion';
+import React, { createContext, useContext, useCallback, useState } from 'react';
+import { motion, useScroll, useSpring, type SpringOptions, type MotionValue, type HTMLMotionProps } from 'framer-motion';
 import { cn } from '@/lib/utils';
+import { useHydrated } from '@/lib/client-state';
 
 interface ScrollProgressContextType {
-  scrollYProgress: any;
+  scrollYProgress: MotionValue<number>;
 }
 
 const ScrollProgressContext = createContext<ScrollProgressContextType | null>(null);
-
-// 서버/클라이언트 불일치 방지용 전역 마운트 검사 헬퍼
-const useIsMounted = () => {
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
-  return mounted;
-};
 
 // 가장 가까운 스크롤 가능한 부모 엘리먼트를 실시간 자동 색출하는 지능형 헬퍼 함수
 function getScrollParent(node: HTMLElement | null): HTMLElement | null {
@@ -43,18 +37,9 @@ export function ScrollProgressProvider({
   direction?: 'horizontal' | 'vertical';
   transition?: SpringOptions;
 }) {
-  const sentinelRef = useRef<HTMLDivElement>(null);
   const [scrollContainer, setScrollContainer] = useState<HTMLElement | null>(null);
-
-  useEffect(() => {
-    if (global) return;
-
-    // 마운트 직후 자신을 둘러싼 실제 스크롤 호스트(모달 등) 부모 노드를 스캔하여 동적 센싱
-    // 이 방식은 어떠한 물리 래핑 div 레이어도 자식에 가하지 않으므로 Lenis 스크롤락 충돌이 완전히 제로화됩니다!
-    const parent = getScrollParent(sentinelRef.current);
-    if (parent) {
-      setScrollContainer(parent);
-    }
+  const sentinelRef = useCallback((node: HTMLDivElement | null) => {
+    setScrollContainer(global ? null : getScrollParent(node));
   }, [global]);
 
   // global이 true이면 viewport 스크롤을, false이면 센싱된 실제 부모 스크롤을 추적
@@ -89,9 +74,8 @@ export function ScrollProgress({
 }: {
   mode?: 'width' | 'height' | 'scaleY' | 'scaleX';
   className?: string;
-  [key: string]: any;
-}) {
-  const mounted = useIsMounted();
+} & HTMLMotionProps<'div'>) {
+  const mounted = useHydrated();
   const context = useScrollProgress();
 
   if (!mounted) return null;
@@ -140,8 +124,7 @@ export function ScrollProgressContainer({
 }: {
   children: React.ReactNode;
   className?: string;
-  [key: string]: any;
-}) {
+} & React.ComponentProps<'div'>) {
   return (
     <div className={cn("relative w-full h-full", className)} {...props}>
       {children}

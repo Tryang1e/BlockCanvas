@@ -1,5 +1,10 @@
 import { prisma } from '@/lib/prisma'
+import type { Prisma } from '@prisma/client'
+import { FileText } from 'lucide-react'
 import AdminProjectTable from './AdminProjectTable'
+import { currentAdminRole } from '@/lib/admin-auth'
+import { isSuperAdmin } from '@/lib/roles'
+import { AdminPageHeader, Panel } from '@/components/admin/ui'
 
 export const dynamic = 'force-dynamic'
 
@@ -17,8 +22,8 @@ export default async function AdminProjectsPage({
   const skip = (page - 1) * limit
 
   // Build where clause
-  const where: any = {}
-  
+  const where: Prisma.ProjectWhereInput = {}
+
   if (search) {
     where.OR = [
       { title: { contains: search } },
@@ -46,21 +51,28 @@ export default async function AdminProjectsPage({
   ])
 
   const totalPages = Math.ceil(totalCount / limit)
+  // 게시물 영구삭제는 최종 관리자 전용 — 스태프에겐 '상태변경(숨김)'만 노출한다.
+  const canSuper = isSuperAdmin(await currentAdminRole())
 
   return (
     <div>
-      <h2 className="text-2xl font-bold mb-6 tracking-tight">전체 게시물 관리</h2>
-      
-      <div className="bg-white rounded-md border border-neutral-200 overflow-hidden shadow-sm">
-        <AdminProjectTable 
-          projects={projects} 
-          currentPage={page} 
-          totalPages={totalPages} 
+      <AdminPageHeader
+        icon={<FileText className="h-5 w-5" />}
+        title="게시물 관리"
+        description="전체 크리에이터의 작품을 검색·필터하고 공개/비공개·삭제를 관리합니다."
+      />
+
+      <Panel className="overflow-hidden">
+        <AdminProjectTable
+          projects={projects}
+          currentPage={page}
+          totalPages={totalPages}
           totalCount={totalCount}
           currentSearch={search}
           currentStatus={status}
+          canSuper={canSuper}
         />
-      </div>
+      </Panel>
     </div>
   )
 }

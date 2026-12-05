@@ -1,0 +1,25 @@
+.tooltip {
+  position: fixed;
+  z-index: 20010;
+  padding: 13px 15px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid #686458;
+  border-radius: 5px;
+  color: #f5f2e9;
+  background: #292b25;
+  box-shadow: none;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  animation: reveal 120ms ease-out;
+}
+.tooltip > strong { display: block; font-size: 15px; font-weight: 650; }
+.location { margin: 2px 0 9px; color: #c8c7b9; font-size: 12px; }
+.tooltip dl { display: grid; gap: 3px; margin: 0; }
+.tooltip dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: 14px; }
+.tooltip dt { flex-shrink: 0; color: #c8c7b9; }
+.tooltip dd { margin: 0; text-align: right; }
+.hint { display: block; margin-top: 10px; padding-top: 8px; border-top: 1px solid #515348; color: #c8c7b9; font-size: 12px; }
+@keyframes reveal { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .tooltip { animation: none; } }

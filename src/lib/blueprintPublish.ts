@@ -1,0 +1,694 @@
+import { promises as fs } from "fs";
+import sharp from "sharp";
+import { prisma } from "@/lib/prisma";
+import { hasValidMagic } from "@/lib/schematics";
+import { extractBpCover } from "@/lib/blueprintThumb";
+import {
+  type GalleryExt,
+  GALLERY_MAX_FILE_BYTES,
+  GALLERY_MAX_IMAGES,
+  saveGalleryFile,
+  saveGalleryCover,
+  saveGalleryImage,
+  deleteGalleryFiles,
+  deleteGalleryImage,
+  listImageIndexes,
+  parseImageUrl,
+  imagePublicUrl,
+  coverPublicUrl,
+  coverFileAbs,
+  galleryFileAbs,
+  normalizeCoverRotate,
+  getGalleryConfig,
+  countTodayShares,
+} from "@/lib/blueprintGallery";
+import {
+  postBlueprintShare,
+  editBlueprintShare,
+  attachmentFileName,
+  DISCORD_ATTACH_MAX_BYTES,
+  type BlueprintFileAttachment,
+} from "@/lib/discord";
+import { deliverCoins, getEconomyConfig } from "@/lib/economyConfig";
+import { rewardForumPost } from "@/lib/forumPost";
+import { computeMilestoneCoins } from "@/lib/milestoneReward";
+import { BLUEPRINT_MIN_PAID_PRICE } from "@/lib/blueprintPricing";
+import { recordQuestActivity, blueprintRef } from "@/lib/questActivity";
+
+// 블루프린트 게시 핵심 로직 — 라우트(/api/gallery/upload)와 서버 액션이 공유.
+// "use server" 가 아닌 일반 lib (Buffer 인자를 받으므로 서버↔서버 호출 전용).
+
+/**
+ * 업로드 입력 검증 실패 — 메시지를 그대로 유저에게 보여주기 위한 예상된(expected) 오류.
+ * 라우트는 이 오류를 서버 콘솔에 기록하지 않고(=콘솔 소음 방지) 클라이언트에만 전달한다.
+ * 예기치 못한 서버 오류(파일 저장 실패 등)는 일반 Error 로 던져 콘솔에 남긴다.
+ */
+export class GalleryValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "GalleryValidationError";
+  }
+}
+
+export interface AuthorInfo {
+  id: string;
+  creator_name: string;
+  display_name: string | null;
+  minecraft_uuid: string | null;
+  minecraft_username: string | null;
+  minecraft_nick: string | null;
+  avatar_url: string | null;
+}
+
+export interface CreatePostInput {
+  author: AuthorInfo;
+  ext: GalleryExt;
+  fileBuf: Buffer;
+  coverBuf?: Buffer | null; // 업로드 표지(.schem 필수, .bp 는 올리면 내장 썸네일 대신 이걸 쓴다)
+  coverRotate?: number; // 표지 회전각(0/90/180/270) — 주로 .bp 내장 썸네일 방향 교정
+  imageBufs?: Buffer[]; // 추가 사진(표지 외 스크린샷) 원본 — 최대 GALLERY_MAX_IMAGES 장
+  title: string;
+  description?: string | null;
+  tags?: string[];
+  price?: number; // 판매가(코인). 0/미지정 = 무료. >0 = 유료(구매 후 다운로드).
+  origin: string; // Discord/링크용 절대 오리진(https://{author}.craftopia.work)
+}
+
+/**
+ * 회전 적용 — sharp 는 flip/rotate 를 한 파이프라인에 섞으면 적용 순서가 내부 규칙에 좌우된다(문서상 rotate 가 flip 보다
+ * 먼저/나중인지 버전마다 헷갈림). 그래서 다 구운 결과 버퍼에 별도 패스로 돌려 순서 모호성을 없앤다.
+ * .bp 표지는 extractBpCover 가 이미 flip() 으로 상하 보정을 마친 상태 → 여기서의 회전은 "보정된 그림"을 돌리는 것.
+ */
+async function applyRotate(webp: Buffer, rotate: number): Promise<Buffer> {
+  const deg = normalizeCoverRotate(rotate);
+  if (!deg) return webp;
+  return await sharp(webp, { failOn: "none" }).rotate(deg).webp({ quality: 90 }).toBuffer();
+}
+
+/**
+ * 표지 webp 결정.
+ *  - .bp: 기본은 Axiom 내장 표지(인게임 Blueprint Browser 썸네일). 작성자가 표지 이미지를 직접 올리면 그것이 우선한다.
+ *  - .schem: 내장 미리보기가 없으므로 업로드 이미지 필수.
+ *  - rotate: 구운 표지를 0/90/180/270 회전(내장 썸네일이 눕거나 뒤집혀 나올 때 작성자가 바로잡는다).
+ */
+async function buildCoverWebp(ext: GalleryExt, fileBuf: Buffer | null, coverBuf?: Buffer | null, rotate = 0): Promise<Buffer | null> {
+  if (coverBuf && coverBuf.length) {
+    // 업로드 이미지(.schem 필수 / .bp 는 선택 override) → 480 정사각 webp 로 정규화 + 화질 낮춤(품질 62) → 고해상도 원본도 가볍게 통과.
+    // sharp 실패면 throw(잘못된 이미지).
+    const webp = await sharp(coverBuf, { failOn: "none" }).resize(480, 480, { fit: "cover" }).webp({ quality: 62 }).toBuffer();
+    return await applyRotate(webp, rotate);
+  }
+  if (ext === ".bp" && fileBuf) {
+    const c = await extractBpCover(fileBuf, 512); // Axiom 클립보드 표지
+    if (c) return await applyRotate(c.webp, rotate);
+    // 내장 썸네일이 없는 구버전 .bp 는 표지 없음(업로드 표지가 있었다면 위에서 이미 처리됐다).
+  }
+  return null;
+}
+
+/**
+ * 추가 사진 1장 굽기 — 긴 변 1280px 이내로 축소(원본보다 키우지 않음) + webp(품질 72).
+ * 표지와 달리 정사각 크롭을 하지 않는다 — 스크린샷 구도를 그대로 보존.
+ */
+async function buildImageWebp(buf: Buffer): Promise<Buffer> {
+  return await sharp(buf, { failOn: "none" })
+    .resize(1280, 1280, { fit: "inside", withoutEnlargement: true })
+    .webp({ quality: 72 })
+    .toBuffer();
+}
+
+/** 추가 사진 여러 장 굽기 — 한 장이라도 실패하면 GalleryValidationError(사용자 안내). */
+async function buildImageWebps(bufs: Buffer[] | undefined): Promise<Buffer[]> {
+  const list = (bufs || []).filter((b) => b && b.length).slice(0, GALLERY_MAX_IMAGES);
+  if (!list.length) return [];
+  try {
+    return await Promise.all(list.map((b) => buildImageWebp(b)));
+  } catch {
+    throw new GalleryValidationError("사진을 처리할 수 없습니다. PNG/JPG/WebP 이미지를 올려주세요.");
+  }
+}
+
+/**
+ * Discord 게시글에 원본 .bp/.schem 을 직접 첨부해도 되는지.
+ *  - 유료글 제외: 채널에 붙는 순간 누구나 받을 수 있어 구매 게이트(canAccessBlueprint)가 통째로 무의미해진다.
+ *  - published 아닌 글 제외: 신고 자동숨김/제거 대기 중인 격리 콘텐츠를 Discord 로 흘리지 않는다.
+ *  - Discord 첨부 상한 초과 제외: 갤러리 업로드 상한(25MB)이 더 커서 이 구간이 실제로 존재한다 → 임베드가 웹 링크로 안내.
+ *    ⚠ 표지(webp)가 같은 메시지에 함께 올라가므로 상한은 둘의 **합**으로 본다. 초과하면 첨부만 실패하는 게 아니라
+ *    웹훅 게시 자체가 거부돼 갤러리 알림이 통째로 사라진다(표지는 6~90KB라 상한 바로 아래 구간에서만 갈린다).
+ */
+function canAttachToDiscord(price: number, status: string, bytes: number, coverBytes = 0): boolean {
+  return price <= 0 && status === "published" && bytes > 0 && bytes + coverBytes <= DISCORD_ATTACH_MAX_BYTES;
+}
+
+/** 첨부용 원본을 갤러리 스토리지에서 읽는다. 없거나 못 읽으면 null(첨부 없이 링크 안내로 폴백). */
+async function readAttachable(postId: string, ext: GalleryExt, title: string): Promise<BlueprintFileAttachment | null> {
+  const abs = galleryFileAbs(postId, ext);
+  const buf = abs ? await fs.readFile(/* turbopackIgnore: true */ abs).catch(() => null) : null;
+  return buf && buf.length ? { buf, name: attachmentFileName(title, ext) } : null;
+}
+
+/**
+ * 새 갤러리 게시물 생성: 검증 → DB row → 파일/표지 저장 → 게시 적립(1회) → 활동로그 → Discord 웹훅.
+ * 실패 시 부분 생성물(파일·row)을 정리하고 throw. 적립/웹훅 실패는 게시를 막지 않는다(best-effort).
+ */
+export async function createBlueprintPost(input: CreatePostInput): Promise<{ id: string }> {
+  const { author, ext, fileBuf } = input;
+  if (!fileBuf?.length) throw new GalleryValidationError("파일이 비어 있습니다.");
+  if (fileBuf.length > GALLERY_MAX_FILE_BYTES) {
+    throw new GalleryValidationError(`파일이 너무 큽니다. (최대 ${Math.floor(GALLERY_MAX_FILE_BYTES / 1024 / 1024)}MB)`);
+  }
+  // 매직바이트 검증(.bp=Axiom, .schem=gzip) — 위장 파일 차단.
+  if (!hasValidMagic(`blueprint${ext}`, fileBuf)) {
+    throw new GalleryValidationError("올바른 블루프린트(.bp) / 스키매틱(.schem) 파일이 아닙니다.");
+  }
+
+  // 하루(KST 자정 리셋) 공유 상한 — 갤러리·디스코드 웹훅 스팸 방지. 표지 처리/DB 쓰기 전에 선검사(비싼 sharp 절약).
+  // CreatorLog(blueprint_share) 기준이라 게시물을 지워도 카운트가 유지 → 삭제 후 재공유로 우회 불가.
+  const cfg = await getGalleryConfig();
+  if (cfg.dailyShareLimit > 0 && (await countTodayShares(author.creator_name)) >= cfg.dailyShareLimit) {
+    throw new GalleryValidationError(`오늘 블루프린트 공유 한도(${cfg.dailyShareLimit}개)를 모두 사용했습니다. 자정이 지나면 다시 공유할 수 있습니다.`);
+  }
+
+  // 제목은 코인 지급 reason 으로 인게임 채팅 알림에 들어갈 수 있어 §(색/포맷 코드)·제어문자(개행 등)를 제거한다
+  // — 판매/보상 알림을 받는 다른 유저의 채팅에 위조된 '서버 공지' 등을 주입(소셜엔지니어링)하지 못하게.
+  const title = (input.title || "").trim().replace(/[§ -]/g, "");
+  if (title.length < 1 || title.length > 80) throw new GalleryValidationError("제목은 1~80자로 입력해주세요.");
+  const description = ((input.description || "").trim().slice(0, 2000)) || null;
+  const tags = (input.tags || []).map((t) => t.trim().replace(/[#,]/g, "")).filter(Boolean).slice(0, 8);
+
+  // 판매가(코인) — 0=무료(현행 무료 다운로드+마일스톤), >0=유료(구매 후 다운로드). 정수·상한 검증.
+  const eco = await getEconomyConfig();
+  const price = Math.floor(Number(input.price) || 0);
+  if (!Number.isFinite(price) || price < 0) throw new GalleryValidationError("판매가가 올바르지 않습니다.");
+  // 수수료 반올림으로 판매수익 0 되는 극단값 방지(임계값은 클라 업로드 모달과 공유).
+  if (price > 0 && price < BLUEPRINT_MIN_PAID_PRICE) {
+    throw new GalleryValidationError(`유료로 판매하려면 판매가를 최소 ${BLUEPRINT_MIN_PAID_PRICE}코인 이상으로 설정해주세요.`);
+  }
+  if (price > eco.blueprintPriceMax) {
+    throw new GalleryValidationError(`판매가는 최대 ${eco.blueprintPriceMax.toLocaleString()} 코인까지 설정할 수 있습니다.`);
+  }
+
+  const coverRotate = normalizeCoverRotate(input.coverRotate);
+  let coverWebp: Buffer | null = null;
+  try {
+    coverWebp = await buildCoverWebp(ext, fileBuf, input.coverBuf, coverRotate);
+  } catch {
+    throw new GalleryValidationError("표지 이미지를 처리할 수 없습니다. PNG/JPG/WebP 이미지를 올려주세요.");
+  }
+  if (ext === ".schem" && !coverWebp) {
+    throw new GalleryValidationError(".schem 은 내장 미리보기가 없어 표지 이미지를 직접 올려야 합니다.");
+  }
+  const imageWebps = await buildImageWebps(input.imageBufs); // 추가 사진(선택) — 실패는 GalleryValidationError
+
+  // id 확보를 위해 row 먼저 생성 → 파일 경로에 id 사용 → 경로 채워 업데이트.
+  const post = await prisma.blueprintPost.create({
+    data: {
+      author_id: author.id,
+      title,
+      description,
+      ext,
+      file_path: "",
+      file_bytes: fileBuf.length,
+      tags: tags.length ? JSON.stringify(tags) : null,
+      price,
+      cover_rotate: coverRotate,
+      status: "published",
+    },
+    select: { id: true },
+  });
+
+  try {
+    await saveGalleryFile(post.id, ext, fileBuf);
+    if (coverWebp) await saveGalleryCover(post.id, coverWebp);
+    // 추가 사진은 1..n 인덱스로 저장(파일명 <id>-N.webp) — DB 에는 public URL 배열로 순서 그대로 기록.
+    const imageUrls: string[] = [];
+    for (let i = 0; i < imageWebps.length; i++) {
+      await saveGalleryImage(post.id, i + 1, imageWebps[i]);
+      imageUrls.push(imagePublicUrl(post.id, i + 1));
+    }
+    await prisma.blueprintPost.update({
+      where: { id: post.id },
+      data: {
+        file_path: `${post.id}/blueprint${ext}`,
+        ...(coverWebp ? { cover_path: coverPublicUrl(post.id) } : {}),
+        ...(imageUrls.length ? { images: JSON.stringify(imageUrls) } : {}),
+      },
+    });
+  } catch (e) {
+    // 저장 실패 → row 롤백 + 부분 파일 정리.
+    await prisma.blueprintPost.delete({ where: { id: post.id } }).catch(() => {});
+    await deleteGalleryFiles(post.id);
+    throw e instanceof Error ? e : new Error(String(e));
+  }
+
+  await prisma.creatorLog
+    .create({ data: { creator_name: author.creator_name, action: "blueprint_share", target_id: post.id, details: ext } })
+    .catch(() => {});
+
+  // 게시(포스트 작성) 보상 — 어드민 설정(forumPostCoin). 전시관·자료공간(네이티브 포럼)과 동일한 게시 보상 코어를 공유한다.
+  //  파밍 방지: 게시물당 1회(post.id 키) + 유저 하루 보상 상한(forumPostDailyMax) + 위의 하루 공유 상한(dailyShareLimit).
+  //  삭제 후 재업로드는 새 post.id 라 새 행이 되지만 두 하루 상한이 반복 파밍을 억제한다. (기존 다운로드/반응 마일스톤 보상은 그대로 유지.)
+  try {
+    await rewardForumPost({ messageId: post.id, channelId: "blueprint", authorProfileId: author.id, authorUuid: author.minecraft_uuid, title });
+  } catch {
+    /* best-effort — 게시 보상 실패가 업로드를 막지 않음 */
+  }
+
+  // Discord 웹훅(best-effort) — 메시지 id 저장.
+  try {
+    // 작성자 얼굴 = 마크 머리(minotar, 공개 URL → Discord 직접 fetch). 마크 없으면 웹 아바타(절대 URL) 폴백.
+    const faceUrl = author.minecraft_uuid
+      ? `https://minotar.net/helm/${author.minecraft_uuid.replace(/-/g, "")}/64.png`
+      : author.avatar_url
+        ? author.avatar_url.startsWith("http")
+          ? author.avatar_url
+          : `${input.origin}${author.avatar_url}`
+        : null;
+    const d = await postBlueprintShare({
+      origin: input.origin,
+      postId: post.id,
+      title,
+      description,
+      ext,
+      fileBytes: fileBuf.length,
+      authorName: author.minecraft_nick || author.minecraft_username || author.display_name || author.creator_name,
+      faceUrl,
+      coverWebp, // 표지를 첨부로 직접 업로드 → localhost 에서도 표시
+      blueprintFile: canAttachToDiscord(price, "published", fileBuf.length, coverWebp?.length ?? 0)
+        ? { buf: fileBuf, name: attachmentFileName(title, ext) }
+        : null,
+      tags,
+      price, // 디스코드 게시글에 판매금액 표기
+    });
+    if (d.ok && d.messageId) {
+      await prisma.blueprintPost.update({ where: { id: post.id }, data: { discord_message_id: d.messageId } }).catch(() => {});
+    }
+  } catch {
+    /* ignore */
+  }
+
+  return { id: post.id };
+}
+
+// ---------------------------------------------------------------------------
+//  게시물 수정(작성자 · 스태프)
+// ---------------------------------------------------------------------------
+
+export interface UpdatePostInput {
+  postId: string;
+  editor: { id: string; creator_name: string; isStaff: boolean };
+  title: string;
+  description?: string | null;
+  tags?: string[];
+  price?: number; // 판매가(코인). 변경 시 마일스톤 고수위를 소진해 소급 지급을 막는다(아래 주석).
+  coverBuf?: Buffer | null; // 새 표지 이미지(있으면 교체)
+  coverBpBuf?: Buffer | null; // 표지 추출 전용 .bp — 내장 썸네일만 뽑아 쓰고 파일은 버린다(아래 주석)
+  coverRotate?: number; // 표지 회전각(0/90/180/270)
+  resetCover?: boolean; // .bp 전용 — 직접 올린 표지를 버리고 저장된 원본 .bp 의 내장 표지로 되돌리기
+  keepImages?: string[]; // 유지할 기존 사진 public URL(이 순서가 최종 순서의 앞부분)
+  imageBufs?: Buffer[]; // 새로 추가할 사진 원본
+  origin: string; // Discord 임베드 링크용 절대 오리진
+}
+
+/**
+ * 갤러리 게시물 수정 — 원본 .bp/.schem 파일은 그대로 두고 메타(제목·설명·태그·판매가)와 사진(표지·추가 사진)만 갱신한다.
+ * 파일 자체 교체는 지원하지 않는다(다운로드한 사람이 받은 것과 다른 물건으로 바꿔치기하는 것을 막기 위함 — 바꾸려면 새로 게시).
+ * 수정 권한은 작성자 본인 또는 스태프. 하루 공유 상한/게시 보상은 신규 게시에만 적용되므로 여기서는 건드리지 않는다.
+ */
+export async function updateBlueprintPost(input: UpdatePostInput): Promise<{ id: string }> {
+  const post = await prisma.blueprintPost.findUnique({
+    where: { id: input.postId },
+    select: {
+      id: true, author_id: true, ext: true, title: true, price: true, status: true, file_bytes: true,
+      cover_path: true, cover_rotate: true, download_count: true, milestones_paid: true, download_bonus_paid: true,
+      discord_message_id: true,
+      author: { select: { creator_name: true, display_name: true, minecraft_uuid: true, minecraft_username: true, minecraft_nick: true, avatar_url: true } },
+    },
+  });
+  if (!post) throw new GalleryValidationError("게시물을 찾을 수 없습니다.");
+  const isAuthor = post.author_id === input.editor.id;
+  if (!isAuthor && !input.editor.isStaff) throw new GalleryValidationError("수정 권한이 없습니다.");
+
+  // ── 메타 검증(신규 게시와 동일 규칙) ──
+  //  제목의 §(색/포맷 코드)·제어문자 제거 이유는 createBlueprintPost 주석 참고(코인 알림 채팅 주입 방지).
+  const title = (input.title || "").trim().replace(/[§ -]/g, "");
+  if (title.length < 1 || title.length > 80) throw new GalleryValidationError("제목은 1~80자로 입력해주세요.");
+  const description = ((input.description || "").trim().slice(0, 2000)) || null;
+  const tags = (input.tags || []).map((t) => t.trim().replace(/[#,]/g, "")).filter(Boolean).slice(0, 8);
+
+  const eco = await getEconomyConfig();
+  const price = Math.floor(Number(input.price) || 0);
+  if (!Number.isFinite(price) || price < 0) throw new GalleryValidationError("판매가가 올바르지 않습니다.");
+  if (price > 0 && price < BLUEPRINT_MIN_PAID_PRICE) {
+    throw new GalleryValidationError(`유료로 판매하려면 판매가를 최소 ${BLUEPRINT_MIN_PAID_PRICE}코인 이상으로 설정해주세요.`);
+  }
+  if (price > eco.blueprintPriceMax) {
+    throw new GalleryValidationError(`판매가는 최대 ${eco.blueprintPriceMax.toLocaleString()} 코인까지 설정할 수 있습니다.`);
+  }
+
+  const ext = (post.ext === ".bp" ? ".bp" : ".schem") as GalleryExt;
+  const newRotate = normalizeCoverRotate(input.coverRotate ?? post.cover_rotate);
+  const oldRotate = normalizeCoverRotate(post.cover_rotate);
+
+  // ── 표지 재-굽기 ──
+  //  1) 새 이미지 업로드 → 그 이미지로 교체(절대 회전 적용)
+  //  2) 표지용 .bp 업로드 → 그 파일의 내장 썸네일만 뽑아 표지로 쓰고 .bp 자체는 버린다
+  //  3) .bp '내장 표지로 되돌리기' → 저장된 원본 .bp 에서 다시 추출
+  //  4) 회전만 바뀜 → 현재 표지 파일에 '차이각'만 돌려 적용(원본 업로드 이미지를 보관하지 않으므로 델타가 유일한 무손실 경로)
+  //
+  //  (2)가 "건물을 돌린 표지"의 정답 경로다: 블록 데이터를 웹에서 다시 렌더링하는 대신, 인게임에서 각도를 다시 잡아
+  //  저장한 .bp 를 받아 Axiom 이 이미 구워둔 텍스처 렌더를 그대로 쓴다. 원본 스냅샷(file_path)은 손대지 않으므로
+  //  이미 받아간 사람과 파일이 달라지는 일도 없다.
+  let coverWebp: Buffer | null = null;
+  try {
+    if (input.coverBuf && input.coverBuf.length) {
+      coverWebp = await buildCoverWebp(ext, null, input.coverBuf, newRotate);
+    } else if (input.coverBpBuf && input.coverBpBuf.length) {
+      if (!hasValidMagic("blueprint.bp", input.coverBpBuf)) {
+        throw new GalleryValidationError("올바른 Axiom 블루프린트(.bp) 파일이 아닙니다.");
+      }
+      coverWebp = await buildCoverWebp(".bp", input.coverBpBuf, null, newRotate);
+      if (!coverWebp) {
+        throw new GalleryValidationError("이 .bp 에는 내장 표지가 없습니다. Axiom 에서 표지 각도를 잡아 다시 저장한 파일을 올려주세요.");
+      }
+    } else if (input.resetCover && ext === ".bp") {
+      const abs = galleryFileAbs(post.id, ext);
+      const src = abs ? await fs.readFile(/* turbopackIgnore: true */ abs).catch(() => null) : null;
+      if (src) coverWebp = await buildCoverWebp(ext, src, null, newRotate);
+      if (!coverWebp) throw new GalleryValidationError("이 블루프린트에는 내장 표지가 없어 되돌릴 수 없습니다. 표지 이미지를 직접 올려주세요.");
+    } else if (newRotate !== oldRotate && post.cover_path) {
+      const abs = coverFileAbs(post.id);
+      const cur = abs ? await fs.readFile(/* turbopackIgnore: true */ abs).catch(() => null) : null;
+      if (cur) coverWebp = await applyRotate(cur, (newRotate - oldRotate + 360) % 360);
+    }
+  } catch (e) {
+    if (e instanceof GalleryValidationError) throw e;
+    throw new GalleryValidationError("표지 이미지를 처리할 수 없습니다. PNG/JPG/WebP 이미지를 올려주세요.");
+  }
+
+  // ── 추가 사진: 유지 목록(순서 보존) + 새 사진, 최대 GALLERY_MAX_IMAGES ──
+  const onDisk = await listImageIndexes(post.id);
+  const keep: number[] = [];
+  for (const url of input.keepImages || []) {
+    const n = parseImageUrl(post.id, url);
+    if (n !== null && onDisk.includes(n) && !keep.includes(n)) keep.push(n); // 남의 게시물 URL·유령 파일은 무시
+  }
+  const newImages = await buildImageWebps(input.imageBufs);
+  if (keep.length + newImages.length > GALLERY_MAX_IMAGES) {
+    throw new GalleryValidationError(`사진은 최대 ${GALLERY_MAX_IMAGES}장까지 첨부할 수 있습니다.`);
+  }
+
+  // 표지 먼저 저장(실패하면 아래 사진/DB 를 건드리지 않는다).
+  if (coverWebp) await saveGalleryCover(post.id, coverWebp);
+
+  // 새 사진은 기존 파일과 겹치지 않는 인덱스부터 채운다(유지 파일은 재-인코딩 없이 그대로 둔다).
+  let next = Math.max(0, ...onDisk, ...keep) + 1;
+  const imageUrls = keep.map((n) => imagePublicUrl(post.id, n));
+  for (const webp of newImages) {
+    await saveGalleryImage(post.id, next, webp);
+    imageUrls.push(imagePublicUrl(post.id, next));
+    next++;
+  }
+
+  // 판매가가 바뀌면 마일스톤 고수위를 현재 다운로드 수까지 끌어올린다.
+  //  유료 구간에서는 download_count 가 '판매 건수'로만 오르고 마일스톤(paid)은 멈춰 있다. 그대로 무료로 내리면 그다음
+  //  무료 다운로드 1회가 그동안 쌓인 구간을 통째로 소급 지급해버린다(활동보상 step 소급지급 사고와 같은 형태).
+  //  고수위를 미리 소진해 두면 앞으로의 증가분만 지급된다. 값은 max 로만 올려 되돌아가지 않게 한다.
+  const priceChanged = price !== post.price;
+  let burn: { milestones_paid: number; download_bonus_paid: number } | null = null;
+  if (priceChanged) {
+    const cfg = await getGalleryConfig();
+    burn = {
+      milestones_paid: Math.max(post.milestones_paid, Math.floor(post.download_count / Math.max(1, cfg.milestoneStep))),
+      download_bonus_paid: Math.max(post.download_bonus_paid, Math.floor(post.download_count / Math.max(1, cfg.downloadBonusStep))),
+    };
+  }
+
+  await prisma.blueprintPost.update({
+    where: { id: post.id },
+    data: {
+      title,
+      description,
+      tags: tags.length ? JSON.stringify(tags) : null,
+      price,
+      cover_rotate: newRotate,
+      images: imageUrls.length ? JSON.stringify(imageUrls) : null,
+      ...(coverWebp ? { cover_path: coverPublicUrl(post.id) } : {}),
+      ...(burn || {}),
+    },
+  });
+
+  // DB 확정 후 고아 사진 파일 정리(먼저 지웠다가 DB 업데이트가 실패하면 깨진 링크가 남는다).
+  for (const n of onDisk) if (!keep.includes(n)) await deleteGalleryImage(post.id, n);
+
+  await prisma.creatorLog
+    .create({
+      data: {
+        creator_name: input.editor.creator_name,
+        action: "blueprint_edit",
+        target_id: post.id,
+        details: [!isAuthor ? "staff" : "", priceChanged ? `price:${post.price}→${price}` : ""].filter(Boolean).join(" "),
+      },
+    })
+    .catch(() => {});
+
+  // Discord 포럼 게시글도 갱신(best-effort) — 제목/설명/가격/태그가 어긋난 채 남지 않게. 표지가 바뀌었으면 첨부도 교체.
+  try {
+    const author = post.author;
+    const faceUrl = author.minecraft_uuid
+      ? `https://minotar.net/helm/${author.minecraft_uuid.replace(/-/g, "")}/64.png`
+      : author.avatar_url
+        ? author.avatar_url.startsWith("http") ? author.avatar_url : `${input.origin}${author.avatar_url}`
+        : null;
+    // 첨부(표지·원본)는 항상 다시 맞춘다 — 무료→유료로 바꾸면 이미 붙어 있던 원본을 떼야 하고(구매 게이트 복구),
+    // 반대로 유료→무료면 붙여야 한다. ⚠ attachments 를 명시하는 순간 기존 첨부가 통째로 대체되므로 표지가 안 바뀌었어도
+    // 디스크에서 읽어 함께 올린다(안 그러면 표지가 사라진다).
+    const coverAbs = coverFileAbs(post.id);
+    const coverForAttach =
+      coverWebp ??
+      (post.cover_path && coverAbs ? await fs.readFile(/* turbopackIgnore: true */ coverAbs).catch(() => null) : null);
+    const blueprintFile = canAttachToDiscord(price, post.status, post.file_bytes, coverForAttach?.length ?? 0)
+      ? await readAttachable(post.id, ext, title)
+      : null;
+
+    await editBlueprintShare(
+      post.discord_message_id,
+      {
+        origin: input.origin,
+        postId: post.id,
+        title,
+        description,
+        ext,
+        fileBytes: post.file_bytes,
+        authorName: author.minecraft_nick || author.minecraft_username || author.display_name || author.creator_name,
+        faceUrl,
+        coverWebp: coverForAttach,
+        blueprintFile,
+        tags,
+        price,
+      },
+      true // 첨부 통째 교체
+    );
+  } catch {
+    /* ignore */
+  }
+
+  return { id: post.id };
+}
+
+/**
+ * 게시물 상태(공개/숨김)가 바뀐 뒤 Discord 게시글의 첨부를 현재 상태에 다시 맞춘다. best-effort.
+ * 숨김(신고 누적 자동숨김·스태프 숨김)으로 넘어간 글은 붙어 있던 원본을 떼어내 — 웹은 격리해놓고 Discord 에서는
+ * 계속 받아가는 구멍을 막는다 — 다시 공개되면 도로 붙인다. 임베드까지 다시 보내는 이유는 editBlueprintShare 주석 참고.
+ */
+export async function syncBlueprintShareAttachments(postId: string): Promise<void> {
+  const post = await prisma.blueprintPost.findUnique({
+    where: { id: postId },
+    select: {
+      id: true, title: true, description: true, ext: true, price: true, status: true, file_bytes: true,
+      tags: true, cover_path: true, discord_message_id: true,
+      author: { select: { creator_name: true, display_name: true, minecraft_uuid: true, minecraft_username: true, minecraft_nick: true, avatar_url: true } },
+    },
+  });
+  if (!post?.discord_message_id) return;
+
+  const ext = (post.ext === ".bp" ? ".bp" : ".schem") as GalleryExt;
+  const coverAbs = coverFileAbs(post.id);
+  const coverWebp =
+    post.cover_path && coverAbs ? await fs.readFile(/* turbopackIgnore: true */ coverAbs).catch(() => null) : null;
+  const blueprintFile = canAttachToDiscord(post.price, post.status, post.file_bytes, coverWebp?.length ?? 0)
+    ? await readAttachable(post.id, ext, post.title)
+    : null;
+
+  // 모더레이션 경로엔 요청(request)이 없어 오리진을 직접 만든다 — 업로드 때와 같은 작성자 서브도메인.
+  const origin = `https://${post.author.creator_name}.${process.env.PUBLIC_BASE_DOMAIN || "craftopia.work"}`;
+  // 얼굴 규칙은 게시/수정 경로와 동일(마크 머리 → 웹 아바타 → 없음) — 여기서만 달라지면 숨김/공개 한 번에 임베드 아이콘이 사라진다.
+  const faceUrl = post.author.minecraft_uuid
+    ? `https://minotar.net/helm/${post.author.minecraft_uuid.replace(/-/g, "")}/64.png`
+    : post.author.avatar_url
+      ? post.author.avatar_url.startsWith("http")
+        ? post.author.avatar_url
+        : `${origin}${post.author.avatar_url}`
+      : null;
+  let tags: string[] = [];
+  try {
+    const arr = post.tags ? JSON.parse(post.tags) : [];
+    tags = Array.isArray(arr) ? arr.filter((t) => typeof t === "string").slice(0, 8) : [];
+  } catch {
+    /* 태그 없음 취급 */
+  }
+
+  await editBlueprintShare(
+    post.discord_message_id,
+    {
+      origin,
+      postId: post.id,
+      title: post.title,
+      description: post.description,
+      ext,
+      fileBytes: post.file_bytes,
+      authorName: post.author.minecraft_nick || post.author.minecraft_username || post.author.display_name || post.author.creator_name,
+      faceUrl,
+      coverWebp,
+      blueprintFile,
+      tags,
+      price: post.price,
+    },
+    true // 첨부 통째 교체(=숨김이면 제거)
+  );
+}
+
+/**
+ * 고유 다운로드 기록 + 다운로드 마일스톤 보상. (게시물, 유저) 1행이라 재다운로드는 무시(중복 카운트/보상 없음).
+ * 본인(작성자) 다운로드는 행만 남기고 카운트/보상에서 제외. 마일스톤은 conditional update 로 중복 지급 방지.
+ */
+export async function recordDownloadAndReward(postId: string, downloaderId: string): Promise<void> {
+  try {
+    await prisma.blueprintDownload.create({ data: { post_id: postId, profile_id: downloaderId } });
+  } catch {
+    return; // unique 제약 → 이미 카운트된 유저
+  }
+  const post = await prisma.blueprintPost.findUnique({ where: { id: postId }, select: { author_id: true, title: true } });
+  if (!post) return;
+  if (post.author_id === downloaderId) return; // 본인 다운로드는 카운트/보상 제외
+
+  const cfg = await getGalleryConfig();
+  const updated = await prisma.blueprintPost.update({
+    where: { id: postId },
+    data: { download_count: { increment: 1 } },
+    select: { download_count: true },
+  });
+  const count = updated.download_count;
+  // 2트랙: 기본(개당=step1) + 보너스(N회 누적)를 각자의 고수위(paid) 컬럼으로 독립 게이트.
+  const base = await computeMilestoneCoins(count, cfg.milestoneStep, cfg.milestoneCoin, (m) =>
+    prisma.blueprintPost.updateMany({ where: { id: postId, milestones_paid: { lt: m } }, data: { milestones_paid: m } }).then((r) => r.count),
+  );
+  const bonus = await computeMilestoneCoins(count, cfg.downloadBonusStep, cfg.downloadBonusCoin, (m) =>
+    prisma.blueprintPost.updateMany({ where: { id: postId, download_bonus_paid: { lt: m } }, data: { download_bonus_paid: m } }).then((r) => r.count),
+  );
+  if (base <= 0 && bonus <= 0) return;
+
+  const author = await prisma.profile.findUnique({ where: { id: post.author_id }, select: { minecraft_uuid: true } });
+  if (!author?.minecraft_uuid) return;
+  // 기본(개당)은 조용히 적립(매 다운로드 알림 스팸 방지). 보너스(N회 누적)에서만 알림.
+  if (base > 0) {
+    await deliverCoins({ profileId: post.author_id, minecraftUuid: author.minecraft_uuid, amount: base, source: "blueprint_download", reason: post.title });
+  }
+  if (bonus > 0) {
+    const { awarded } = await deliverCoins({ profileId: post.author_id, minecraftUuid: author.minecraft_uuid, amount: bonus, source: "blueprint_download_bonus", reason: post.title });
+    if (awarded > 0) {
+      await prisma.notification
+        .create({
+          data: {
+            recipient_id: post.author_id,
+            sender_name: "system",
+            category: "coin",
+            title: "블루프린트 다운로드 보너스",
+            body: `'${post.title}' 이(가) 누적 ${count}회 다운로드되어 보너스 ${awarded} 코인을 받았습니다.`,
+            meta: JSON.stringify({ coin: awarded }),
+          },
+        })
+        .catch(() => {});
+    }
+  }
+}
+
+/**
+ * 디스코드 👍 반응 기록 + 반응 마일스톤 보상. 봇이 add/remove 이벤트를 웹훅으로 전달 → 이 함수 호출.
+ * 반응자 정책(완전 개방): 디스코드 서버가 연락처 인증 유저만 입장 가능해 부계정 파밍이 서버 레벨에서
+ * 차단되므로, 미연동 유저 반응도 카운트/지급 대상으로 인정한다. 남은 파밍 방지 장치:
+ *  - 작성자 본인(연동 계정) 반응 제외.
+ *  - (게시물, 디스코드유저) unique 원장 → 뗐다 재-반응해도 재지급 없음(Discord 도 유저당 같은 이모지 1회만 허용).
+ *  - 마일스톤은 conditional update 로 중복 지급 방지. 반응 취소(added=false)는 카운트만 감소(코인 회수 없음).
+ *  - deliverCoins 의 일일 유입 상한.
+ */
+export async function recordReactionAndReward(messageId: string, discordUserId: string, added: boolean): Promise<void> {
+  if (!messageId || !discordUserId) return;
+  const post = await prisma.blueprintPost.findFirst({
+    where: { discord_message_id: messageId },
+    select: { id: true, author_id: true, title: true, status: true },
+  });
+  if (!post || post.status === "removed") return;
+
+  // 정책: 완전 개방 — 디스코드 서버가 연락처(전화) 인증 유저만 입장 가능하도록 설정돼 있어
+  // 일회용 부계정 파밍이 서버 레벨에서 차단된다. 따라서 미연동(웹 계정 없는) 디스코드 유저의 반응도
+  // 카운트/지급 대상으로 인정한다. 단 작성자 본인(연동 계정) 반응만 제외한다.
+  const reactor = await prisma.profile.findFirst({ where: { discord_id: discordUserId }, select: { id: true } });
+  if (reactor && reactor.id === post.author_id) return; // 작성자 본인(연동 계정) 반응 제외
+
+  if (!added) {
+    // 반응 취소 → 원장에서 제거 + 카운트 감소(코인 회수·마일스톤 되돌림 없음).
+    const del = await prisma.blueprintReaction.deleteMany({ where: { post_id: post.id, discord_user_id: discordUserId } });
+    if (del.count > 0) {
+      await prisma.blueprintPost.updateMany({ where: { id: post.id, reaction_count: { gt: 0 } }, data: { reaction_count: { decrement: 1 } } });
+    }
+    return;
+  }
+
+  // 신규 고유 반응.
+  try {
+    await prisma.blueprintReaction.create({ data: { post_id: post.id, discord_user_id: discordUserId } });
+  } catch {
+    return; // unique → 이미 카운트된 반응자
+  }
+  // 일일 퀘스트 활동 원장(지워지지 않음) — 취소→재반응으로 '오늘 활동'을 위조하는 걸 막는다(lib/questActivity).
+  await recordQuestActivity(reactor?.id, "reaction", blueprintRef(post.id));
+  const cfg = await getGalleryConfig();
+  const updated = await prisma.blueprintPost.update({
+    where: { id: post.id },
+    data: { reaction_count: { increment: 1 } },
+    select: { reaction_count: true },
+  });
+  const count = updated.reaction_count;
+  // 2트랙: 기본(개당=step1) + 보너스(N개 누적).
+  const base = await computeMilestoneCoins(count, cfg.reactionStep, cfg.reactionCoin, (m) =>
+    prisma.blueprintPost.updateMany({ where: { id: post.id, reaction_milestones_paid: { lt: m } }, data: { reaction_milestones_paid: m } }).then((r) => r.count),
+  );
+  const bonus = await computeMilestoneCoins(count, cfg.reactionBonusStep, cfg.reactionBonusCoin, (m) =>
+    prisma.blueprintPost.updateMany({ where: { id: post.id, reaction_bonus_paid: { lt: m } }, data: { reaction_bonus_paid: m } }).then((r) => r.count),
+  );
+  if (base <= 0 && bonus <= 0) return;
+
+  const author = await prisma.profile.findUnique({ where: { id: post.author_id }, select: { minecraft_uuid: true } });
+  if (!author?.minecraft_uuid) return;
+  if (base > 0) {
+    await deliverCoins({ profileId: post.author_id, minecraftUuid: author.minecraft_uuid, amount: base, source: "blueprint_reaction", reason: post.title });
+  }
+  if (bonus > 0) {
+    const { awarded } = await deliverCoins({ profileId: post.author_id, minecraftUuid: author.minecraft_uuid, amount: bonus, source: "blueprint_reaction_bonus", reason: post.title });
+    if (awarded > 0) {
+      await prisma.notification
+        .create({
+          data: {
+            recipient_id: post.author_id,
+            sender_name: "system",
+            category: "coin",
+            title: "블루프린트 반응 보너스",
+            body: `'${post.title}' 이(가) 누적 👍 ${count}개를 받아 보너스 ${awarded} 코인을 받았습니다.`,
+            meta: JSON.stringify({ coin: awarded }),
+          },
+        })
+        .catch(() => {});
+    }
+  }
+}

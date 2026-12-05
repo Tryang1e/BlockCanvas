@@ -1,7 +1,8 @@
 'use client'
 
 import React from 'react'
-import { motion } from 'framer-motion'
+import { motion, type Variants } from 'framer-motion'
+import { useHydrated } from '@/lib/client-state'
 import Image from 'next/image'
 import Tooltip from './Tooltip'
 
@@ -18,35 +19,22 @@ interface AvatarGroupProps {
 }
 
 export default function AvatarGroup({ items, className = '' }: AvatarGroupProps) {
-  const [hostDomain, setHostDomain] = React.useState('craftopia.work')
-  const [protocol, setProtocol] = React.useState('http:')
-
-  React.useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const host = window.location.host
-      setProtocol(window.location.protocol)
-      if (host.includes('localhost') || host.includes('127.0.0.1')) {
-        setHostDomain('localhost:3000')
-      } else {
-        const parts = host.split('.')
-        if (parts.length >= 3) {
-          setHostDomain(parts.slice(1).join('.'))
-        } else {
-          setHostDomain(host)
-        }
-      }
-    }
-  }, [])
+  const hydrated = useHydrated()
+  const host = hydrated ? window.location.host : 'craftopia.work'
+  const protocol = hydrated ? window.location.protocol : 'http:'
+  const parts = host.split('.')
+  const hostDomain = host.includes('localhost') || host.includes('127.0.0.1')
+    ? 'localhost:3000' : parts.length >= 3 ? parts.slice(1).join('.') : host
 
   if (!items || items.length === 0) return null
 
   // animate-ui의 Overlapping Spring Animation & Y-translate 효과 구현
-  const containerVariants: any = {
+  const containerVariants: Variants = {
     initial: {},
     hover: {}
   }
 
-  const avatarVariants: any = {
+  const avatarVariants: Variants = {
     initial: { y: 0, scale: 1 },
     hover: { 
       y: -10, 

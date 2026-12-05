@@ -59,13 +59,18 @@ export function sniffMimeType(buffer: Buffer): string | null {
   return null
 }
 
-export async function validateUploadedFile(file: File): Promise<{ success: boolean; error?: string; correctedExtension?: string }> {
+export const MAX_IMAGE_UPLOAD_BYTES = 50 * 1024 * 1024
+export const MAX_VIDEO_UPLOAD_BYTES = 1024 * 1024 * 1024
+
+type UploadValidation = { success: boolean; error?: string; correctedExtension?: string }
+
+export async function validateUploadedFile(file: File): Promise<UploadValidation> {
   if (!file) {
     return { success: false, error: '업로드할 파일이 비어있습니다.' }
   }
 
   // 1. MIME Sniffing via Buffer Magic Bytes (Anti-Spoofing) - Blazing Fast 12-byte Slice Sniffing!
-  let mimeType: string | null = null
+  let header: Buffer
   try {
     // We only need the first 12 bytes to identify PNG, JPG, GIF, WEBP, or MP4 headers.
     // Reading a slice prevents loading multi-gigabyte or multi-megabyte files into memory during validation!
@@ -78,13 +83,19 @@ export async function validateUploadedFile(file: File): Promise<{ success: boole
       sliceBuffer = fullBuffer.subarray(0, 12)
     }
 
-    mimeType = sniffMimeType(sliceBuffer)
+    header = sliceBuffer
   } catch (error) {
     console.error('[Upload Validator] Sniffing failed:', error)
     return { success: false, error: '파일 바이너리 검증 중 내부 서버 오류가 발생했습니다.' }
   }
 
-  const name = file.name.toLowerCase()
+  return validateUploadHeader(file.name, file.size, header)
+}
+
+/** The disk-streaming route validates the same signature without loading the whole file. */
+export function validateUploadHeader(filename: string, size: number, header: Buffer): UploadValidation {
+  const mimeType = sniffMimeType(header)
+  const name = filename.toLowerCase()
   let extension = name.split('.').pop() || ''
 
   const mimeToExtensionMap: Record<string, string> = {
@@ -110,8 +121,8 @@ export async function validateUploadedFile(file: File): Promise<{ success: boole
 
   // 4. File size limits
   const isVideo = extension === 'mp4'
-  const sizeLimit = isVideo ? 1024 * 1024 * 1024 : 50 * 1024 * 1024 // 1GB for video, 50MB for image
-  if (file.size > sizeLimit) {
+  const sizeLimit = isVideo ? MAX_VIDEO_UPLOAD_BYTES : MAX_IMAGE_UPLOAD_BYTES
+  if (size > sizeLimit) {
     return { success: false, error: isVideo ? '동영상 파일은 최대 1GB까지 업로드 가능합니다.' : '이미지 파일은 최대 50MB까지 업로드 가능합니다.' }
   }
 

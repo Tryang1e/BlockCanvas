@@ -1,9 +1,17 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { useRouter } from 'next/navigation'
+import { UserRound } from 'lucide-react'
 import { deleteProjectAdminAction, toggleProjectPublishAdminAction } from '@/app/actions/admin'
+import { useAdminUserModal } from '@/components/admin/AdminUserModal'
 import Image from 'next/image'
+import type { Project, Profile } from '@prisma/client'
+
+const cleanProjectTitle = (title: string) => {
+  if (!title) return ''
+  return title.replace(/\[\s*SIZE\s*:\s*[1-3]\s*(?:[xX]\s*[1-3])?\s*\]/gi, '').trim()
+}
 
 export default function AdminProjectTable({ 
   projects,
@@ -11,24 +19,26 @@ export default function AdminProjectTable({
   totalPages,
   totalCount,
   currentSearch,
-  currentStatus
-}: { 
-  projects: any[],
+  currentStatus,
+  canSuper
+}: {
+  projects: (Project & { creator: Pick<Profile, 'creator_name'> })[],
   currentPage: number,
   totalPages: number,
   totalCount: number,
   currentSearch: string,
-  currentStatus: string
+  currentStatus: string,
+  /** 영구삭제 버튼 노출 — 최종 관리자만(서버 deleteProjectAdminAction 은 requireSuperAdmin). */
+  canSuper: boolean
 }) {
   const router = useRouter()
+  const { open: openUser } = useAdminUserModal()
   const [loading, setLoading] = useState<string | null>(null)
-  
-  // Local state for search to avoid excessive routing on every keystroke
-  const [searchValue, setSearchValue] = useState(currentSearch)
 
-  useEffect(() => {
-    setSearchValue(currentSearch)
-  }, [currentSearch])
+  // Local state for search to avoid excessive routing on every keystroke
+  const [searchDraft, setSearchDraft] = useState({ source: currentSearch, value: currentSearch })
+  const searchValue = searchDraft.source === currentSearch ? searchDraft.value : currentSearch
+  const setSearchValue = (value: string) => setSearchDraft({ source: currentSearch, value })
 
   const [modalConfig, setModalConfig] = useState<{
     isOpen: boolean;
@@ -99,8 +109,8 @@ export default function AdminProjectTable({
         const res = await toggleProjectPublishAdminAction(id, !modalConfig.targetPublished)
         if (res?.error) alert(`오류: ${res.error}`)
       }
-    } catch (err: any) {
-      alert(`오류: ${err.message || '서버 통신 실패'}`)
+    } catch (err) {
+      alert(`오류: ${(err instanceof Error ? err.message : undefined) || '서버 통신 실패'}`)
     } finally {
       setLoading(null)
       closeModal()
@@ -156,7 +166,7 @@ export default function AdminProjectTable({
             </tr>
           </thead>
           <tbody className="divide-y divide-neutral-100 bg-white">
-            {projects && projects.map((project: any) => (
+            {projects && projects.map((project) => (
               <tr key={project.id} className="hover:bg-blue-50/40 transition-colors group">
                   <td className="px-6 py-5">
                     <div className="flex items-center gap-4">
@@ -174,7 +184,7 @@ export default function AdminProjectTable({
                         )}
                       </div>
                       <div className="flex flex-col justify-center">
-                        <div className="font-black text-neutral-900 text-sm line-clamp-1 mb-1">{project.title}</div>
+                        <div className="font-black text-neutral-900 text-sm line-clamp-1 mb-1">{cleanProjectTitle(project.title)}</div>
                         <div className="text-[11px] text-neutral-400 font-medium tracking-wide">
                           {(() => {
                             const d = new Date(project.created_at)
@@ -191,12 +201,22 @@ export default function AdminProjectTable({
                   </td>
                   <td className="px-6 py-5">
                     {project.creator?.creator_name ? (
-                      <button 
-                        onClick={() => applyFilters(project.creator.creator_name, 'all', 1)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-neutral-50 hover:bg-blue-50 rounded-md text-xs font-bold text-neutral-700 hover:text-blue-700 transition-colors text-left border border-neutral-100 hover:border-blue-200"
-                      >
-                        <span className="text-neutral-400 font-normal">@</span>{project.creator.creator_name}
-                      </button>
+                      <span className="inline-flex items-center gap-1">
+                        <button
+                          onClick={() => applyFilters(project.creator.creator_name, 'all', 1)}
+                          title="이 크리에이터로 필터"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-neutral-50 hover:bg-blue-50 rounded-md text-xs font-bold text-neutral-700 hover:text-blue-700 transition-colors text-left border border-neutral-100 hover:border-blue-200"
+                        >
+                          <span className="text-neutral-400 font-normal">@</span>{project.creator.creator_name}
+                        </button>
+                        <button
+                          onClick={() => openUser({ name: project.creator.creator_name })}
+                          title="회원 상세 보기"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-neutral-100 bg-neutral-50 text-neutral-400 transition-colors hover:bg-blue-50 hover:text-blue-600"
+                        >
+                          <UserRound className="h-3.5 w-3.5" />
+                        </button>
+                      </span>
                     ) : (
                       <div className="inline-flex items-center px-3 py-1.5 bg-neutral-50 rounded-md text-xs font-bold text-neutral-400 border border-neutral-100">
                         알수없음
@@ -214,19 +234,21 @@ export default function AdminProjectTable({
                   </td>
                   <td className="px-6 py-5 text-right space-x-2">
                     <button 
-                      onClick={() => openPublishModal(project.id, project.title, project.is_published)}
+                      onClick={() => openPublishModal(project.id, cleanProjectTitle(project.title), project.is_published)}
                       disabled={loading === project.id}
                       className="px-3 py-1.5 rounded bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold text-[11px] transition-colors disabled:opacity-50"
                     >
                       상태변경
                     </button>
-                    <button 
-                      onClick={() => openDeleteModal(project.id, project.title)}
-                      disabled={loading === project.id}
-                      className="px-3 py-1.5 rounded bg-red-50 hover:bg-red-100 text-red-600 font-bold text-[11px] transition-colors disabled:opacity-50"
-                    >
-                      삭제
-                    </button>
+                    {canSuper && (
+                      <button
+                        onClick={() => openDeleteModal(project.id, cleanProjectTitle(project.title))}
+                        disabled={loading === project.id}
+                        className="px-3 py-1.5 rounded bg-red-50 hover:bg-red-100 text-red-600 font-bold text-[11px] transition-colors disabled:opacity-50"
+                      >
+                        삭제
+                      </button>
+                    )}
                   </td>
               </tr>
             ))}

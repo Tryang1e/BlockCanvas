@@ -1,6 +1,7 @@
 import { promises as fs } from 'fs'
 import path from 'path'
 import { prisma } from '@/lib/prisma'
+import { logger } from '@/lib/logger'
 
 export async function deleteUserPhysicalFiles(profileId: string) {
   try {
@@ -61,22 +62,30 @@ export async function deleteUserPhysicalFiles(profileId: string) {
       }
     }
 
-    console.log(`[File Delete] Scanning finished. Found ${urlsToDelete.size} unique candidate URLs.`)
+    logger.debug(`[File Delete] Scanning finished. Found ${urlsToDelete.size} unique candidate URLs.`)
 
     // 5. Physically delete files
+    const uploadsRoot = path.join(process.cwd(), 'public', 'uploads')
     for (const url of urlsToDelete) {
       // Ensure the URL is a local upload and not a default avatar/banner or external URL
       if (url.startsWith('/uploads/') && !url.includes('default_avatar.png') && !url.includes('default_banner.png')) {
         // Map public URL to local public folder file path
         const relativePath = url.replace(/^\//, '') // remove leading slash
-        const absolutePath = path.join(process.cwd(), 'public', relativePath)
-        
+        const absolutePath = path.resolve(process.cwd(), 'public', relativePath)
+
+        // 경로 탐색(Path Traversal) 방지: 반드시 uploads 디렉터리 하위여야 한다.
+        // (예: '/uploads/../../dev.db' 같은 입력으로 DB 등 임의 파일이 삭제되는 것을 차단)
+        if (absolutePath !== uploadsRoot && !absolutePath.startsWith(uploadsRoot + path.sep)) {
+          console.warn(`[File Delete] Skipped path outside uploads directory: ${absolutePath}`)
+          continue
+        }
+
         try {
           // Check if file exists before deleting
           await fs.access(absolutePath)
           await fs.unlink(absolutePath)
-          console.log(`[File Delete] Successfully deleted physical file: ${absolutePath}`)
-        } catch (e) {
+          logger.debug(`[File Delete] Successfully deleted physical file: ${absolutePath}`)
+        } catch {
           // File might not exist or be inaccessible, just ignore
           console.warn(`[File Delete] File was not found or could not be accessed: ${absolutePath}`)
         }
@@ -84,6 +93,28 @@ export async function deleteUserPhysicalFiles(profileId: string) {
     }
   } catch (error) {
     console.error('[File Delete] Error during physical file deletion:', error)
+  }
+}
+
+/**
+ * 주어진 /uploads/ URL 목록의 물리 파일을 안전하게 삭제한다(경로 격리 + 기본 이미지 보호).
+ * 발행 시 본문에서 제거된 잉여 업로드를 정리하는 데 사용한다. 절대 throw 하지 않는다.
+ */
+export async function deleteUploadUrls(urls: string[]) {
+  const uploadsRoot = path.join(process.cwd(), 'public', 'uploads')
+  for (const url of urls) {
+    if (typeof url !== 'string' || !url.startsWith('/uploads/')) continue
+    if (url.includes('default_avatar.png') || url.includes('default_banner.png')) continue
+    const relativePath = url.replace(/^\//, '')
+    const absolutePath = path.resolve(process.cwd(), 'public', relativePath)
+    // 경로 탐색 방지: 반드시 uploads 디렉터리 하위만 삭제
+    if (absolutePath !== uploadsRoot && !absolutePath.startsWith(uploadsRoot + path.sep)) continue
+    try {
+      await fs.access(absolutePath)
+      await fs.unlink(absolutePath)
+    } catch {
+      // 파일이 없거나 접근 불가 → 무시
+    }
   }
 }
 

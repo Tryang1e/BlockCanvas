@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="152" height="132" viewBox="0 0 152 132" fill="none">
+  <title>펼쳐지는 이용 가이드</title>
+  <style>
+    .cover { stroke-dasharray: 420; stroke-dashoffset: 0; animation: draw 1.25s ease-out backwards; }
+    .page { transform-origin: 76px 38px; animation: open 1.5s cubic-bezier(.2,.6,.2,1) backwards; }
+    .line { animation: ink .5s ease-out .7s backwards; }
+    .line2 { animation-delay: .85s; }
+    .bookmark { animation: bookmark .7s ease-out 1s backwards; }
+    @keyframes draw { from { stroke-dashoffset: 420; opacity: .15; } to { stroke-dashoffset: 0; opacity: 1; } }
+    @keyframes open { from { transform: scaleX(.15); opacity: 0; } to { transform: scaleX(1); opacity: 1; } }
+    @keyframes ink { from { opacity: 0; } to { opacity: 1; } }
+    @keyframes bookmark { from { transform: translateY(-7px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+    @media (prefers-reduced-motion: reduce) { .cover,.page,.line,.bookmark { animation: none; } }
+  </style>
+  <path d="M24 38v65c18-7 35-5 52 5 17-10 34-12 52-5V38" stroke="#c3cdb8" stroke-width="1.5" stroke-linejoin="round"/>
+  <path class="cover" d="M76 99c-16-11-33-14-50-8V27c18-6 35-3 50 8m0 64c16-11 33-14 50-8V27c-18-6-35-3-50 8m0 64V35" stroke="#697f58" stroke-width="2" stroke-linejoin="round"/>
+  <g class="page"><path d="M76 35c12-13 25-20 40-19v63c-15-1-28 6-40 20V35Z" fill="#edf2e7" stroke="#92a382" stroke-width="1.6" stroke-linejoin="round"/><path class="line" d="M88 40c5-4 10-7 16-8m-16 20c5-4 10-7 16-8" stroke="#acbba0" stroke-width="1.6" stroke-linecap="round"/></g>
+  <path class="line" d="M39 44c8-1 15 1 23 5M39 55c8-1 15 1 23 5" stroke="#a8b79a" stroke-width="1.6" stroke-linecap="round"/>
+  <path class="line line2" d="M39 66c5-1 10 0 15 2" stroke="#a8b79a" stroke-width="1.6" stroke-linecap="round"/>
+  <path class="bookmark" d="M48 26v22l6-3 6 6V28" fill="#f6f8f1" stroke="#7d926b" stroke-width="1.6" stroke-linejoin="round"/>
+</svg>

@@ -1,9 +1,23 @@
 'use client'
 
 import { useState } from 'react'
+import { useRouter } from 'next/navigation'
 import { deleteAccountAction } from '@/app/actions/auth'
 
-export default function AccountDeletion({ creatorName, is2faEnabled = false }: { creatorName: string; is2faEnabled?: boolean }) {
+/**
+ * hasPassword=false(Discord 로 가입해 비밀번호가 없는 계정)면 비밀번호 대신 아이디(@핸들)를 입력해 본인 확인한다.
+ * 서버(deleteAccountAction)가 같은 규칙으로 다시 확인한다.
+ */
+export default function AccountDeletion({
+  creatorName,
+  is2faEnabled = false,
+  hasPassword = true,
+}: {
+  creatorName: string
+  is2faEnabled?: boolean
+  hasPassword?: boolean
+}) {
+  const router = useRouter()
   const [isOpen, setIsOpen] = useState(false)
   const [confirmText, setConfirmText] = useState('')
   const [password, setPassword] = useState('')
@@ -14,7 +28,7 @@ export default function AccountDeletion({ creatorName, is2faEnabled = false }: {
   const handleDelete = async () => {
     if (confirmText !== '계정 영구 삭제') return
     if (!password) {
-      setError('비밀번호를 입력해 주세요.')
+      setError(hasPassword ? '비밀번호를 입력해 주세요.' : '아이디를 입력해 주세요.')
       return
     }
     if (is2faEnabled && otpCode.length !== 6) {
@@ -30,9 +44,10 @@ export default function AccountDeletion({ creatorName, is2faEnabled = false }: {
         setError(res.error)
         setIsLoading(false)
       } else {
-        window.location.href = '/'
+        router.replace('/')
+        router.refresh()
       }
-    } catch (e) {
+    } catch {
       setError('서버 통신 중 에러가 발생했습니다.')
       setIsLoading(false)
     }
@@ -60,16 +75,22 @@ export default function AccountDeletion({ creatorName, is2faEnabled = false }: {
 
           <div>
             <label className="block text-[10px] font-bold text-red-700 uppercase tracking-wider mb-1">
-              본인 확인 비밀번호
+              {hasPassword ? '본인 확인 비밀번호' : '본인 확인 — 아이디 입력'}
             </label>
-            <input 
-              type="password" 
+            <input
+              type={hasPassword ? 'password' : 'text'}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="현재 비밀번호 입력" 
+              placeholder={hasPassword ? '현재 비밀번호 입력' : creatorName}
+              autoComplete={hasPassword ? 'current-password' : 'off'}
               required
               className="w-full border border-red-200 p-2.5 rounded-xl bg-white focus:outline-none focus:border-red-500 focus:ring-1 focus:ring-red-500 transition-all font-medium text-sm"
             />
+            {!hasPassword && (
+              <p className="mt-1 text-[11px] text-red-700/80">
+                비밀번호가 없는 계정이라 아이디 <b>@{creatorName}</b> 를 그대로 입력해 확인해요.
+              </p>
+            )}
           </div>
 
           {is2faEnabled && (

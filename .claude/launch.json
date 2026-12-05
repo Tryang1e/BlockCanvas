@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "dev",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "set NEXT_DIST_DIR=.next-dev&& node scripts/run-node.mjs node_modules/next/dist/bin/next dev --webpack --port 3100"],
+      "port": 3100
+    },
+    {
+      "name": "map-tiles-dev",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "set NEXT_DIST_DIR=.next-map-tiles-dev&& set BLOCKCANVAS_MAP_TILES=1&& set BLOCKCANVAS_MAP_COMPILER=0&& set BLOCKCANVAS_MAP_PREBUILD=0&& node scripts/run-node.mjs node_modules/next/dist/bin/next dev --webpack --port 3101"],
+      "port": 3101
+    }
+  ]
+}

@@ -6,6 +6,7 @@ import gsap from 'gsap'
 import { ScrollTrigger } from 'gsap/ScrollTrigger'
 import { PreviewLinkCard } from '@/components/ui/preview-link-card'
 import CreatorFooter from '@/components/layout/CreatorFooter'
+import type { ProfileData, PublicProfile, RecommendedCreator } from '@/types/portfolio'
 
 if (typeof window !== 'undefined') {
   gsap.registerPlugin(ScrollTrigger)
@@ -31,15 +32,17 @@ export default function BusinessCardContact({
   footer_subtitle,
   recommendedCreators = []
 }: {
-  profileData: any,
-  profile: any,
+  profileData: ProfileData,
+  profile: PublicProfile,
   footer_title?: string,
   footer_subtitle?: string,
-  recommendedCreators?: any[]
+  recommendedCreators?: RecommendedCreator[]
 }) {
   const keywords = [footer_title || 'BLOCK CANVAS', profile.display_name || profile.creator_name, footer_subtitle || 'CREATOR']
   const containerRef = useRef<HTMLDivElement>(null)
   const cardRef = useRef<HTMLDivElement>(null)
+  // 카드를 감싸는 원근 무대(회전하지 않음) — 마우스 좌표 측정 기준이자 perspective 소유자
+  const stageRef = useRef<HTMLDivElement>(null)
   const userColorHex = profileData?.theme_bg_color || '#fb7185'
   const rgb = hexToRgb(userColorHex)
   const themeRgbStr = `${rgb.r}, ${rgb.g}, ${rgb.b}`
@@ -58,69 +61,23 @@ export default function BusinessCardContact({
   const fg2 = useRef<HTMLSpanElement>(null)
   const fg3 = useRef<HTMLSpanElement>(null)
 
-  const handleCopy = (text: string, field: string) => {
+  const handleCopy = (text: string | undefined, field: string) => {
     if (!text) return
     navigator.clipboard.writeText(text)
     setCopiedField(field)
     setTimeout(() => setCopiedField(null), 2000)
   }
 
-  // Tilt Effect
-  useEffect(() => {
-    const card = cardRef.current
-    if (!card) return
-
-    const handleMouseMove = (e: MouseEvent) => {
-      const rect = card.getBoundingClientRect()
-      const x = e.clientX - rect.left
-      const y = e.clientY - rect.top
-
-      const centerX = rect.width / 2
-      const centerY = rect.height / 2
-
-      // Calculate rotation based on mouse position (reduced to max 5 degrees for subtlety)
-      const rotateX = ((y - centerY) / centerY) * -5
-      const rotateY = ((x - centerX) / centerX) * 5
-
-      gsap.to(card, {
-        rotateX,
-        rotateY,
-        duration: 0.5,
-        ease: 'power2.out',
-        transformPerspective: 1000,
-        transformOrigin: 'center center'
-      })
-    }
-
-    const handleMouseLeave = () => {
-      gsap.to(card, {
-        rotateX: 0,
-        rotateY: 0,
-        duration: 1.0,
-        ease: 'elastic.out(1, 0.3)'
-      })
-    }
-
-    card.addEventListener('mousemove', handleMouseMove)
-    card.addEventListener('mouseleave', handleMouseLeave)
-
-    return () => {
-      card.removeEventListener('mousemove', handleMouseMove)
-      card.removeEventListener('mouseleave', handleMouseLeave)
-    }
-  }, [])
+  // 구(舊) ±5° mousemove 틸트 이펙트 제거 — 아래 quickTo 틸트와 같은 rotationX/Y를 두고 매 프레임 충돌(미세 떨림 원인)
 
   // Refresh ScrollTrigger positions after dynamic image and portfolio layouts finish loading
+  // setTimeout 4연발 대신 rAF 1회(첫 페인트 직후) + 300ms 폴백(이미지·폰트 안정화) 한 번으로 단일화
   useEffect(() => {
-    const t1 = setTimeout(() => ScrollTrigger.refresh(), 100)
-    const t2 = setTimeout(() => ScrollTrigger.refresh(), 500)
-    const t3 = setTimeout(() => ScrollTrigger.refresh(), 1500)
-    const t4 = setTimeout(() => ScrollTrigger.refresh(), 3000)
+    const raf = requestAnimationFrame(() => ScrollTrigger.refresh())
+    const fallback = setTimeout(() => ScrollTrigger.refresh(), 300)
     return () => {
-      clearTimeout(t1)
-      clearTimeout(t2)
-      clearTimeout(t3)
-      clearTimeout(t4)
+      cancelAnimationFrame(raf)
+      clearTimeout(fallback)
     }
   }, [])
 
@@ -139,7 +96,7 @@ export default function BusinessCardContact({
     const ghost1 = containerRef.current?.querySelector('.ghost-card-1')
     const ghost2 = containerRef.current?.querySelector('.ghost-card-2')
 
-    let ctx = gsap.context(() => {
+    const ctx = gsap.context(() => {
       // 1. Initial State
       if (spotlight) gsap.set(spotlight, { scale: 0, opacity: 0 })
       if (leftContainer) gsap.set(leftContainer, { clipPath: 'inset(0 100% 0 0)' })
@@ -168,8 +125,11 @@ export default function BusinessCardContact({
       if (spotlight) tl.to(spotlight, { scale: 1, opacity: 1, duration: 2.5, ease: 'power3.out' }, 0)
       if (ghosts.length > 0) tl.to(ghosts, { opacity: 1, scale: 1, duration: 3, ease: 'expo.out', stagger: 0.2 }, 0.5)
 
-      if (ghost1) gsap.to(ghost1, { y: "-=40", rotationZ: 3, duration: 8, repeat: -1, yoyo: true, ease: 'sine.inOut' })
-      if (ghost2) gsap.to(ghost2, { y: "+=50", rotationZ: -4, duration: 12, repeat: -1, yoyo: true, ease: 'sine.inOut' })
+      // 유휴 부유는 yPercent, 마우스 패럴랙스는 y — GSAP 에서 둘은 별개 트랜스폼 성분이라 합쳐진다.
+      // (예전처럼 둘 다 y 를 쓰면 무한 yoyo 트윈과 패럴랙스 quickTo 가 같은 값을 매 프레임 덮어써 고스트가 덜덜 떨렸다)
+      // w-32(128px) 기준 -40px ≒ -31.25%, w-48(192px) 기준 +50px ≒ +26%
+      if (ghost1) gsap.to(ghost1, { yPercent: "-=31.25", rotationZ: 3, duration: 8, repeat: -1, yoyo: true, ease: 'sine.inOut' })
+      if (ghost2) gsap.to(ghost2, { yPercent: "+=26", rotationZ: -4, duration: 12, repeat: -1, yoyo: true, ease: 'sine.inOut' })
     });
 
     return () => {
@@ -183,13 +143,15 @@ export default function BusinessCardContact({
 
   useEffect(() => {
     // Profile Content Animations (triggered when isRevealed becomes true)
-    if (isRevealed && cardRef.current) {
-      const card = cardRef.current
-      const leftContainer = card.querySelector('.left-container')
-      const leftImage = card.querySelector('.left-image')
-      const textLines = card.querySelectorAll('.reveal-text')
-      const avatar = card.querySelector('.avatar-container')
+    if (!isRevealed || !cardRef.current) return
+    const card = cardRef.current
+    const leftContainer = card.querySelector('.left-container')
+    const leftImage = card.querySelector('.left-image')
+    const textLines = card.querySelectorAll('.reveal-text')
+    const avatar = card.querySelector('.avatar-container')
 
+    // 리빌 트윈도 gsap.context로 스코프 — 언마운트 시 이 컴포넌트가 만든 것만 정리
+    const ctx = gsap.context(() => {
       // Set explicit starting positions (GSAP Reversion recovery)
       if (leftContainer) gsap.set(leftContainer, { clipPath: 'inset(0 100% 0 0)' })
       if (leftImage) gsap.set(leftImage, { scale: 1.6, filter: 'blur(20px)', opacity: 0 })
@@ -199,65 +161,106 @@ export default function BusinessCardContact({
       // Animate beautifully to final clear positions
       if (leftContainer) gsap.to(leftContainer, { clipPath: 'inset(0 0% 0 0)', duration: 1.6, ease: 'power4.inOut' })
       if (leftImage) gsap.to(leftImage, { scale: 1, opacity: 1, filter: 'blur(0px)', duration: 2, ease: 'power3.out', delay: 0.3 })
-      if (textLines.length > 0) gsap.to(textLines, { y: 0, opacity: 1, rotationX: 0, duration: 1.2, ease: 'power3.out', stagger: 0.1, delay: 0.5 })
+      // onComplete 로 트랜스폼을 비운다. 트윈이 끝나도 GSAP 은 translate3d(0,0,0) 을 인라인으로 남기는데,
+      // 인라인 transform 은 클래스보다 우선이라 각 행의 hover:-translate-y-1(마우스 올리면 살짝 뜨는 연출)이
+      // 통째로 죽어 있었다. 최종값이 y:0/rotationX:0 이라 지워도 화면은 그대로다(opacity 는 1 로 남겨 유지).
+      if (textLines.length > 0) gsap.to(textLines, {
+        y: 0, opacity: 1, rotationX: 0, duration: 1.2, ease: 'power3.out', stagger: 0.1, delay: 0.5,
+        onComplete: () => gsap.set(textLines, { clearProps: 'transform,transformOrigin' })
+      })
       if (avatar) gsap.to(avatar, { scale: 1, opacity: 1, rotation: 0, duration: 1.5, ease: 'expo.out', delay: 1 })
+    }, card)
 
-      // Notify ScrollTrigger and Lenis of height change and reveal footer
-      setTimeout(() => {
-        window.dispatchEvent(new Event('resize'))
-        ScrollTrigger.refresh()
-      }, 1000)
+    // Notify ScrollTrigger and Lenis of height change and reveal footer
+    const refreshTimer = setTimeout(() => {
+      window.dispatchEvent(new Event('resize'))
+      ScrollTrigger.refresh()
+    }, 1000)
+
+    return () => {
+      clearTimeout(refreshTimer)
+      ctx.revert()
     }
   }, [isRevealed])
 
   useEffect(() => {
     const card = cardRef.current
-    if (!card) return
+    const stage = stageRef.current
+    if (!card || !stage) return
+
+    // 모션 최소화: 마우스 추적 3D 틸트/패럴랙스/워터드롭을 아예 생성하지 않는다
+    // (하우스 룰 — 전역 CSS 규칙은 GSAP 트윈을 막지 못하므로 명시 가드)
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
 
     const leftContainer = card.querySelector('.left-container')
     const rightContainer = card.querySelector('.right-container')
-    const avatar = card.querySelector('.avatar-container')
     const ghost1 = containerRef.current?.querySelector('.ghost-card-1')
     const ghost2 = containerRef.current?.querySelector('.ghost-card-2')
     const grid = containerRef.current?.querySelector('.bg-grid')
     const waterdrop = card.querySelector('.waterdrop-follower')
+    const waterdropAnchor = card.querySelector('.waterdrop-anchor')
+
+    // 원근은 stage 의 CSS perspective 가 소유한다. 예전엔 카드 자신의 transformPerspective 를
+    // 첫 mousemove 때 뒤늦게 걸어서, 첫 틸트 프레임만 원근 없이 렌더되고(툭 튐) 값도 1000px 이라 과왜곡이었다.
+    gsap.set(card, { transformOrigin: 'center center' })
+
+    type QuickFn = (value: number) => void
+    const noop: QuickFn = () => { }
+    const quick = (t: Element | null | undefined, prop: string, vars: gsap.TweenVars): QuickFn =>
+      t ? gsap.quickTo(t, prop, vars) : noop
 
     // 3. Butter-smooth 3D Hover Interaction with quickTo
-    const xTo = gsap.quickTo(card, "rotationY", { ease: "power3", duration: 0.8 })
-    const yTo = gsap.quickTo(card, "rotationX", { ease: "power3", duration: 0.8 })
-    const leftZTo = gsap.quickTo(leftContainer, "z", { ease: "power4.out", duration: 0.6 })
-    const rightZTo = gsap.quickTo(rightContainer, "z", { ease: "power4.out", duration: 0.6 })
-    const avatarZTo = gsap.quickTo(avatar, "z", { ease: "power4.out", duration: 0.8 })
+    const xTo = quick(card, 'rotationY', { ease: 'power3', duration: 0.8 })
+    const yTo = quick(card, 'rotationX', { ease: 'power3', duration: 0.8 })
+    const leftZTo = quick(leftContainer, 'z', { ease: 'power4.out', duration: 0.6 })
+    const rightZTo = quick(rightContainer, 'z', { ease: 'power4.out', duration: 0.6 })
 
     // Parallax background quickTo
-    const g1X = ghost1 ? gsap.quickTo(ghost1, "x", { ease: "power3", duration: 1.5 }) : () => { }
-    const g1Y = ghost1 ? gsap.quickTo(ghost1, "y", { ease: "power3", duration: 1.5 }) : () => { }
-    const g2X = ghost2 ? gsap.quickTo(ghost2, "x", { ease: "power3", duration: 2 }) : () => { }
-    const g2Y = ghost2 ? gsap.quickTo(ghost2, "y", { ease: "power3", duration: 2 }) : () => { }
-    const gridX = grid ? gsap.quickTo(grid, "x", { ease: "power3", duration: 1 }) : () => { }
-    const gridY = grid ? gsap.quickTo(grid, "y", { ease: "power3", duration: 1 }) : () => { }
+    const g1X = quick(ghost1, 'x', { ease: 'power3', duration: 1.5 })
+    const g1Y = quick(ghost1, 'y', { ease: 'power3', duration: 1.5 })
+    const g2X = quick(ghost2, 'x', { ease: 'power3', duration: 2 })
+    const g2Y = quick(ghost2, 'y', { ease: 'power3', duration: 2 })
+    const gridX = quick(grid, 'x', { ease: 'power3', duration: 1 })
+    const gridY = quick(grid, 'y', { ease: 'power3', duration: 1 })
+
+    // 워터드롭: left/top(매 프레임 레이아웃 유발) 대신 앵커 래퍼의 transform(x/y)을 quickTo로 구동
+    // (내부 요소의 transform은 waterdropMorph 키프레임이 소유하므로 래퍼가 이동을 담당)
+    const dropX = quick(waterdropAnchor, 'x', { ease: 'power2.out', duration: 0.6 })
+    const dropY = quick(waterdropAnchor, 'y', { ease: 'power2.out', duration: 0.6 })
+    // 기존 정적 위치(플렉스 중앙 배치)와 같은 지점에서 첫 진입이 시작되도록 중앙으로 초기화
+    // (offsetWidth/Height 는 레이아웃 값이라 틸트 트랜스폼의 영향을 받지 않는다)
+    if (waterdropAnchor) gsap.set(waterdropAnchor, { x: card.offsetWidth / 2, y: card.offsetHeight / 2 })
+
+    let depthPopped = false
+    let dropVisible = false
 
     const handleMouseMove = (e: MouseEvent) => {
-      const rect = card.getBoundingClientRect()
-      const x = e.clientX - rect.left
-      const y = e.clientY - rect.top
-
+      // 기울어지는 카드가 아니라 회전하지 않는 stage 를 기준으로 잰다.
+      // card.getBoundingClientRect() 는 틸트가 걸릴수록 넓어졌다 좁아지므로, 그걸로 각도를 구하면
+      // 각도→rect→각도 되먹임 루프가 생겨 마우스를 세워둬도 카드가 미세하게 흔들렸다.
+      const rect = stage.getBoundingClientRect()
       const centerX = rect.width / 2
       const centerY = rect.height / 2
+      if (!centerX || !centerY) return
 
+      const x = e.clientX - rect.left
+      const y = e.clientY - rect.top
       const offsetX = x - centerX
       const offsetY = y - centerY
 
-      const rotateX = (offsetY / centerY) * -12
-      const rotateY = (offsetX / centerX) * 12
+      // 틸트 단일화: 구 ±5° 트윈 제거 후 quickTo ±12°는 과해서 중간값 ±10°로 클램프
+      // (카드가 앞으로 기울면 stage 밖 좌표에서도 mousemove 가 들어오므로 clamp 는 필수)
+      xTo(gsap.utils.clamp(-10, 10, (offsetX / centerX) * 10))
+      yTo(gsap.utils.clamp(-10, 10, (offsetY / centerY) * -10))
 
-      xTo(rotateY)
-      yTo(rotateX)
-
-      // Dynamic Hologram Depth Pop
-      leftZTo(30)
-      rightZTo(60)
-      avatarZTo(120) // Avatar floats highest
+      // Dynamic Hologram Depth Pop — 진입 시 1회만.
+      // 매 프레임 같은 목표값으로 quickTo 를 호출하면 resetTo 가 트윈을 계속 0초로 되감아
+      // 목표에 점근만 하고 도달하질 못한다(팝이 흐물흐물해지던 원인).
+      if (!depthPopped) {
+        depthPopped = true
+        leftZTo(30)
+        rightZTo(60)
+      }
 
       // Background Parallax
       g1X(offsetX * -0.1)
@@ -267,34 +270,42 @@ export default function BusinessCardContact({
       gridX(offsetX * 0.05)
       gridY(offsetY * 0.05)
 
-      // Smoothly update waterdrop follower position
+      // Smoothly update waterdrop follower position (transform 기반 — 레이아웃 스래시 없음)
       if (waterdrop) {
-        gsap.to(waterdrop, {
-          left: x,
-          top: y,
-          opacity: 1,
-          scale: 1,
-          duration: 0.6,
-          ease: 'power2.out'
-        })
+        dropX(x)
+        dropY(y)
+        if (!dropVisible) {
+          dropVisible = true
+          gsap.to(waterdrop, { opacity: 1, scale: 1, duration: 0.6, ease: 'power2.out', overwrite: 'auto' })
+        }
       }
     }
 
     const handleMouseLeave = () => {
-      // Return to flat state smoothly
-      gsap.to(card, { rotationX: 0, rotationY: 0, duration: 1.2, ease: 'power3.out' })
-      const elements = [leftContainer, rightContainer, avatar].filter(Boolean)
-      if (elements.length > 0) gsap.to(elements, { z: 0, duration: 1.2, ease: 'power3.out' })
-      const bgElements = [ghost1, ghost2, grid].filter(Boolean)
-      if (bgElements.length > 0) gsap.to(bgElements, { x: 0, y: 0, duration: 1.2, ease: 'power3.out' })
+      // 복귀도 '같은 quickTo' 로 돌린다. 예전엔 별도 gsap.to 로 rotationX/Y·z·x/y 를 0 으로 보냈는데,
+      // GSAP 기본 overwrite:false 라 살아있는 quickTo 트윈과 같은 속성을 두고 매 틱 싸웠다
+      // → 빠르게 나갔다 다시 들어오면 카드가 튀거나 멈칫하던 원인.
+      xTo(0)
+      yTo(0)
+      depthPopped = false
+      leftZTo(0)
+      rightZTo(0)
+      g1X(0)
+      g1Y(0)
+      g2X(0)
+      g2Y(0)
+      gridX(0)
+      gridY(0)
 
       // Hide waterdrop smoothly
       if (waterdrop) {
+        dropVisible = false
         gsap.to(waterdrop, {
           opacity: 0,
           scale: 0.7,
           duration: 0.8,
-          ease: 'power2.out'
+          ease: 'power2.out',
+          overwrite: 'auto'
         })
       }
     }
@@ -303,17 +314,23 @@ export default function BusinessCardContact({
     card.addEventListener('mouseleave', handleMouseLeave)
 
     return () => {
-      ScrollTrigger.getAll().forEach(t => t.kill())
       card.removeEventListener('mousemove', handleMouseMove)
       card.removeEventListener('mouseleave', handleMouseLeave)
+      // 전역 ScrollTrigger.getAll() 몰살 제거 — 이 훅은 트리거를 만들지 않으므로 자기 대상 트윈만 정리
+      // (스크롤 트리거들은 각자 gsap.context/ctx.revert()로 스코프 정리됨)
+      gsap.killTweensOf(
+        [card, leftContainer, rightContainer, ghost1, ghost2, grid, waterdrop, waterdropAnchor].filter(Boolean) as Element[]
+      )
     }
-  }, [])
+    // isRevealed 의존: 리빌되면 워터드롭/립플이 언마운트되므로 떨어져나간 노드를 계속 붙들고
+    // 트윈을 돌리지 않도록 셋업을 다시 잡는다
+  }, [isRevealed])
 
   const cardImage = profileData.banner_url || profile.avatar_url || '/default_banner.png'
 
   return (
     <>
-      <section id="contact" ref={containerRef} className="relative w-full overflow-hidden bg-white dark:bg-neutral-900 dark:border-neutral-800 h-[120vh] flex flex-col justify-center items-center px-4 md:px-8 border-t border-neutral-200 dark:border-neutral-800 perspective-[2000px]">
+      <section id="contact" ref={containerRef} className="relative w-full overflow-hidden bg-white dark:bg-neutral-900 dark:border-neutral-800 h-[120vh] flex flex-col justify-center items-center px-4 md:px-8 border-t border-neutral-200 dark:border-neutral-800">
 
         {/* Light Block Canvas Grid */}
         <div className="bg-grid absolute inset-[-10%] w-[120%] h-[120%] bg-[linear-gradient(to_right,#00000006_1px,transparent_1px),linear-gradient(to_bottom,#00000006_1px,transparent_1px)] bg-[size:4rem_4rem]" />
@@ -332,25 +349,38 @@ export default function BusinessCardContact({
           <div className="bg-grid absolute w-20 h-20 bg-white dark:bg-neutral-900 dark:border-neutral-800 /80 backdrop-blur-sm rounded-2xl border border-neutral-100 shadow-[0_15px_30px_rgba(0,0,0,0.05)] right-[25%] top-[15%] rotate-[-20deg]" />
         </div>
 
+        {/* 3D Stage — 회전하지 않는 원근 래퍼.
+            ① Tailwind v3 에는 perspective 유틸이 없어서(v4 기능) 섹션의 perspective-[2000px] 은
+               CSS 를 한 줄도 만들어내지 못했다 → 인라인으로 직접 지정.
+            ② 마우스 좌표 기준 rect 를 이 래퍼에서 잰다(회전하는 카드에서 재면 rect 가 같이 흔들린다). */}
+        <div
+          ref={stageRef}
+          className="relative z-10 w-full max-w-[1200px]"
+          style={{ perspective: '2000px' }}
+        >
         {/* 3D Card Container */}
         <div
           ref={cardRef}
           onClick={() => !isRevealed && setIsRevealed(true)}
-          className={`relative z-10 w-full max-w-[1200px] min-h-[450px] rounded-[3rem] overflow-hidden flex flex-col md:flex-row transform-gpu transition-all duration-500 ${isRevealed
+          className={`relative w-full min-h-[450px] rounded-[3rem] flex flex-col md:flex-row transform-gpu transition-all duration-500 ${isRevealed
             ? 'bg-white dark:bg-neutral-900 dark:border-neutral-800 shadow-[0_30px_80px_rgba(0,0,0,0.08)] border border-neutral-100/80 cursor-default p-0'
             : 'bg-white/5 dark:bg-black/5 border-[6px] border-dashed border-neutral-800 dark:border-neutral-200 p-8 md:p-16 card-dashed-pulse card-dashed-hover cursor-pointer'
             }`}
           style={{
-            ['--theme-color-rgb' as any]: themeRgbStr,
-            ['--theme-color-hex' as any]: userColorHex,
+            '--theme-color-rgb': themeRgbStr,
+            '--theme-color-hex': userColorHex,
             transformStyle: 'preserve-3d',
             transition: 'background-color 1s, border-color 1s, box-shadow 1s, padding 1s'
-          }}
+          } as React.CSSProperties}
         >
           {/* Outline State Placeholder (Text Fill) */}
           {!isRevealed && (
             <div className="absolute inset-0 flex flex-col items-center justify-center z-50 text-neutral-400 pointer-events-none overflow-hidden rounded-[3rem]">
-              <div className="text-[4rem] sm:text-[6rem] md:text-[8rem] lg:text-[9rem] font-black tracking-tighter uppercase leading-[0.85] text-center w-full break-words select-none z-10">
+              {/* 브랜드 디스플레이 서체 — Uni Sans Heavy는 라틴 대문자 전용이라 한글(이름 줄)은 Pretendard로 자동 폴백 */}
+              <div
+                className="text-[4rem] sm:text-[6rem] md:text-[8rem] lg:text-[9rem] font-black tracking-tighter uppercase leading-[0.85] text-center w-full break-words select-none z-10"
+                style={{ fontFamily: "'Uni Sans Heavy', 'Pretendard Variable', Pretendard, sans-serif" }}
+              >
                 {/* Keyword 1 */}
                 <div className="relative block w-full">
                   <span className="text-transparent" style={{ WebkitTextStroke: '2px #d4d4d8' }}>{keywords[0]}</span>
@@ -394,15 +424,18 @@ export default function BusinessCardContact({
               </div>
 
               {/* Morphing Liquid Waterdrop (Mouse-Follower, shows on hover) */}
-              <div
-                className="waterdrop-follower absolute w-[260px] h-[260px] blur-[24px] pointer-events-none opacity-0 scale-75 select-none hidden md:block z-20"
-                style={{
-                  borderRadius: '50%',
-                  transform: 'translate(-50%, -50%)',
-                  animation: 'waterdropMorph 8s infinite alternate ease-in-out',
-                  background: `linear-gradient(to top right, rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.25), rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.1), transparent)`
-                }}
-              />
+              {/* 앵커 래퍼: 이동을 transform(x/y)으로 구동하기 위한 레이어 — 내부 transform은 morph 키프레임 소유라 직접 못 움직임 */}
+              <div className="waterdrop-anchor absolute left-0 top-0 z-20 pointer-events-none hidden md:block">
+                <div
+                  className="waterdrop-follower absolute w-[260px] h-[260px] blur-[24px] pointer-events-none opacity-0 scale-75 select-none"
+                  style={{
+                    borderRadius: '50%',
+                    transform: 'translate(-50%, -50%)',
+                    animation: 'waterdropMorph 8s infinite alternate ease-in-out',
+                    background: `linear-gradient(to top right, rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.25), rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.1), transparent)`
+                  }}
+                />
+              </div>
 
               {/* Pulse style for dashed border & water animations */}
               <style>{`
@@ -468,9 +501,14 @@ export default function BusinessCardContact({
           )}
 
           {/* Revealed Content Wrapper */}
-          <div className={`w-full flex flex-col md:flex-row transition-opacity duration-1000 ${isRevealed ? 'opacity-100' : 'opacity-0'}`}>
+          {/* preserve-3d 는 조상 사슬 전체에 있어야 자식의 translateZ 가 3D 로 렌더된다.
+              (중간에 하나라도 flat 이면 그 아래는 평면으로 눌려서 깊이 팝이 통째로 무효) */}
+          <div
+            className={`w-full flex flex-col md:flex-row transition-opacity duration-1000 ${isRevealed ? 'opacity-100' : 'opacity-0'}`}
+            style={{ transformStyle: 'preserve-3d' }}
+          >
             {/* Left Side: Image */}
-            <div className="w-full md:w-[45%] h-72 md:h-auto relative p-6 flex-shrink-0" style={{ transform: 'translateZ(30px)' }}>
+            <div className="w-full md:w-[45%] h-72 md:h-auto relative p-6 flex-shrink-0" style={{ transform: 'translateZ(30px)', transformStyle: 'preserve-3d' }}>
               <div className="left-container w-full h-full relative rounded-[2rem] overflow-hidden shadow-[inset_0_0_20px_rgba(0,0,0,0.1)] group">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
@@ -515,7 +553,18 @@ export default function BusinessCardContact({
             </div>
 
             {/* Right Side: Info */}
-            <div className="right-container w-full md:w-[55%] p-10 md:p-14 relative flex flex-col justify-center bg-white dark:bg-neutral-900 dark:border-neutral-800 " style={{ transform: 'translateZ(50px)' }}>
+            {/* 배경색 제거: 카드 자체가 같은 흰색/neutral-900 이라 중복인데, 카드에서 overflow-hidden 을
+                뺀 지금은 이 사각 배경이 카드의 rounded-[3rem] 오른쪽 모서리를 덮어버린다.
+                translateZ 도 인라인으로 두면 아래 rightZTo(z) 와 같은 속성을 다퉈, 한 번 마우스가 빠질 때
+                z:0 으로 덮여 기준 깊이가 영구히 사라졌다 → z 는 GSAP 이 단독 소유한다.
+
+                ⚠ 여기엔 preserve-3d 를 걸지 않는다(걸면 연락처가 통째로 클릭·호버 불능).
+                이 컨테이너 자신의 translateZ 는 부모(리빌 래퍼)의 3D 공간에서 해석되므로 부모까지만 preserve-3d 면 충분하고,
+                자식(.reveal-text 행)들은 평면 콘텐츠라 3D 공간이 필요 없다. 반대로 여기에 preserve-3d 를 걸면
+                Blink 가 이 서브트리를 3D 렌더링 컨텍스트로 승격시키는데, GSAP 리빌 트윈이 각 행에 인라인 transform 을
+                영구히 남기기 때문에 '트랜스폼 있는 자손'의 히트테스트가 어긋나 클릭이 부모(.space-y-6)로 흡수된다.
+                (실측: right-container 만 transform-style:flat 로 바꾸면 이메일·디스코드·유튜브 전부 즉시 정상 복구) */}
+            <div className="right-container w-full md:w-[55%] p-10 md:p-14 relative flex flex-col justify-center">
               {/* Corner Logo */}
               <div className="reveal-text absolute top-10 right-10 w-12 h-12 opacity-80">
                 <Image src="/logo_icon.png" alt="BlockCanvas" fill className="object-contain" />
@@ -558,9 +607,9 @@ export default function BusinessCardContact({
                   </div>
 
                   {/* Discord */}
-                  {profileData.sns_settings?.discord && profileData.discord_id && (
+                  {profileData.sns_settings?.discord && profileData.sns_settings?.discordHandle && (
                     <div
-                      onClick={() => handleCopy(profileData.discord_id, 'discord')}
+                      onClick={() => handleCopy(profileData.sns_settings.discordHandle, 'discord')}
                       className="reveal-text flex items-center gap-5 group cursor-pointer hover:-translate-y-1 transition-transform relative w-max"
                       title="디스코드 ID 복사하기"
                     >
@@ -578,7 +627,7 @@ export default function BusinessCardContact({
                         )}
                       </div>
                       <span className="text-xl font-medium text-neutral-600 group-hover:text-neutral-900 dark:text-neutral-50 transition-colors">
-                        {profileData.discord_id}
+                        {profileData.sns_settings.discordHandle}
                       </span>
                     </div>
                   )}
@@ -654,6 +703,7 @@ export default function BusinessCardContact({
             </div>
             {/* End of Revealed Content Wrapper */}
           </div>
+        </div>
         </div>
       </section>
 

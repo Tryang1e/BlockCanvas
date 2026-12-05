@@ -1,10 +1,14 @@
 'use server'
 
+import { parseSnsSettings } from '@/types/portfolio'
+
 import { prisma } from '@/lib/prisma'
 import { revalidatePath } from 'next/cache'
 import { requireAuth } from '@/lib/server-auth'
 import { cookies, headers } from 'next/headers'
 import { signSession } from '@/lib/session'
+import { PRIVACY_POLICY_VERSION } from '@/lib/privacy-policy'
+import { normalizePortfolioTemplate } from '@/lib/portfolioTemplates'
 
 function parseThemeDesignConfig(themeBgEffect: string | null | undefined) {
   let effect = 'none'
@@ -69,7 +73,6 @@ export async function updateProfileAction(formData: FormData) {
   const authCreatorId = await requireAuth(creatorName)
 
   const displayName = formData.get('display_name') as string
-  const discordId = formData.get('discord_id') as string
   const headline = formData.get('headline') as string
   const aboutText = formData.get('about_text') as string
   const contactEmail = formData.get('contact_email') as string
@@ -82,15 +85,18 @@ export async function updateProfileAction(formData: FormData) {
   
   const themeBgColorInput = formData.get('theme_bg_color')
   const themeBgEffectInput = formData.get('theme_bg_effect')
-  
+  const templateInput = formData.get('template')
+
   const snsSettingsRaw = formData.get('sns_settings') as string
   
-  // Update profiles table
+  // Update profiles table.
+  // ⚠ discord_id 는 OAuth 연동 전용 컬럼이므로 프로필 설정 폼에서 덮어쓰지 않는다.
+  //   (예전엔 자유입력값을 여기에 써서 OAuth 신원/역할 동기화가 깨졌음. 연락처용 Discord 핸들은
+  //    sns_settings.discordHandle 로 분리 저장한다 — 클라이언트가 sns_settings JSON 에 직렬화.)
   await prisma.profile.update({
     where: { id: authCreatorId },
     data: {
-      display_name: displayName,
-      discord_id: discordId
+      display_name: displayName
     }
   })
 
@@ -123,6 +129,14 @@ export async function updateProfileAction(formData: FormData) {
     finalThemeBgEffect = existing.theme_bg_effect || 'none|card:sharp|section:sharp|image:sharp|gap:24'
   }
 
+  // 3. 레이아웃 템플릿 결정
+  //    폼에 필드가 없는 호출 경로(다른 폼이 이 액션을 재사용하는 경우)에서 기존 선택이 초기화되지
+  //    않도록, 값이 실제로 넘어왔을 때만 교체한다 — theme_bg_color 와 같은 보존 규칙.
+  //    normalize 로 허용 목록 밖 값은 기본 템플릿으로 접는다(임의 문자열이 DB에 눌러앉지 않게).
+  const finalTemplate = templateInput !== null
+    ? normalizePortfolioTemplate(templateInput as string)
+    : normalizePortfolioTemplate(existing?.template)
+
   const portfolioData = {
     headline: headline,
     about_text: aboutText,
@@ -135,6 +149,7 @@ export async function updateProfileAction(formData: FormData) {
     footer_subtitle: footerSubtitle,
     theme_bg_color: finalThemeBgColor,
     theme_bg_effect: finalThemeBgEffect,
+    template: finalTemplate,
     sns_settings: snsSettingsRaw || '{}'
   }
 
@@ -150,6 +165,12 @@ export async function updateProfileAction(formData: FormData) {
 
 export async function updateThemeBgColorAction(creatorName: string, themeBgColor: string) {
   const authCreatorId = await requireAuth(creatorName)
+
+  // 저장 지점에서 hex 형식 강제 — 이 값은 인라인 style(배경 레이어·--bc-theme 토큰)로
+  // 흘러가므로 임의 문자열을 허용하면 CSS 주입·color-mix invalid 문제가 생긴다.
+  if (!/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(themeBgColor)) {
+    return { success: false, error: '올바른 색상 형식(#RGB 또는 #RRGGBB)이 아닙니다.' }
+  }
 
   await prisma.portfolio.update({
     where: { creator_id: authCreatorId },
@@ -204,7 +225,7 @@ export async function updateSubdomainAction(currentSubdomain: string, newSubdoma
   let authCreatorId: string
   try {
     authCreatorId = await requireAuth(currentSubdomain)
-  } catch (error) {
+  } catch {
     return { error: '권한이 없거나 만료되었습니다. 다시 로그인해 주세요.' }
   }
 
@@ -247,10 +268,11 @@ export async function updateSubdomainAction(currentSubdomain: string, newSubdoma
     return { error: '데이터베이스 업데이트 중 오류가 발생했습니다.' }
   }
 
-  // 6. Update session cookie
+  // 6. Update session cookie — token_version 은 이름 변경과 무관하므로 현재 값을 담아 즉시 무효화되지 않게 한다.
   const { protocol, baseDomain, cookieDomain, isDev } = await getDynamicConfig()
   const cookieStore = await cookies()
-  const signedToken = signSession(normalizedSubdomain)
+  const me = await prisma.profile.findUnique({ where: { id: authCreatorId }, select: { token_version: true } })
+  const signedToken = signSession(normalizedSubdomain, me?.token_version ?? 0)
   cookieStore.set('session', signedToken, { 
     httpOnly: true, 
     secure: isDev ? false : (protocol === 'https'),
@@ -275,6 +297,8 @@ export async function getProfileForPreviewAction(creatorName: string) {
   const normalized = creatorName.toLowerCase()
   const profile = await prisma.profile.findFirst({
     where: { creator_name: normalized },
+    // 클라이언트(에디터 미리보기)로 반환되므로 비밀번호 해시·2FA 시크릿 등 민감 필드는 제외한다.
+    omit: { password: true, two_factor_secret: true },
     include: {
       portfolios: true
     }
@@ -282,4 +306,44 @@ export async function getProfileForPreviewAction(creatorName: string) {
   return profile
 }
 
+export async function updatePeersBadgePositionAction(creatorName: string, x: number, y: number) {
+  const authCreatorId = await requireAuth(creatorName)
 
+  const existing = await prisma.portfolio.findUnique({
+    where: { creator_id: authCreatorId }
+  })
+
+  const snsSettings = parseSnsSettings(existing?.sns_settings, { discord: true, twitter: true, youtube: true, instagram: true, patreon: false, recommended_creators: [] })
+
+  const updatedSettings = {
+    ...snsSettings,
+    peers_badge_x: x,
+    peers_badge_y: y
+  }
+
+  await prisma.portfolio.update({
+    where: { creator_id: authCreatorId },
+    data: {
+      sns_settings: JSON.stringify(updatedSettings)
+    }
+  })
+
+  revalidatePath(`/sites/${creatorName}`)
+  return { success: true }
+}
+
+export async function acceptPrivacyPolicyAction(creatorName: string) {
+  const authCreatorId = await requireAuth(creatorName)
+
+  await prisma.profile.update({
+    where: { id: authCreatorId },
+    data: {
+      privacy_consented: true,
+      privacy_consented_at: new Date(),
+      privacy_consent_version: PRIVACY_POLICY_VERSION
+    }
+  })
+
+  revalidatePath(`/sites/${creatorName}/dashboard`)
+  return { success: true }
+}

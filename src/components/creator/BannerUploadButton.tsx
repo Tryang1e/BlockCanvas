@@ -40,8 +40,8 @@ export default function BannerUploadButton({ creatorName, currentBanner }: { cre
         await updateBannerAction(creatorName, url)
         window.location.reload()
       }
-    } catch (err: any) {
-      alert(err?.message || '배너 업로드 실패')
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : '배너 업로드 실패')
       console.error(err)
     }
     setIsUploading(false)
@@ -53,7 +53,7 @@ export default function BannerUploadButton({ creatorName, currentBanner }: { cre
     try {
       await updateBannerAction(creatorName, null)
       router.refresh()
-    } catch (err) {
+    } catch {
       alert('배너 제거 실패')
     }
     setIsUploading(false)

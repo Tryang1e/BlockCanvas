@@ -1,9 +1,10 @@
 'use client'
 
+import Image from 'next/image'
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { updateSiteSettingsAction } from '@/app/actions/admin'
-import { Search, Plus, X, GripVertical, ChevronUp, ChevronDown, Check, LayoutGrid, Info } from 'lucide-react'
+import { Search, Plus, X, ChevronUp, ChevronDown, Check, GripVertical, Info } from 'lucide-react'
 
 interface Creator {
   creator_name: string
@@ -178,8 +179,8 @@ export default function AdminSettingsForm({ initialSettings, availableCreators =
         alert('성공적으로 저장되었습니다. 메인 화면에 즉시 동기화됩니다.')
         router.refresh()
       }
-    } catch (err: any) {
-      alert(`오류: ${err.message || '서버 통신 실패'}`)
+    } catch (err) {
+      alert(`오류: ${(err instanceof Error ? err.message : undefined) || '서버 통신 실패'}`)
     } finally {
       setLoading(false)
     }
@@ -256,7 +257,7 @@ export default function AdminSettingsForm({ initialSettings, availableCreators =
             ✨ 추천 크리에이터 드래그 앤 드롭 관리 (Featured Creators)
           </h4>
           <p className="text-xs text-neutral-500 mt-1 leading-relaxed">
-            메인 홈페이지 'BLOCKCANVAS CREATORS' 슬라이드에 노출될 특정 크리에이터를 선정하고 정렬합니다. 
+            메인 홈페이지 &apos;BLOCKCANVAS CREATORS&apos; 슬라이드에 노출될 특정 크리에이터를 선정하고 정렬합니다. 
             좌측 목록에서 크리에이터를 <strong className="text-neutral-800 font-bold">드래그하여 우측 패널에 드롭</strong>하거나, 
             <strong className="text-neutral-800 font-bold">더하기(+) 버튼</strong>을 눌러 바로 추가할 수 있습니다. 
             우측 목록 내에서 카드를 드래그하여 순서를 부드럽게 조정할 수도 있습니다.
@@ -318,7 +319,7 @@ export default function AdminSettingsForm({ initialSettings, availableCreators =
                       {/* 아바타 */}
                       <div className="w-8 h-8 rounded-lg bg-neutral-50 border border-neutral-200/50 overflow-hidden flex items-center justify-center text-xs font-extrabold text-neutral-700 shrink-0 select-none">
                         {creator.avatar_url ? (
-                          <img src={creator.avatar_url} alt="avatar" className="w-full h-full object-cover" />
+                          <Image unoptimized width={32} height={32} src={creator.avatar_url} alt="avatar" className="w-full h-full object-cover" />
                         ) : (
                           (creator.display_name || creator.creator_name).charAt(0).toUpperCase()
                         )}
@@ -408,7 +409,7 @@ export default function AdminSettingsForm({ initialSettings, availableCreators =
                           {/* 아바타 */}
                           <div className="w-8 h-8 rounded-lg bg-neutral-50 border border-neutral-200/50 overflow-hidden flex items-center justify-center text-xs font-bold text-neutral-700 shrink-0 select-none">
                             {creator.avatar_url ? (
-                              <img src={creator.avatar_url} alt="avatar" className="w-full h-full object-cover" />
+                              <Image unoptimized width={32} height={32} src={creator.avatar_url} alt="avatar" className="w-full h-full object-cover" />
                             ) : (
                               (creator.display_name || creator.creator_name).charAt(0).toUpperCase()
                             )}

@@ -200,6 +200,14 @@ function getColor(color: string | string[] | undefined): string {
   return color ?? randColor();
 }
 
+// 기본값 객체는 모듈 상수로 참조 안정화 — 인라인 리터럴이면 렌더마다 새 참조가 되어
+// effect deps가 흔들리고, 부모 리렌더(에디터의 router.refresh 등)마다 캔버스가
+// 통째로 재초기화되어 진행 중인 폭죽이 전부 사라지는 가시적 배경 리셋이 생긴다.
+const DEFAULT_FIREWORK_SPEED = { min: 4, max: 8 };
+const DEFAULT_FIREWORK_SIZE = { min: 2, max: 5 };
+const DEFAULT_PARTICLE_SPEED = { min: 2, max: 7 };
+const DEFAULT_PARTICLE_SIZE = { min: 1, max: 5 };
+
 type FireworksBackgroundProps = Omit<React.ComponentProps<'div'>, 'color'> & {
   canvasProps?: React.ComponentProps<'canvas'>;
   population?: number;
@@ -216,10 +224,10 @@ function FireworksBackground({
   canvasProps,
   population = 1,
   color,
-  fireworkSpeed = { min: 4, max: 8 },
-  fireworkSize = { min: 2, max: 5 },
-  particleSpeed = { min: 2, max: 7 },
-  particleSize = { min: 1, max: 5 },
+  fireworkSpeed = DEFAULT_FIREWORK_SPEED,
+  fireworkSize = DEFAULT_FIREWORK_SIZE,
+  particleSpeed = DEFAULT_PARTICLE_SPEED,
+  particleSize = DEFAULT_PARTICLE_SIZE,
   ...props
 }: FireworksBackgroundProps) {
   const canvasRef = React.useRef<HTMLCanvasElement>(null);
@@ -233,20 +241,29 @@ function FireworksBackground({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    // 컨테이너 폭이 0인 프레임(숨김/마운트 직후)에서 0 나눗셈 → NaN 캔버스 치수 방지
+    const computeRatio = () =>
+      container.offsetWidth > 0 ? container.offsetHeight / container.offsetWidth : 0;
+
     let maxX = window.innerWidth;
-    let ratio = container.offsetHeight / container.offsetWidth;
+    let ratio = computeRatio();
     let maxY = maxX * ratio;
     canvas.width = maxX;
     canvas.height = maxY;
 
     const setCanvasSize = () => {
       maxX = window.innerWidth;
-      ratio = container.offsetHeight / container.offsetWidth;
+      ratio = computeRatio();
       maxY = maxX * ratio;
-      canvas.width = maxX;
-      canvas.height = maxY;
+      // 0크기 캔버스 방지 — 폭 0 프레임에서도 최소 1px 유지(아래 RO가 실측되는 즉시 복구)
+      canvas.width = Math.max(1, maxX);
+      canvas.height = Math.max(1, maxY);
     };
     window.addEventListener('resize', setCanvasSize);
+    // 첫 마운트 프레임에 컨테이너 폭이 0이면 window resize 전까지 영구 불가시 상태가 됨 —
+    // 컨테이너 실측 크기가 생기는 즉시 재측정해 복구한다(animate-gravity-stars와 동일 패턴)
+    const resizeObserver = new ResizeObserver(() => setCanvasSize());
+    resizeObserver.observe(container);
 
     const explosions: ParticleType[] = [];
     const fireworks: FireworkType[] = [];
@@ -255,7 +272,12 @@ function FireworksBackground({
       explosions.push(...particles);
     };
 
+    // 언마운트 후에도 자기재귀 setTimeout 체인이 영원히 돌던 누수 방지용 플래그/핸들
+    let disposed = false;
+    let launchTimeoutId: ReturnType<typeof setTimeout> | undefined;
+
     const launchFirework = () => {
+      if (disposed) return;
       const x = rand(maxX * 0.1, maxX * 0.9);
       const y = maxY;
       const targetY = rand(maxY * 0.1, maxY * 0.4);
@@ -276,7 +298,7 @@ function FireworksBackground({
         ),
       );
       const timeout = rand(300, 800) / population;
-      setTimeout(launchFirework, timeout);
+      launchTimeoutId = setTimeout(launchFirework, timeout);
     };
 
     launchFirework();
@@ -309,33 +331,14 @@ function FireworksBackground({
 
     animate();
 
-    const handleClick = (event: MouseEvent) => {
-      const x = event.clientX;
-      const y = maxY;
-      const targetY = event.clientY;
-      const fireworkColor = getColor(color);
-      const speed = getValueByRange(fireworkSpeed);
-      const size = getValueByRange(fireworkSize);
-      fireworks.push(
-        createFirework(
-          x,
-          y,
-          targetY,
-          fireworkColor,
-          speed,
-          size,
-          particleSpeed,
-          particleSize,
-          handleExplosion,
-        ),
-      );
-    };
-
-    window.addEventListener('click', handleClick);
+    // 폭죽은 launchFirework 로 자동 발사된다. 예전엔 여기서 window 'click' 리스너로 클릭마다
+    // 폭죽을 쏴, 내비게이션·링크·에디터 등 사이트 전역 어디를 클릭해도 폭죽이 터지는 버그가 있었다 → 삭제.
 
     return () => {
+      disposed = true;
+      if (launchTimeoutId !== undefined) clearTimeout(launchTimeoutId);
+      resizeObserver.disconnect();
       window.removeEventListener('resize', setCanvasSize);
-      window.removeEventListener('click', handleClick);
       cancelAnimationFrame(animationFrameId);
     };
   }, [

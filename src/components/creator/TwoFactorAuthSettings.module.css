@@ -1,0 +1,30 @@
+.section { padding-top: 24px; border-top: 1px solid #e5e5df; }
+.title { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; font-size: 18px; font-weight: 700; color: #242622; }
+.button, .closeButton { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; min-height: 44px; padding: 9px 14px; border: 1px solid #ccd1c1; border-radius: 8px; background: #fff; color: #242622; font-size: 13px; font-weight: 650; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease; }
+.button:hover:not(:disabled), .closeButton:hover:not(:disabled) { border-color: #858d78; background: #e8e9df; color: #242622; }
+.primary { border-color: #242622; background: #242622; color: #fff; }
+.primary:hover:not(:disabled) { border-color: #3d4437; background: #3d4437; color: #fff; }
+.dangerOutline { border-color: #d7b9b4; color: #a43f32; }
+.dangerOutline:hover:not(:disabled) { border-color: #b87569; background: #fff0ec; color: #822d23; }
+.danger { border-color: #a43f32; background: #a43f32; color: #fff; }
+.danger:hover:not(:disabled) { border-color: #822d23; background: #822d23; color: #fff; }
+.section .button:focus-visible, .dialogBody .button:focus-visible, .dialogBody .closeButton:focus-visible, .input:focus-visible { outline: 2px solid #46563b; outline-offset: 3px; }
+.button:disabled, .closeButton:disabled { opacity: .55; cursor: not-allowed; }
+.dialogBody { min-width: 0; padding: 24px; }
+.dialogHeader { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+.dialogHeader h3 { font-size: 19px; font-weight: 750; color: #242622; }
+.dialogHeader h3:focus { outline: none; }
+.closeButton { width: 44px; padding: 8px; border-color: transparent; }
+.label { display: block; margin: 12px 0 7px; color: #4c5443; font-size: 12px; font-weight: 650; }
+.inputRow { display: flex; align-items: stretch; flex-wrap: wrap; gap: 8px; }
+.input { display: block; width: 100%; min-width: 0; min-height: 44px; border: 1px solid #cbd0c2; border-radius: 7px; padding: 10px 12px; background: #fff; color: #242622; font-size: 16px; }
+.inputRow .input { flex: 1 1 130px; width: 0; }
+.input:disabled { background: #f0f1eb; color: #68715d; }
+.secret { font-family: monospace; font-size: 12px; }
+.otp { text-align: center; letter-spacing: .2em; }
+.form { margin-top: 20px; border-top: 1px solid #e2e4db; padding-top: 6px; }
+.actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+.error, .success { margin: 16px 0; border: 1px solid #dfc4be; border-radius: 8px; padding: 11px 13px; background: #fff5f2; color: #963b2c; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.success { border-color: #cbd4bf; background: #f1f5eb; color: #46563b; }
+@media (max-width: 600px) { .dialogBody { padding: 20px; } .actions { flex-direction: column-reverse; } .actions .button { width: 100%; } }
+@media (prefers-reduced-motion: reduce) { .button, .closeButton { transition: none; } }

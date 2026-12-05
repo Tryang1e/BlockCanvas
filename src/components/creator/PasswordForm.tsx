@@ -1,9 +1,11 @@
 'use client'
 
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { changePasswordAction } from '@/app/actions/auth'
+import { validatePassword, PASSWORD_POLICY_HINT } from '@/lib/password-policy'
 
 export default function PasswordForm({ creatorName }: { creatorName: string }) {
+  const fieldId = useId()
   const [currentPass, setCurrentPass] = useState('')
   const [newPass, setNewPass] = useState('')
   const [confirmPass, setConfirmPass] = useState('')
@@ -16,13 +18,14 @@ export default function PasswordForm({ creatorName }: { creatorName: string }) {
     setMessage('')
     setError('')
 
-    if (newPass !== confirmPass) {
-      setError('새 비밀번호가 일치하지 않습니다.')
+    const pwCheck = validatePassword(newPass)
+    if (!pwCheck.ok) {
+      setError(pwCheck.error || '비밀번호 형식을 확인해 주세요.')
       return
     }
 
-    if (newPass.length < 6) {
-      setError('새 비밀번호는 6자 이상이어야 합니다.')
+    if (newPass !== confirmPass) {
+      setError('새 비밀번호가 일치하지 않습니다.')
       return
     }
 
@@ -37,7 +40,7 @@ export default function PasswordForm({ creatorName }: { creatorName: string }) {
         setNewPass('')
         setConfirmPass('')
       }
-    } catch (err) {
+    } catch {
       setError('서버 오류가 발생했습니다.')
     }
     setIsLoading(false)
@@ -45,25 +48,36 @@ export default function PasswordForm({ creatorName }: { creatorName: string }) {
 
   return (
     <form onSubmit={handleSubmit} className="space-y-3">
-      {error && <p className="text-sm text-red-600 font-bold">{error}</p>}
-      {message && <p className="text-sm text-green-600 font-bold">{message}</p>}
+      {error && <p role="alert" className="text-sm text-red-600 font-bold">{error}</p>}
+      {message && <p role="status" className="text-sm text-green-600 font-bold">{message}</p>}
+      <label htmlFor={`${fieldId}-current`} className="block text-xs font-semibold text-neutral-600">현재 비밀번호</label>
       <input 
+        id={`${fieldId}-current`}
+        autoComplete="current-password"
         type="password" 
         value={currentPass}
         onChange={(e) => setCurrentPass(e.target.value)}
         placeholder="현재 비밀번호 (기존 가입자는 비워두세요)" 
         className="w-full border border-neutral-200 p-3 rounded-lg bg-neutral-50 focus:bg-white focus:outline-none focus:border-black focus:ring-1 focus:ring-black transition-all font-medium text-sm" 
       />
-      <input 
-        type="password" 
+      <label htmlFor={`${fieldId}-new`} className="block text-xs font-semibold text-neutral-600">새 비밀번호</label>
+      <input
+        id={`${fieldId}-new`}
+        autoComplete="new-password"
+        aria-describedby={`${fieldId}-policy`}
+        type="password"
         value={newPass}
         onChange={(e) => setNewPass(e.target.value)}
-        placeholder="새 비밀번호" 
+        placeholder="새 비밀번호"
         required
-        className="w-full border border-neutral-200 p-3 rounded-lg bg-neutral-50 focus:bg-white focus:outline-none focus:border-black focus:ring-1 focus:ring-black transition-all font-medium text-sm" 
+        className="w-full border border-neutral-200 p-3 rounded-lg bg-neutral-50 focus:bg-white focus:outline-none focus:border-black focus:ring-1 focus:ring-black transition-all font-medium text-sm"
       />
-      <input 
-        type="password" 
+      <p id={`${fieldId}-policy`} className="text-xs text-neutral-600 font-medium -mt-1 pl-1">{PASSWORD_POLICY_HINT}</p>
+      <label htmlFor={`${fieldId}-confirm`} className="block text-xs font-semibold text-neutral-600">새 비밀번호 확인</label>
+      <input
+        id={`${fieldId}-confirm`}
+        autoComplete="new-password"
+        type="password"
         value={confirmPass}
         onChange={(e) => setConfirmPass(e.target.value)}
         placeholder="새 비밀번호 확인" 
@@ -71,7 +85,7 @@ export default function PasswordForm({ creatorName }: { creatorName: string }) {
         className="w-full border border-neutral-200 p-3 rounded-lg bg-neutral-50 focus:bg-white focus:outline-none focus:border-black focus:ring-1 focus:ring-black transition-all font-medium text-sm" 
       />
       <button 
-        className="mt-2 bg-neutral-900 text-white px-5 py-2.5 rounded-lg text-sm font-bold shadow hover:bg-black transition-colors disabled:opacity-50"
+        className="mt-2 min-h-[44px] bg-neutral-900 text-white px-5 py-2.5 rounded-lg text-sm font-bold shadow enabled:hover:bg-neutral-700 focus-visible:bg-neutral-700 transition-colors disabled:opacity-50 disabled:cursor-wait"
         type="submit"
         disabled={isLoading}
       >

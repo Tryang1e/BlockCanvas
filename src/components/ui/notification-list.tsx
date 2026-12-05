@@ -40,13 +40,13 @@ const textSwitchTransition: Transition = {
 };
 
 const notificationTextVariants = {
-  collapsed: { opacity: 1, y: 0, pointerEvents: 'auto' as any },
-  expanded: { opacity: 0, y: -16, pointerEvents: 'none' as any },
+  collapsed: { opacity: 1, y: 0, pointerEvents: 'auto' as const },
+  expanded: { opacity: 0, y: -16, pointerEvents: 'none' as const },
 };
 
 const viewAllTextVariants = {
-  collapsed: { opacity: 0, y: 16, pointerEvents: 'none' as any },
-  expanded: { opacity: 1, y: 0, pointerEvents: 'auto' as any },
+  collapsed: { opacity: 0, y: 16, pointerEvents: 'none' as const },
+  expanded: { opacity: 1, y: 0, pointerEvents: 'auto' as const },
 };
 
 export function NotificationList({ notifications, onViewAll }: NotificationListProps) {

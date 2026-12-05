@@ -1,0 +1,290 @@
+.root, .dialog { --plot-accent: #755025; --plot-accent-hover: #63421f; --plot-soft: #f5ecdc; --plot-line: #b69b73; --plot-border: #dedbd2; --plot-ink: #272823; }
+.root { display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 18px 32px 24px; color: #272823; }
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; flex-shrink: 0; }
+.toolbar > .quietButton { margin-left: auto; }
+.toolbarActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.toolbarActions > :is(button, a) { flex-shrink: 0; }
+.listButton, .quietButton, .primaryButton, .secondaryButton, .dangerButton { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 48px; padding: 10px 12px; border-radius: 8px; font-size: 13px; font-weight: 600; line-height: 1.5; text-decoration: none; cursor: pointer; transition: color 140ms ease, border-color 140ms ease, background-color 140ms ease; }
+.listButton { border: 1px solid #dedbd2; background: #fffefa; color: var(--plot-ink); }
+.listButton > span { color: var(--plot-ink); font-size: 13px; font-variant-numeric: tabular-nums; }
+.listButton:hover:not(:disabled), .secondaryButton:hover:not(:disabled) { border-color: var(--plot-line); color: var(--plot-accent); background: var(--plot-soft); }
+.quietButton { color: #5f6058; padding-left: 9px; padding-right: 9px; }
+.quietButton:hover:not(:disabled) { color: var(--plot-accent); background: var(--plot-soft); }
+.primaryButton { flex-shrink: 0; border: 1px solid var(--plot-accent); color: #fff; background: var(--plot-accent); }
+.primaryButton:hover:not(:disabled) { background: var(--plot-accent-hover); border-color: var(--plot-accent-hover); }
+.secondaryButton { flex-shrink: 0; border: 1px solid #dedbd2; color: #272823; background: #fffefa; }
+.dangerButton { width: 100%; margin-top: 12px; border: 1px solid #dedbd2; color: #a23f35; background: #fffefa; }
+.dangerButton:hover:not(:disabled) { border-color: #b36b5c; background: #f1f0eb; }
+.root button:disabled, .dialog button:disabled { opacity: .5; cursor: not-allowed; }
+.workspace { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-areas: "picker" "map" "details"; gap: 14px; min-width: 0; }
+.mapArea { grid-area: map; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.mapLabel { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; min-width: 0; padding: 0 2px; flex-shrink: 0; }
+.mapLabel h3 { flex-shrink: 0; font-size: 16px; line-height: 1.5; font-weight: 700; }
+.mapLabel > :is(strong, span) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #63645b; font-size: 13px; line-height: 1.5; }
+.mapLabel > strong { color: var(--plot-ink); font-size: 14px; font-weight: 650; }
+.mapHeading { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-shrink: 0; }
+.mapHeading h2 { font-size: 17px; font-weight: 750; }
+.mapHeading > span { display: inline-flex; align-items: center; gap: 5px; color: #63645b; font-size: 13px; }
+.findPlotButton { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 48px; padding: 8px 10px; border: 1px solid var(--plot-border); border-radius: 8px; color: var(--plot-ink); background: #fffefa; font-size: 14px; font-weight: 650; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease; }
+.findPlotButton > svg { flex-shrink: 0; }
+.findPlotButton > span { color: #63645b; font-size: 13px; font-variant-numeric: tabular-nums; }
+.findPlotButton:hover:not(:disabled), .findPlotButton[aria-expanded='true'] { color: var(--plot-accent); border-color: var(--plot-line); background: var(--plot-soft); }
+.purchaseGuide { display: flex; align-items: flex-start; gap: 8px; flex-shrink: 0; padding: 12px 12px 12px 16px; border: 1px solid var(--plot-border); border-left: 3px solid var(--plot-border); border-radius: 8px; background: #fffefa; font-size: 14px; line-height: 1.6; }
+.purchaseGuide[hidden] { display: none; }
+.purchaseGuide > div { flex: 1; min-width: 0; }
+.purchaseGuide strong { color: var(--plot-ink); font-weight: 700; }
+.purchaseGuide p { margin-top: 4px; color: #5f6058; }
+.purchaseGuide b { color: var(--plot-ink); font-weight: 650; }
+.infoPanel > .purchaseGuide { position: relative; display: block; margin-bottom: 16px; padding: 10px; }
+.infoPanel > .purchaseGuide[hidden] { display: none; }
+.infoPanel > .purchaseGuide strong { display: block; padding-right: 36px; }
+.infoPanel > .purchaseGuide > .closeButton { position: absolute; top: 3px; right: 3px; }
+.purchaseGuide .secondaryButton { margin-top: 10px; }
+.mapSurface { min-width: 0; }
+.mapSurface > div { border-color: var(--plot-border); border-radius: 10px; background: #fffefa; box-shadow: none; }
+.mapSurface :is([data-dynmap-toolbar], [data-map-toolbar]), .mapSurface :is([data-dynmap-status], [data-map-status]) { border-color: var(--plot-border); background: #fffefa; }
+.mapSurface :is([data-dynmap-toolbar], [data-map-toolbar]) { gap: 6px; }
+.mapSurface :is([data-dynmap-toolbar], [data-map-toolbar]) :is(button, select) { min-width: 44px; min-height: 44px; font-size: 13px; transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease; }
+.mapSurface :is([data-dynmap-toolbar], [data-map-toolbar]) button > svg { width: 18px; height: 18px; flex-shrink: 0; }
+.mapSurface :is([data-dynmap-toolbar], [data-map-toolbar]) :is(button, select):hover:not(:disabled) { color: var(--plot-accent); border-color: var(--plot-line); background: var(--plot-soft); }
+.mapSurface :is([data-dynmap-toolbar], [data-map-toolbar]) button[aria-pressed='true'] { color: var(--plot-accent); border-color: var(--plot-accent); background: var(--plot-soft); }
+.mapSurface :is([data-dynmap-toolbar], [data-map-toolbar]) :is(button, select):focus-visible { outline: 2px solid var(--plot-accent); outline-offset: -3px; }
+.mapCanvas { min-height: 260px; height: clamp(280px, 38dvh, 400px); }
+.sidePanel { grid-area: details; display: flex; flex-direction: column; min-width: 0; border: 1px solid #dedbd2; border-radius: 10px; background: #fffefa; box-shadow: none; }
+.quickPicker { grid-area: picker; display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 12px; border: 1px solid #dedbd2; border-radius: 10px; background: #fffefa; }
+.pickerTitle { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 32px; margin-bottom: 8px; flex-shrink: 0; color: var(--plot-ink); font-size: 16px; font-weight: 700; }
+.pickerTitle > span { color: #63645b; font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.loadNotice { margin-bottom: 14px; padding: 10px; border: 1px solid #dedbd2; border-radius: 8px; background: #f1f0eb; color: #5f6058; font-size: 14px; line-height: 1.6; }
+.loadNotice small { display: block; margin-top: 5px; font-size: 13px; }
+.loadNotice button { width: 100%; margin-top: 8px; }
+.operationStatus { display: flex; align-items: center; gap: 6px; margin-bottom: 12px; color: #63645b; font-size: 14px; line-height: 1.6; }
+.operationStatus svg { flex-shrink: 0; }
+.infoPanel { min-width: 0; padding: 17px; }
+.sectionTitle { margin-bottom: 14px; color: #63645b; font-size: 14px; font-weight: 650; }
+.selectedHeading { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.selectedHeading > strong { min-width: 0; font-size: 18px; line-height: 1.5; overflow-wrap: anywhere; }
+.statusBadge { flex-shrink: 0; padding: 3px 6px; border: 1px solid #dedbd2; border-radius: 8px; color: var(--plot-ink); background: #f1f0eb; font-size: 12px; font-weight: 600; }
+.plotMetadata { margin: 7px 0 14px; color: #63645b; font-size: 14px; line-height: 1.8; overflow-wrap: anywhere; }
+.plotMetadata code { color: #63645b; font-size: 13px; }
+.memberButton { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 58px; padding: 10px 12px; border: 1px solid #dedbd2; border-radius: 8px; color: var(--plot-ink); background: #fffefa; text-align: left; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease; }
+.memberButton:hover:not(:disabled) { color: var(--plot-accent); border-color: var(--plot-line); background: var(--plot-soft); }
+.memberButton > span { flex: 1; font-size: 13px; font-weight: 600; }
+.memberButton small { display: block; margin-top: 2px; color: #63645b; font-size: 12px; font-weight: 500; }
+.management { margin-top: 18px; border-top: 1px solid #dedbd2; padding-top: 4px; }
+.management > summary { display: flex; align-items: center; gap: 7px; min-height: 48px; padding: 4px 6px; border-radius: 6px; color: var(--plot-ink); font-size: 13px; font-weight: 600; list-style: none; cursor: pointer; }
+.management > summary::-webkit-details-marker { display: none; }
+.management > summary:hover { color: var(--plot-accent); background: var(--plot-soft); }
+.management > summary > span { margin-left: auto; color: var(--plot-accent); font-size: 12px; font-weight: 500; }
+.management > summary > svg:last-child { margin-left: auto; flex-shrink: 0; transition: transform 140ms ease; }
+.management > summary > span + svg:last-child { margin-left: 0; }
+.management[open] > summary { margin-bottom: 12px; }
+.management[open] > summary > svg:last-child { transform: rotate(180deg); }
+.fieldLabel, .inviteForm > label { display: block; margin-bottom: 7px; color: #63645b; font-size: 14px; font-weight: 650; }
+.inputRow { display: flex; align-items: stretch; gap: 7px; }
+.inputRow input { flex: 1; min-width: 0; min-height: 48px; width: 100%; padding: 9px 10px; border: 1px solid #dedbd2; border-radius: 8px; color: #272823; background: #fffefa; font-size: 14px; outline: none; }
+.inputRow input:focus { border-color: var(--plot-accent); outline: 2px solid var(--plot-accent); outline-offset: 1px; }
+.inputRow input::placeholder { color: #63645b; }
+.auctionArea { margin-top: 15px; padding-top: 15px; border-top: 1px solid #dedbd2; }
+.auctionPrice { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; color: var(--plot-ink); font-size: 14px; font-weight: 650; }
+.transferNotice { margin-top: 15px; border-top: 1px solid #dedbd2; padding-top: 6px; }
+.transferNotice summary { display: flex; align-items: center; gap: 7px; min-height: 48px; border-radius: 8px; color: #63645b; font-size: 13px; font-weight: 600; cursor: pointer; list-style: none; }
+.transferNotice summary:hover { color: var(--plot-accent); background: var(--plot-soft); }
+.transferNotice summary::-webkit-details-marker { display: none; }
+.transferNotice summary > svg:last-child { margin-left: auto; transition: transform 140ms ease; }
+.transferNotice[open] summary > svg:last-child { transform: rotate(180deg); }
+.transferNotice ul { display: grid; gap: 12px; padding: 3px 0 9px; list-style: none; }
+.transferNotice li { color: #63645b; font-size: 14px; line-height: 1.8; overflow-wrap: anywhere; }
+.transferNotice li small { display: block; color: #63645b; font-size: 13px; }
+.transferActions { display: flex; gap: 6px; margin-top: 8px; }
+.emptyState { display: flex; align-items: center; flex-direction: column; gap: 12px; padding: 24px 12px; color: #63645b; text-align: center; }
+.emptyState strong { font-size: 14px; color: #5f6058; line-height: 1.7; }
+.emptyState p { font-size: 14px; color: #63645b; line-height: 1.8; }
+.mapSkeleton { grid-area: map; min-height: 320px; border-radius: 10px; }
+.infoSkeleton { grid-area: details; min-height: 240px; border-radius: 10px; }
+.dialog { width: min(760px, calc(100vw - 32px)); max-width: none; max-height: calc(100dvh - 40px); margin: auto; padding: 0; overflow: hidden; border: 1px solid #dedbd2; border-radius: 10px; color: #272823; background: #fffefa; }
+.dialog[open] { display: flex; flex-direction: column; }
+.dialog::backdrop { background: #25262666; }
+.dialogHeader { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-shrink: 0; padding: 18px 18px 16px 22px; border-bottom: 1px solid #dedbd2; }
+.dialogHeader h2 { font-size: 18px; font-weight: 750; line-height: 1.6; }
+.dialogHeader p { margin-top: 4px; color: #63645b; font-size: 14px; line-height: 1.7; }
+.closeButton { display: flex; align-items: center; justify-content: center; flex-shrink: 0; width: 44px; height: 44px; border-radius: 8px; color: #63645b; cursor: pointer; }
+.closeButton:hover:not(:disabled) { color: var(--plot-accent); background: var(--plot-soft); }
+.dialogBody { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 20px 22px; scrollbar-width: thin; scrollbar-color: #d7d7d2 transparent; }
+.listTools { display: flex; flex-direction: column; align-items: stretch; gap: 8px; margin-bottom: 10px; flex-shrink: 0; min-width: 0; }
+.filters { display: flex; flex-wrap: wrap; gap: 5px; }
+.quickPicker .filters button { flex: 1 0 auto; gap: 4px; padding: 8px; }
+.quickPicker .filters button span { font-size: 12px; }
+.filters button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 48px; padding: 10px 12px; border: 1px solid #dedbd2; border-radius: 8px; color: #5f6058; background: #fffefa; font-size: 13px; font-weight: 600; cursor: pointer; }
+.filters button span { font-size: 13px; font-variant-numeric: tabular-nums; }
+.filters button:hover:not(:disabled):not([aria-pressed='true']) { color: var(--plot-accent); border-color: var(--plot-line); background: var(--plot-soft); }
+.filters button[aria-pressed='true'] { color: var(--plot-accent); border-color: var(--plot-accent); background: var(--plot-soft); }
+.searchField { display: flex; align-items: center; gap: 8px; order: -1; flex: 0 0 auto; min-width: 0; width: 100%; min-height: 48px; padding-left: 11px; border: 1px solid #dedbd2; border-radius: 8px; color: #63645b; background: #fffefa; }
+.searchField input { min-width: 0; width: 100%; min-height: 46px; padding-right: 10px; outline: none; color: #272823; background: transparent; font-size: 14px; }
+.searchField button { display: flex; align-items: center; justify-content: center; flex-shrink: 0; width: 44px; height: 44px; cursor: pointer; }
+.plotGroups { display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; max-height: 240px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #c8c4b9 transparent; padding: 2px; }
+.plotGroups > section { flex-shrink: 0; }
+.groupToggle { display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; min-height: 48px; padding: 8px 6px; border-radius: 6px; color: #5f6058; text-align: left; font-size: 14px; cursor: pointer; }
+.groupToggle > strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 650; }
+.groupToggle > svg { flex-shrink: 0; }
+.groupToggle:hover:not(:disabled) { color: var(--plot-accent); background: var(--plot-soft); }
+.groupToggle span { margin-left: auto; flex-shrink: 0; color: #63645b; font-size: 13px; }
+.groupToggle > svg:last-child { transition: transform 140ms ease; }
+.groupToggle[aria-expanded='false'] > svg:last-child { transform: rotate(-90deg); }
+.root .groupToggle:disabled, .dialog .groupToggle:disabled { opacity: 1; cursor: default; }
+.plotGrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; gap: 6px; }
+.plotCard { position: relative; display: grid; grid-template-rows: 32px minmax(16px, 1fr); align-items: center; justify-items: center; gap: 2px; min-width: 0; min-height: 76px; height: 76px; padding: 4px 3px; border: 1px solid #e3ded3; border-radius: 6px; color: var(--plot-ink); background: #fffefa; text-align: center; cursor: pointer; transition: border-color 140ms ease, background-color 140ms ease; }
+.plotCard:hover:not(:disabled) { border-color: var(--plot-line); background: var(--plot-soft); }
+.plotCard[aria-pressed='true'] { border-color: var(--plot-accent); background: var(--plot-soft); }
+.plotCard[aria-pressed='true']:hover:not(:disabled) { border-color: var(--plot-accent-hover); }
+.plotCard[aria-pressed='true']::before { content: ''; position: absolute; top: 8px; bottom: 8px; left: 0; width: 3px; background: var(--plot-accent); }
+.plotIcon { display: block; flex-shrink: 0; width: 32px; height: 32px; object-fit: contain; image-rendering: pixelated; pointer-events: none; }
+.plotIcon > :is(img, svg) { display: block; width: 100%; height: 100%; }
+.plotCoordinates { display: block; min-width: 0; max-width: 100%; color: var(--plot-ink); font-size: 13px; font-weight: 650; line-height: 16px; font-variant-numeric: tabular-nums; white-space: normal; overflow-wrap: anywhere; }
+.plotCard[aria-pressed='true'] .plotCoordinates { color: var(--plot-accent); }
+.plotSelectedMark { position: absolute; top: 4px; right: 4px; display: flex; align-items: center; justify-content: center; width: 16px; height: 16px; padding: 2px; border-radius: 50%; color: #fff; background: var(--plot-accent); pointer-events: none; }
+.plotSelectedMark > svg { width: 12px; height: 12px; }
+.moreButton { width: 100%; min-height: 48px; margin-top: 9px; border: 1px dashed #dedbd2; border-radius: 8px; color: var(--plot-ink); font-size: 13px; font-weight: 600; cursor: pointer; }
+.moreButton:hover:not(:disabled) { color: var(--plot-accent); border-color: var(--plot-line); background: var(--plot-soft); }
+.inviteForm { margin-bottom: 22px; }
+.memberList h3 { margin-bottom: 12px; color: #63645b; font-size: 15px; font-weight: 700; }
+.memberList h3 span { margin-left: 7px; color: #63645b; font-size: 13px; font-weight: 500; }
+.memberList > p { padding: 18px 0; color: #63645b; font-size: 14px; }
+.memberList > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.memberList > div > span { padding-left: 8px; border-radius: 8px; font-size: 14px; }
+.memberList button { min-width: 44px; min-height: 44px; border-radius: 8px; }
+.memberList button > svg { width: 18px; height: 18px; }
+.dialogMessage { margin-bottom: 16px; padding: 10px 12px; border: 1px solid #dedbd2; border-radius: 8px; color: #63645b; background: #f1f0eb; font-size: 14px; line-height: 1.7; overflow-wrap: anywhere; }
+.dialogMessage[data-error] { border-color: #dedbd2; background: #f1f0eb; color: #a23f35; }
+.root button:focus-visible, .root a:focus-visible, .root summary:focus-visible, .dialog button:focus-visible { outline: 2px solid var(--plot-accent); outline-offset: 3px; }
+.root .dangerButton:focus-visible, .dialog .dangerButton:focus-visible, .dialog .memberList button:focus-visible { outline-color: #a23f35; }
+.infoPanel:focus-visible, .quickPicker:focus-visible, .mapArea:focus-visible { outline: 2px solid var(--plot-accent); outline-offset: -3px; }
+.root .plotCard:focus-visible, .root .groupToggle:focus-visible { outline-offset: -3px; }
+.searchField:focus-within { border-color: var(--plot-accent); outline: 2px solid var(--plot-accent); outline-offset: 1px; }
+:is(.listButton, .quietButton, .primaryButton, .secondaryButton, .dangerButton, .memberButton) > svg { flex-shrink: 0; }
+
+.plotSelectedMark { z-index: 1; }
+
+@media (hover: hover) and (pointer: fine) {
+  .plotIcon { transition: transform 160ms steps(3, end); }
+  .plotCard:hover:not(:disabled) .plotIcon { transform: translateY(-2px); }
+  .plotCard:active:not(:disabled) .plotIcon { transform: translateY(0); }
+}
+
+@media (min-width: 1000px) and (min-height: 540px) {
+  .root { height: 100%; min-height: 0; padding: 8px 24px 12px; gap: 8px; }
+  .workspace { flex: 1; min-height: 0; grid-template-columns: 200px minmax(0, 1fr) 200px; grid-template-rows: minmax(0, 1fr); grid-template-areas: "picker map details"; gap: 12px; }
+  .quickPicker { min-height: 0; overflow: hidden; }
+  .plotGroups { flex: 1; max-height: none; }
+  .mapArea, .mapSurface { min-height: 0; }
+  .mapArea { gap: 8px; }
+  .mapSurface { flex: 1; }
+  .mapSurface > div { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+  .mapSurface :is([data-dynmap-toolbar], [data-map-toolbar]), .mapSurface :is([data-dynmap-status], [data-map-status]) { flex-shrink: 0; padding-top: 4px; padding-bottom: 4px; }
+  .mapSurface :is([data-dynmap-toolbar], [data-map-toolbar]) { column-gap: 4px; padding-left: 8px; padding-right: 8px; }
+  .mapCanvas { flex: 1; height: auto; min-height: 0; }
+  .sidePanel { align-self: start; min-height: 0; max-height: 100%; overflow: hidden; }
+  .infoPanel { flex: 0 1 auto; min-height: 0; overflow-y: auto; padding: 10px; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #c8c4b9 transparent; }
+  .sectionTitle { margin-bottom: 8px; font-size: 13px; }
+  .selectedHeading { gap: 6px; }
+  .selectedHeading > strong { font-size: 16px; }
+  .plotMetadata { margin: 6px 0 8px; font-size: 13px; line-height: 1.65; }
+  .memberButton { gap: 6px; min-height: 48px; padding: 6px 8px; }
+  .memberButton > span { min-width: 0; }
+  .memberButton > svg:first-child { width: 18px; height: 18px; }
+  .memberButton > svg:last-child { width: 14px; height: 14px; }
+  .management { margin-top: 10px; }
+  .management > summary { gap: 5px; padding-left: 2px; padding-right: 2px; }
+  .infoPanel .inputRow { flex-direction: column; }
+  .infoPanel .inputRow > button { align-self: flex-end; }
+  .infoPanel .auctionPrice { overflow-wrap: anywhere; }
+  .infoPanel .auctionPrice > svg { flex-shrink: 0; }
+  .transferActions { flex-wrap: wrap; }
+  .mapSkeleton, .infoSkeleton { min-height: 0; height: 100%; }
+}
+
+@media (min-width: 700px) and (max-width: 999px), (min-width: 700px) and (max-height: 539px) {
+  .workspace { grid-template-columns: 200px minmax(0, 1fr); grid-template-rows: minmax(420px, min(65dvh, 620px)) auto; grid-template-areas: "picker map" "details details"; }
+  .quickPicker { min-height: 0; overflow: hidden; }
+  .plotGroups { flex: 1; max-height: none; }
+  .mapArea, .mapSurface { min-height: 0; }
+  .mapSurface { flex: 1; }
+  .mapSurface > div { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+  .mapSurface :is([data-dynmap-toolbar], [data-map-toolbar]), .mapSurface :is([data-dynmap-status], [data-map-status]) { flex-shrink: 0; }
+  .mapCanvas { flex: 1; height: auto; min-height: 0; }
+}
+
+@media (min-width: 700px) {
+  .quickPicker { padding: 8px; }
+  .pickerTitle { min-height: 28px; margin-bottom: 6px; font-size: 14px; }
+  .listTools { gap: 6px; margin-bottom: 6px; }
+  .quickPicker .filters button { padding: 5px 6px; font-size: 12px; }
+  .quickPicker .searchField { gap: 5px; padding-left: 8px; }
+  .quickPicker .searchField > svg { width: 16px; flex-shrink: 0; }
+  .quickPicker .searchField input { font-size: 13px; }
+  .plotGroups { gap: 8px; }
+  .groupToggle { gap: 5px; padding: 5px 2px; font-size: 13px; }
+  .groupToggle > svg:first-child { display: none; }
+  .groupToggle span { font-size: 12px; }
+  .plotGrid { gap: 4px; }
+  .plotCard { height: auto; }
+}
+
+@media (min-width: 700px) and (pointer: fine) {
+  .quickPicker .filters button, .groupToggle { min-height: 36px; }
+  .quickPicker .searchField { min-height: 36px; }
+  .quickPicker .searchField input { min-height: 34px; }
+  .quickPicker .searchField button { width: 34px; height: 34px; }
+}
+
+@media (max-width: 699px) {
+  .root { padding: 16px; }
+  .toolbar { align-items: flex-start; gap: 5px; }
+  .toolbarActions { width: 100%; gap: 6px; }
+  .toolbarActions > a { margin-left: auto; }
+  .listButton, .quietButton { padding-left: 8px; padding-right: 8px; }
+  .listButton { gap: 5px; }
+  .mapHeading { flex-wrap: wrap; gap: 5px; }
+  /* The map toolbar stays one row that scrolls sideways. Wrapped, its 44px controls took two or three rows
+     (111-161px) of the 309px map box and left the map 116-166px. */
+  .mapSurface :is([data-dynmap-toolbar], [data-map-toolbar]) { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; scrollbar-color: #c8c4b9 transparent; }
+  .mapSurface :is([data-dynmap-toolbar], [data-map-toolbar]) > * { flex-shrink: 0; }
+  .mapSurface :is([data-dynmap-toolbar], [data-map-toolbar]), .mapSurface :is([data-dynmap-status], [data-map-status]) { padding-top: 4px; padding-bottom: 4px; }
+  .dialog { width: calc(100vw - 20px); max-height: calc(100dvh - 24px); }
+  .dialogHeader { padding: 14px 10px 14px 16px; gap: 8px; }
+  .dialogBody { padding: 16px; }
+  .inputRow input, .searchField input { font-size: 16px; }
+  .filters { gap: 4px; }
+  .filters button { padding-left: 9px; padding-right: 9px; }
+  .searchField { min-width: 0; }
+  .memberList button { min-width: 44px; min-height: 44px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :is(.listButton, .quietButton, .primaryButton, .secondaryButton, .dangerButton, .findPlotButton, .memberButton, .closeButton, .moreButton), .filters button {
+    transition: transform 140ms ease, box-shadow 140ms ease, color 140ms ease, border-color 140ms ease, background-color 140ms ease;
+  }
+  .groupToggle, .plotCard {
+    transition: box-shadow 140ms ease, color 140ms ease, border-color 140ms ease, background-color 140ms ease;
+  }
+  :is(.listButton, .quietButton, .primaryButton, .secondaryButton, .dangerButton, .findPlotButton, .memberButton, .closeButton, .moreButton):active:not(:disabled):not([aria-disabled="true"]),
+  .filters button:active:not(:disabled):not([aria-disabled="true"]) {
+    transform: translateY(1px);
+    box-shadow: inset 0 1px 2px #3d2a1514;
+  }
+  :is(.groupToggle, .plotCard):active:not(:disabled):not([aria-disabled="true"]) {
+    box-shadow: inset 0 1px 2px #3d2a1514;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  :is(.listButton, .quietButton, .primaryButton, .secondaryButton, .dangerButton, .findPlotButton, .memberButton, .closeButton, .moreButton):hover:not(:active):not(:disabled):not([aria-disabled="true"]),
+  .filters button:hover:not(:active):not(:disabled):not([aria-disabled="true"]) {
+    transform: translateY(-1px);
+    box-shadow: 0 2px 4px #3d2a150d;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .root *, .root *::before, .root *::after, .dialog *, .dialog *::before, .dialog *::after { transition: none !important; scroll-behavior: auto !important; }
+  .plotCard:hover:not(:disabled) .plotIcon { transform: none; }
+}

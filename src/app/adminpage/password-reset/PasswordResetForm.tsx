@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useTransition, useEffect } from 'react'
+import React, { useState, useTransition } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { resetUserPasswordByAdminAction } from '@/app/actions/auth'
 
@@ -12,7 +12,6 @@ interface UserItem {
 
 export default function PasswordResetForm({ userList }: { userList: UserItem[] }) {
   const [isPending, startTransition] = useTransition()
-  const [selectedEmail, setSelectedEmail] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error', text: string } | null>(null)
   const [copied, setCopied] = useState(false)
@@ -21,11 +20,9 @@ export default function PasswordResetForm({ userList }: { userList: UserItem[] }
   const searchParams = useSearchParams()
   const emailParam = searchParams.get('email')
 
-  useEffect(() => {
-    if (emailParam) {
-      setSelectedEmail(emailParam)
-    }
-  }, [emailParam])
+  const [emailDraft, setEmailDraft] = useState({ source: emailParam, value: emailParam || '' })
+  const selectedEmail = emailDraft.source === emailParam ? emailDraft.value : emailParam || ''
+  const setSelectedEmail = (value: string) => setEmailDraft({ source: emailParam, value })
 
   // 1. 보안 규격에 부합하는 원터치 8자리 난수 임시 비밀번호 생성기
   const generateRandomPassword = () => {
@@ -74,8 +71,8 @@ export default function PasswordResetForm({ userList }: { userList: UserItem[] }
         } else if (res.success) {
           setStatusMessage({ type: 'success', text: res.message || '비밀번호가 성공적으로 초기화되었습니다.' })
         }
-      } catch (err: any) {
-        setStatusMessage({ type: 'error', text: err?.message || '초기화 작업 중 알 수 없는 시스템 예외가 일어났습니다.' })
+      } catch (err) {
+        setStatusMessage({ type: 'error', text: (err instanceof Error ? err.message : undefined) || '초기화 작업 중 알 수 없는 시스템 예외가 일어났습니다.' })
       }
     })
   }

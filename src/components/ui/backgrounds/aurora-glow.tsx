@@ -27,6 +27,8 @@ export default function AuroraGlow() {
       setSmoothMouse(prev => {
         const dx = mouse.x - prev.x
         const dy = mouse.y - prev.y
+        // 수렴 후에는 동일 참조를 반환해 React가 리렌더를 생략하게 함 (유휴 시 60fps 리렌더 방지)
+        if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) return prev
         return {
           x: prev.x + dx * 0.08,
           y: prev.y + dy * 0.08

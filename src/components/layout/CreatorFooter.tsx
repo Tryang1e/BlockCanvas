@@ -1,48 +1,90 @@
 'use client'
 
-import React, { useState } from 'react'
+import React, { useState, useRef } from 'react'
 import Link from 'next/link'
 import Image from 'next/image'
+import gsap from 'gsap'
+import { ScrambleTextPlugin } from 'gsap/ScrambleTextPlugin'
 import { PreviewLinkCard } from '@/components/ui/preview-link-card'
 import { submitContactMessage } from '@/app/actions/contact'
-import AvatarGroup, { AvatarGroupItem } from '@/components/ui/AvatarGroup'
+import type { AvatarGroupItem } from '@/components/ui/AvatarGroup'
+import type { ProfileData } from '@/types/portfolio'
+import { useHydrated } from '@/lib/client-state'
+
+if (typeof window !== 'undefined') {
+  gsap.registerPlugin(ScrambleTextPlugin)
+}
 
 interface CreatorFooterProps {
-  profileData: any;
+  profileData: Pick<ProfileData, 'creator_name' | 'display_name'> & Partial<ProfileData>;
   creatorName: string;
   recommendedCreators?: AvatarGroupItem[];
 }
 
-export default function CreatorFooter({ profileData, creatorName, recommendedCreators = [] }: CreatorFooterProps) {
+export default function CreatorFooter({ profileData, creatorName }: CreatorFooterProps) {
   const [formData, setFormData] = useState({ name: '', email: '', message: '' })
+  const [agreeContactPrivacy, setAgreeContactPrivacy] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [submitStatus, setSubmitStatus] = useState<'idle' | 'success' | 'error'>('idle')
   const [errorMessage, setErrorMessage] = useState('')
 
   // Calculate platform main page URL dynamically
-  const [platformMainUrl, setPlatformMainUrl] = useState('/')
+  const hydrated = useHydrated()
+  const host = hydrated ? window.location.host : 'craftopia.work'
+  const parts = host.split('.')
+  const baseDomain = host.includes('localhost') || host.includes('127.0.0.1')
+    ? 'localhost:3000' : parts.length >= 3 ? parts.slice(1).join('.') : host
+  const platformMainUrl = hydrated ? `${window.location.protocol}//${baseDomain}` : '/'
 
-  React.useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const host = window.location.host
-      const protocol = window.location.protocol
-      let baseDomain = 'craftopia.work'
-      if (host.includes('localhost') || host.includes('127.0.0.1')) {
-        baseDomain = 'localhost:3000'
-      } else {
-        const parts = host.split('.')
-        if (parts.length >= 3) {
-          baseDomain = parts.slice(1).join('.')
-        } else {
-          baseDomain = host
-        }
-      }
-      setPlatformMainUrl(`${protocol}//${baseDomain}`)
+  // Discord 'Copy ID' — alert 대신 클립보드 복사 + 라벨 ScrambleText 피드백.
+  const discordCopyLabelRef = useRef<HTMLSpanElement>(null)
+  const discordCopyBusyRef = useRef(false) // 애니메이션 중 더블클릭 무시
+
+  const handleDiscordCopy = () => {
+    const handle = profileData.sns_settings?.discordHandle
+    if (!handle || discordCopyBusyRef.current) return
+
+    try {
+      navigator.clipboard?.writeText(handle)?.catch(() => { /* 권한 거부 등 — 조용히 무시 */ })
+    } catch {
+      /* 클립보드 미지원 환경 — 조용히 무시 */
     }
-  }, [])
+
+    const label = discordCopyLabelRef.current
+    if (!label) return
+    discordCopyBusyRef.current = true
+    const original = label.textContent || 'Copy ID'
+
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    if (reducedMotion) {
+      // 모션 최소화: 스크램블 없이 같은 타이밍의 단순 텍스트 스왑
+      label.textContent = 'COPIED ✓'
+      window.setTimeout(() => {
+        label.textContent = original
+        discordCopyBusyRef.current = false
+      }, 1600)
+      return
+    }
+
+    gsap.to(label, {
+      duration: 0.5,
+      scrambleText: { text: 'COPIED ✓', chars: 'upperCase' },
+    })
+    gsap.to(label, {
+      duration: 0.5,
+      delay: 1.6,
+      scrambleText: { text: original, chars: 'upperCase' },
+      onComplete: () => { discordCopyBusyRef.current = false },
+    })
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (!agreeContactPrivacy) {
+      setSubmitStatus('error')
+      setErrorMessage('개인정보 수집 및 이용에 동의하셔야 메시지를 보낼 수 있습니다.')
+      return
+    }
     setIsSubmitting(true)
     setSubmitStatus('idle')
     setErrorMessage('')
@@ -51,6 +93,7 @@ export default function CreatorFooter({ profileData, creatorName, recommendedCre
     if (res.success) {
       setSubmitStatus('success')
       setFormData({ name: '', email: '', message: '' })
+      setAgreeContactPrivacy(false)
     } else {
       setSubmitStatus('error')
       setErrorMessage(res.error || '오류가 발생했습니다. 다시 시도해주세요.')
@@ -110,6 +153,12 @@ export default function CreatorFooter({ profileData, creatorName, recommendedCre
                 </a>
               </li>
               <li>
+                <a href={`${platformMainUrl}/explore`} className="flex items-center justify-between w-full p-3 rounded-lg hover:bg-[#222222] group transition-all text-[#CCCCCC] hover:text-white">
+                  <span className="font-semibold text-[15px]">Explore Platform</span>
+                  <span className="text-[#666666] group-hover:text-white transition-colors text-lg">→</span>
+                </a>
+              </li>
+              <li>
                 <Link href="/" className="flex items-center justify-between w-full p-3 rounded-lg hover:bg-[#222222] group transition-all text-[#CCCCCC] hover:text-white">
                   <span className="font-semibold text-[15px]">Home</span>
                   <span className="text-[#666666] group-hover:text-white transition-colors text-lg">→</span>
@@ -164,14 +213,11 @@ export default function CreatorFooter({ profileData, creatorName, recommendedCre
                   </PreviewLinkCard>
                 </li>
               )}
-              {profileData.sns_settings?.discord && profileData.discord_id && (
+              {profileData.sns_settings?.discord && profileData.sns_settings?.discordHandle && (
                 <li>
-                  <div className="flex items-center justify-between w-full p-3 rounded-lg hover:bg-[#222222] group transition-all text-[#CCCCCC] hover:text-white cursor-pointer" onClick={() => {
-                    navigator.clipboard.writeText(profileData.discord_id)
-                    alert('Discord ID Copied!')
-                  }}>
+                  <div className="flex items-center justify-between w-full p-3 rounded-lg hover:bg-[#222222] group transition-all text-[#CCCCCC] hover:text-white cursor-pointer" onClick={handleDiscordCopy}>
                     <span className="font-semibold text-[15px]">Discord</span>
-                    <span className="text-[#666666] group-hover:text-white transition-colors text-xs font-bold uppercase">Copy ID</span>
+                    <span ref={discordCopyLabelRef} className="text-[#666666] group-hover:text-white transition-colors text-xs font-bold uppercase">Copy ID</span>
                   </div>
                 </li>
               )}
@@ -188,9 +234,30 @@ export default function CreatorFooter({ profileData, creatorName, recommendedCre
               <div className="relative w-7 h-7 opacity-90">
                 <Image src="/logo_icon_white.png" alt="BlockCanvas Logo" fill className="object-contain" />
               </div>
-              <span className="font-black text-xl tracking-tighter text-white">BLOCKCANVAS<span className="text-[#FF424D]">.</span></span>
+              <Image src="/logo_text_white.png" alt="BLOCK CANVAS" width={166} height={20} className="h-5 w-auto object-contain" />
+              <span className="font-black text-xl text-[#FF424D] leading-none">.</span>
             </div>
-            <p className="text-[#666666] text-sm font-medium">© 2026 BlockCanvas. All rights reserved.</p>
+            <div className="flex items-center gap-4 text-xs font-semibold text-[#888888]">
+              <p className="text-[#666666] font-medium">© 2026 BlockCanvas. All rights reserved.</p>
+              <span>|</span>
+              <a 
+                href={`${platformMainUrl}/privacy`} 
+                target="_blank" 
+                rel="noopener noreferrer" 
+                className="text-white hover:underline font-black tracking-tight"
+              >
+                개인정보처리방침
+              </a>
+              <span>|</span>
+              <a
+                href={`${platformMainUrl}/terms`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-white hover:underline font-black tracking-tight"
+              >
+                이용약관
+              </a>
+            </div>
             <p className="text-[#444444] text-[10px] mt-1 font-medium max-w-md leading-relaxed">
               Open Source Licenses: Next.js (MIT), React (MIT), Tailwind CSS (MIT), Framer Motion (MIT), GSAP (Standard), Prisma (Apache-2.0), Radix UI (MIT), Lucide (ISC), Lenis (MIT), Animate UI (MIT).
             </p>
@@ -204,7 +271,7 @@ export default function CreatorFooter({ profileData, creatorName, recommendedCre
                 메시지가 성공적으로 전송되었습니다!
               </div>
             ) : (
-              <form className="flex flex-col w-full gap-2" onSubmit={handleSubmit}>
+              <form className="flex flex-col w-full gap-2.5" onSubmit={handleSubmit}>
                 <div className="flex gap-2">
                   <input
                     type="text"
@@ -223,6 +290,25 @@ export default function CreatorFooter({ profileData, creatorName, recommendedCre
                     required
                   />
                 </div>
+
+                {/* Privacy Consent Checkbox */}
+                <div className="flex items-center gap-2 py-0.5 select-none">
+                  <input
+                    type="checkbox"
+                    id="agreeContactPrivacy"
+                    checked={agreeContactPrivacy}
+                    onChange={(e) => setAgreeContactPrivacy(e.target.checked)}
+                    className="accent-white h-3.5 w-3.5 rounded bg-[#2A2A2A] border border-[#333333] cursor-pointer"
+                    required
+                  />
+                  <label 
+                    htmlFor="agreeContactPrivacy" 
+                    className="text-[9px] text-[#888888] hover:text-[#CCCCCC] cursor-pointer font-bold leading-none"
+                  >
+                    개인정보 수집 및 이용에 동의합니다. (필수)
+                  </label>
+                </div>
+
                 <div className="flex gap-2">
                   <textarea
                     placeholder="Message"

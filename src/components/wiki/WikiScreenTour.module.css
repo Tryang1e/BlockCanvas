@@ -1,0 +1,104 @@
+.tour { --tour-accent: #525b4c; --tour-soft: #eff1eb; margin: 28px 0; padding: 18px 0; border-block: 1px solid #deddd8; color: #30322f; scroll-margin-top: 100px; }
+.tour[data-tone='plots'] { --tour-accent: #755025; --tour-soft: #f5ecdc; }
+.tour[data-tone='schematic'] { --tour-accent: #356085; --tour-soft: #eaf1f7; }
+.tour[data-tone='world'] { --tour-accent: #42634c; --tour-soft: #edf3ed; }
+.header { margin-bottom: 16px; }
+.tour .title { margin: 0; color: #30322f; font-size: 17px; line-height: 1.5; font-weight: 700; }
+.tour .intro { margin: 6px 0 0; color: #555b52; font-size: 14px; line-height: 1.75; }
+.tour .note, .tour .motionNote { margin: 8px 0 0; color: #65695f; font-size: 12px; line-height: 1.7; }
+.steps { display: flex; gap: 4px; min-width: 0; overflow-x: auto; margin-bottom: 14px; border-bottom: 1px solid #deddd8; scrollbar-width: thin; overscroll-behavior-x: contain; }
+.steps > button { display: flex; align-items: center; flex-shrink: 0; gap: 8px; min-height: 46px; padding: 9px 10px; border: 0; border-bottom: 2px solid transparent; color: #62665d; background: transparent; font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.steps > button[aria-selected='true'] { color: var(--tour-accent); border-bottom-color: var(--tour-accent); }
+.stepNumber { font-size: 12px; font-variant-numeric: tabular-nums; }
+.viewport { position: relative; max-height: min(440px, 56vh); min-width: 0; overflow: auto; overflow-anchor: none; border: 1px solid #deddd8; border-radius: 4px; background: #f3f3ef; overscroll-behavior: contain; scrollbar-width: thin; }
+.stage { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; align-items: start; min-width: 0; }
+.scene { position: relative; width: 100%; min-width: 0; }
+.scene > img, .zoomScene > img { display: block; width: 100%; height: auto; margin: 0; }
+.progress { height: 2px; overflow: hidden; background: transparent; }
+.progress > span { display: block; width: 100%; height: 100%; background: var(--tour-accent); transform: scaleX(0); transform-origin: left; }
+.progress[data-playing] { background: #e3e6dc; }
+.cue { position: absolute; inset: 0; width: 100%; height: 100%; overflow: hidden; pointer-events: none; color: var(--tour-accent); }
+.target { fill: var(--tour-accent); fill-opacity: .06; stroke: var(--tour-accent); stroke-width: 2px; }
+.route { fill: none; stroke: var(--tour-accent); stroke-width: 2px; stroke-dasharray: 6 4; }
+.selectionBox { fill: var(--tour-accent); fill-opacity: .14; stroke: var(--tour-accent); stroke-width: 2px; transform-box: view-box; }
+.startDot { fill: var(--tour-accent); }
+.pointerShape { fill: #252b25; stroke: #fff; stroke-width: 1.5px; stroke-linejoin: round; }
+.clickRing { fill: none; stroke: var(--tour-accent); stroke-width: 2px; opacity: .65; transform-box: fill-box; transform-origin: center; }
+.dragPointer { transform: translate(var(--to-x), var(--to-y)); }
+.typingCue path { fill: none; stroke: var(--tour-accent); stroke-width: 3px; stroke-linecap: square; }
+.mouseShape { fill: #fff; stroke: #252b25; stroke-width: 1.5px; }
+.mouseWheel { fill: none; stroke: var(--tour-accent); stroke-width: 2.5px; stroke-linecap: round; }
+.mediaBar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; margin-top: 5px; }
+.mediaBar > span { color: #62665d; font-size: 12px; }
+.control { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; gap: 7px; min-height: 44px; padding: 8px 10px; border: 1px solid #deddd8; border-radius: 4px; color: #454b41; background: transparent; font-size: 13px; line-height: 1.5; font-weight: 600; cursor: pointer; }
+.control > svg { flex-shrink: 0; }
+.control[aria-pressed='true'] { color: var(--tour-accent); border-color: var(--tour-accent); background: var(--tour-soft); }
+.control:disabled, .control[aria-disabled='true'] { opacity: .45; cursor: default; }
+.mediaBar .control { border-color: transparent; }
+.detail { min-height: 112px; padding-top: 15px; }
+.tour .stepTitle { display: flex; align-items: baseline; gap: 10px; margin: 0 0 7px; color: #30322f; font-size: 15px; font-weight: 650; line-height: 1.6; }
+.stepTitle > span { flex-shrink: 0; color: var(--tour-accent); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tour .description { margin: 0; color: #454b41; font-size: 14px; line-height: 1.85; word-break: keep-all; overflow-wrap: anywhere; }
+.tour .docLink { display: inline-flex; align-items: center; gap: 7px; min-height: 44px; margin-top: 4px; color: var(--tour-accent); font-size: 13px; font-weight: 600; text-decoration: underline; text-decoration-color: currentColor; text-underline-offset: 4px; }
+.controls { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+.controls + .motionNote { margin: -4px 0 12px; }
+.pagination { display: flex; gap: 6px; }
+.playbackControls { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px 12px; }
+.speed { display: flex; align-items: center; gap: 7px; color: #62665d; font-size: 12px; }
+.speed select { min-height: 44px; max-width: 145px; padding: 8px; border: 1px solid #deddd8; border-radius: 4px; color: #454b41; background: transparent; font-size: 13px; cursor: pointer; }
+.speed select:disabled { opacity: .45; cursor: default; }
+.tour button:focus-visible, .tour a:focus-visible, .tour select:focus-visible { outline: 2px solid var(--tour-accent); outline-offset: 3px; }
+.tour .steps > button:focus-visible { outline-offset: -3px; }
+.viewport:focus-visible, .detail:focus-visible, .zoomViewport:focus-visible { outline: 2px solid var(--tour-accent); outline-offset: -3px; }
+.zoomDialog { width: calc(100vw - 24px); height: calc(100dvh - 24px); max-width: none; max-height: none; margin: auto; padding: 0; overflow: hidden; border: 1px solid #c8cbc2; border-radius: 6px; color: #30322f; background: #fafbf7; }
+.zoomDialog[open] { display: flex; flex-direction: column; }
+.zoomDialog::backdrop { background: #20261fb3; }
+.zoomHeader { display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; gap: 16px; padding: 10px 16px 4px; }
+.tour .zoomHeader > p { margin: 0; font-size: 16px; line-height: 1.5; font-weight: 650; }
+.tour .zoomNote { margin: 0; padding: 0 16px; color: #62665d; font-size: 12px; line-height: 1.6; }
+.zoomToolbar { display: flex; align-items: center; flex-wrap: wrap; flex-shrink: 0; gap: 5px 14px; padding: 8px 16px 12px; }
+.zoomToolbar > span { color: #62665d; font-size: 12px; }
+.zoomViewport { position: relative; flex: 1; min-height: 0; min-width: 0; overflow: auto; padding: 16px; background: #eeefea; overscroll-behavior: contain; }
+.zoomScene { position: relative; margin: 0 auto; }
+.tour .zoomCaption { flex-shrink: 0; max-height: 20vh; overflow: auto; margin: 0; padding: 10px 16px; color: #454b41; font-size: 14px; line-height: 1.7; }
+
+@media (hover: hover) and (pointer: fine) {
+  .control:hover:not(:disabled):not([aria-disabled='true']), .steps > button:hover { color: var(--tour-accent); background: var(--tour-soft); }
+}
+@media (max-width: 600px) {
+  .tour { margin: 24px 0; padding: 16px 0; }
+  .steps > button { padding-inline: 9px; }
+  .viewport { max-height: 48vh; }
+  .detail { min-height: 134px; }
+  .tour .title { font-size: 16px; }
+  .controls { gap: 8px; }
+  .playbackControls { width: 100%; justify-content: space-between; }
+  .speed select { font-size: 16px; }
+  .control { padding-inline: 9px; }
+  .zoomDialog { width: calc(100vw - 12px); height: calc(100dvh - 12px); }
+  .zoomHeader, .zoomToolbar { padding-inline: 12px; }
+  .tour .zoomNote, .tour .zoomCaption { padding-inline: 12px; }
+  .zoomViewport { padding: 10px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .control, .steps > button { transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease; }
+  .cue[data-animate] .target { animation: tour-target 240ms ease-out; }
+  .cue[data-animate] .clickPointer { animation: tour-click-pointer 1200ms ease-out; }
+  .cue[data-animate] .clickRing { animation: tour-click-ring 1100ms ease-out; }
+  .cue[data-animate] .dragPointer { animation: tour-drag 1600ms ease-in-out; }
+  .cue[data-animate] .selectionBox { animation: tour-selection 1600ms ease-in-out; }
+  .cue[data-animate] .typingCue { animation: tour-type 1400ms steps(1, end); }
+  .cue[data-animate] .mouseWheel { animation: tour-scroll 1500ms ease-in-out; }
+  .progress[data-playing] > span { animation: tour-progress var(--step-duration) linear forwards; }
+  @keyframes tour-target { from { stroke-opacity: .45; } to { stroke-opacity: 1; } }
+  @keyframes tour-click-pointer { 0% { opacity: .35; transform: translate(12px, 10px); } 45%, 100% { opacity: 1; transform: translate(0, 0); } }
+  @keyframes tour-click-ring { 0%, 35% { opacity: 0; transform: scale(.45); } 60% { opacity: 1; } 100% { opacity: .65; transform: scale(1); } }
+  @keyframes tour-drag { 0%, 15% { transform: translate(var(--from-x), var(--from-y)); } 85%, 100% { transform: translate(var(--to-x), var(--to-y)); } }
+  @keyframes tour-selection { 0%, 15% { transform: scale(0); } 85%, 100% { transform: scale(1); } }
+  @keyframes tour-type { 0%, 40% { opacity: .3; } 20%, 60%, 100% { opacity: 1; } }
+  @keyframes tour-scroll { 0%, 100% { transform: translateY(0); } 40%, 65% { transform: translateY(7px); } }
+  @keyframes tour-progress { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tour *, .tour *::before, .tour *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}

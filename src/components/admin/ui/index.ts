@@ -1,0 +1,8 @@
+// 어드민 공용 UI 키트 배럴. 사용: import { AdminPageHeader, Panel, StatCard, Badge } from '@/components/admin/ui'
+export { Badge, RoleBadge, StatusBadge, type BadgeTone } from './Badge'
+export { Button, buttonClass, type ButtonVariant, type ButtonSize } from './Button'
+export { Panel, PanelHeader, PanelBody, PanelFooter } from './Panel'
+export { StatCard, StatGrid } from './StatCard'
+export { AdminPageHeader } from './PageHeader'
+export { EmptyState } from './EmptyState'
+export { TableShell, Thead, Th, Tbody, Tr, Td } from './Table'

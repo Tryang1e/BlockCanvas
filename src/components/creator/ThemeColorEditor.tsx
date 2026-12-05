@@ -1,9 +1,9 @@
 'use client'
 
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, type ReactNode } from 'react'
 import { updateThemeBgColorAction, updatePortfolioDesignAction } from '@/app/actions/profile'
 import { useRouter } from 'next/navigation'
-import { Minimize2, Maximize2, Grid, Layers, Image as ImageIcon } from 'lucide-react'
+import { Grid, Layers, Image as ImageIcon } from 'lucide-react'
 import Tooltip from '@/components/ui/Tooltip'
 import { safeStorage } from '@/lib/storage'
 
@@ -46,79 +46,6 @@ const serializeThemeDesignConfig = (
   gridGap: number
 ) => {
   return `${effect}|card:${cardRound ? 'round' : 'sharp'}|section:${sectionRound ? 'round' : 'sharp'}|image:${imageRound ? 'round' : 'sharp'}|gap:${gridGap}`
-}
-
-function hexToHsl(hex: string): string {
-  let c = hex.replace('#', '')
-  if (c.length === 3) {
-    c = c[0] + c[0] + c[1] + c[1] + c[2] + c[2]
-  }
-  const r = parseInt(c.substring(0, 2), 16) / 255
-  const g = parseInt(c.substring(2, 4), 16) / 255
-  const b = parseInt(c.substring(4, 6), 16) / 255
-
-  const max = Math.max(r, g, b)
-  const min = Math.min(r, g, b)
-  let h = 0
-  let s = 0
-  const l = (max + min) / 2
-
-  if (max !== min) {
-    const d = max - min
-    s = l > 0.5 ? d / (2 - max - min) : d / (max + min)
-    switch (max) {
-      case r: h = (g - b) / d + (g < b ? 6 : 0); break;
-      case g: h = (b - r) / d + 2; break;
-      case b: h = (r - g) / d + 4; break;
-    }
-    h /= 6
-  }
-
-  return `hsl(${Math.round(h * 360)}, ${Math.round(s * 100)}%, ${Math.round(l * 100)}%)`
-}
-
-function hexToHslValues(hex: string): { h: number; s: number; l: number } {
-  let c = hex.replace('#', '')
-  if (c.length === 3) {
-    c = c[0] + c[0] + c[1] + c[1] + c[2] + c[2]
-  }
-  const r = parseInt(c.substring(0, 2), 16) / 255
-  const g = parseInt(c.substring(2, 4), 16) / 255
-  const b = parseInt(c.substring(4, 6), 16) / 255
-
-  const max = Math.max(r, g, b)
-  const min = Math.min(r, g, b)
-  let h = 0
-  let s = 0
-  const l = (max + min) / 2
-
-  if (max !== min) {
-    const d = max - min
-    s = l > 0.5 ? d / (2 - max - min) : d / (max + min)
-    switch (max) {
-      case r: h = (g - b) / d + (g < b ? 6 : 0); break;
-      case g: h = (b - r) / d + 2; break;
-      case b: h = (r - g) / d + 4; break;
-    }
-    h /= 6
-  }
-
-  return {
-    h: Math.round(h * 360),
-    s: Math.round(s * 100),
-    l: Math.round(l * 100)
-  }
-}
-
-function hslToHex(h: number, s: number, l: number): string {
-  l /= 100
-  const a = (s * Math.min(l, 1 - l)) / 100
-  const f = (n: number) => {
-    const k = (n + h / 30) % 12
-    const colorVal = l - a * Math.max(Math.min(k - 3, 9 - k, 1), -1)
-    return Math.round(255 * colorVal).toString(16).padStart(2, '0')
-  }
-  return `#${f(0)}${f(8)}${f(4)}`
 }
 
 function hexToHsb(hex: string): { h: number; s: number; b: number } {
@@ -235,60 +162,147 @@ const CMYK_SWATCHES = [
 ]
 
 
+// 토글 가이드 공용 keyframe (4s 1주기: 홀드 → 커서 클릭 → 전환 → 홀드 — 무한 왕복이 아니라 이진 토글임을 전달)
+// 모듈 상수로 1회 정의, 각 가이드 스테이지에서 주입 (이름 동일 → 브라우저가 중복 정의 무해 처리)
+const CORNER_GUIDE_KEYFRAMES = `
+@keyframes bcCornerMorph {
+  0%, 38% { border-radius: 0px; }
+  48%, 90% { border-radius: 10px; }
+  97%, 100% { border-radius: 0px; }
+}
+@keyframes bcCursorTap {
+  0%, 14% { opacity: 0; transform: translate(12px, 10px) scale(1); }
+  26% { opacity: 1; transform: translate(0, 0) scale(1); }
+  36% { transform: translate(0, 0) scale(0.85); }
+  42% { transform: translate(0, 0) scale(1); }
+  60% { opacity: 1; }
+  72%, 100% { opacity: 0; transform: translate(0, 0) scale(1); }
+}
+@keyframes bcGuideLabelA {
+  0%, 40% { opacity: 1; }
+  50%, 92% { opacity: 0.3; }
+  100% { opacity: 1; }
+}
+@keyframes bcGuideLabelB {
+  0%, 40% { opacity: 0.3; }
+  50%, 92% { opacity: 1; }
+  100% { opacity: 0.3; }
+}
+@keyframes bcGapDemo {
+  0%, 38% { gap: 12px; }
+  50%, 90% { gap: 36px; }
+  100% { gap: 12px; }
+}
+/* GapGuide 전용 라벨 스왑 — 같은 셀에 겹쳐 쌓이므로(코너 가이드처럼 나란히가 아님) 완전 페이드(0↔1)가 필수 */
+@keyframes bcGapLabelA {
+  0%, 40% { opacity: 1; }
+  50%, 92% { opacity: 0; }
+  100% { opacity: 1; }
+}
+@keyframes bcGapLabelB {
+  0%, 40% { opacity: 0; }
+  50%, 92% { opacity: 1; }
+  100% { opacity: 0; }
+}
+`
+
+// 클릭 커서 액터 (EditorCanvas CursorSvg 모티프 — 파란 화살표 + 흰 스트로크 + 그림자)
+const GuideCursor = () => (
+  <svg
+    viewBox="0 0 24 24"
+    width="15"
+    height="15"
+    className="absolute right-[28%] bottom-1.5 animate-[bcCursorTap_4s_infinite_ease-in-out] drop-shadow-[0_2px_3px_rgba(0,0,0,0.6)]"
+    aria-hidden="true"
+  >
+    <path d="M5 3l4 14.5 2.8-5.2 5.7-1.3L5 3z" fill="#3b82f6" stroke="white" strokeWidth="1.5" strokeLinejoin="round" />
+  </svg>
+)
+
+// 이진 토글 데모 공용 스테이지: 커서 클릭 시점(36%)에 맞춰 목업이 둥근 상태로 1회 전환, 라벨에 실제 적용값(16px) 명시
+const CornerToggleStage = ({ mockup, roundLabelClass }: { mockup: ReactNode; roundLabelClass: string }) => (
+  <>
+    <div className="w-full h-14 flex items-center justify-center bg-neutral-900/60 border border-white/5 rounded-lg overflow-hidden relative p-2 mt-1">
+      {mockup}
+      <GuideCursor />
+    </div>
+    <div className="flex items-center justify-center gap-2 mt-1">
+      <span className="text-[7.5px] font-mono font-black uppercase tracking-widest text-neutral-300 animate-[bcGuideLabelA_4s_infinite_ease-in-out]">SHARP 0px</span>
+      <span className="text-[7px] font-mono text-neutral-600">↔</span>
+      <span className={`text-[7.5px] font-mono font-black uppercase tracking-widest animate-[bcGuideLabelB_4s_infinite_ease-in-out] ${roundLabelClass}`}>ROUND 16px</span>
+    </div>
+    <style>{CORNER_GUIDE_KEYFRAMES}</style>
+  </>
+)
+
 const CardCornerGuide = () => (
   <div className="w-full flex flex-col gap-1 select-none pointer-events-none">
     <p className="text-[11.5px] text-neutral-300 font-medium leading-relaxed">
-      홈페이지 내 모든 프로젝트 카드의 모서리 곡률을 조절합니다.
+      카드(프로젝트 타일)의 모서리를 직각(0px)/둥근(16px) 두 상태로 전환합니다.
     </p>
-    <div className="w-full h-14 flex items-center justify-center bg-neutral-900/60 border border-white/5 rounded-lg overflow-hidden relative p-2 mt-1">
-      <div className="w-24 h-8 border border-neutral-700 bg-neutral-950 flex items-center justify-center relative overflow-hidden animate-[morphCard_2.5s_infinite_ease-in-out]">
-        <div className="w-2.5 h-2.5 rounded-full bg-blue-500/80 absolute top-1 left-1" />
-        <span className="text-[7px] font-mono text-neutral-400 font-bold uppercase tracking-widest">Card Layout</span>
-      </div>
-      <style>{`
-        @keyframes morphCard {
-          0%, 100% { border-radius: 0px; }
-          50% { border-radius: 10px; }
-        }
-      `}</style>
-    </div>
+    <CornerToggleStage
+      roundLabelClass="text-blue-300"
+      mockup={
+        <div className="w-24 h-8 border border-neutral-700 bg-neutral-950 flex items-center justify-center relative overflow-hidden animate-[bcCornerMorph_4s_infinite_ease-in-out]">
+          <div className="w-2.5 h-2.5 rounded-full bg-blue-500/80 absolute top-1 left-1" />
+          <span className="text-[7px] font-mono text-neutral-400 font-bold uppercase tracking-widest">Card Layout</span>
+        </div>
+      }
+    />
   </div>
 )
 
 const SectionCornerGuide = () => (
   <div className="w-full flex flex-col gap-1 select-none pointer-events-none">
     <p className="text-[11.5px] text-neutral-300 font-medium leading-relaxed">
-      메인 갤러리 섹션 단락의 모서리 곡률을 조절합니다.
+      섹션 컨테이너(메인 갤러리 단락)의 모서리를 직각(0px)/둥근(16px) 두 상태로 전환합니다.
     </p>
-    <div className="w-full h-14 flex items-center justify-center bg-neutral-900/60 border border-white/5 rounded-lg overflow-hidden relative p-2 mt-1">
-      <div className="w-28 h-9 border border-neutral-700 bg-neutral-950/80 flex items-center justify-center relative overflow-hidden animate-[morphSection_2.5s_infinite_ease-in-out]">
-        <span className="text-[7px] font-mono text-neutral-350 font-black uppercase tracking-wider">Section Block</span>
-      </div>
-      <style>{`
-        @keyframes morphSection {
-          0%, 100% { border-radius: 0px; }
-          50% { border-radius: 12px; }
-        }
-      `}</style>
-    </div>
+    <CornerToggleStage
+      roundLabelClass="text-emerald-300"
+      mockup={
+        <div className="w-28 h-9 border border-neutral-700 bg-neutral-950/80 flex items-center justify-center relative overflow-hidden animate-[bcCornerMorph_4s_infinite_ease-in-out]">
+          <span className="text-[7px] font-mono text-neutral-350 font-black uppercase tracking-wider">Section Block</span>
+        </div>
+      }
+    />
   </div>
 )
 
 const ImageCornerGuide = () => (
   <div className="w-full flex flex-col gap-1 select-none pointer-events-none">
     <p className="text-[11.5px] text-neutral-300 font-medium leading-relaxed">
-      에디터 내부 이미지 및 미디어 블록의 모서리 곡률을 조절합니다.
+      본문 이미지·미디어 블록의 모서리를 직각(0px)/둥근(16px) 두 상태로 전환합니다.
+    </p>
+    <CornerToggleStage
+      roundLabelClass="text-amber-300"
+      mockup={
+        <div className="w-20 h-9 border border-neutral-700 bg-neutral-950 flex items-center justify-center relative overflow-hidden animate-[bcCornerMorph_4s_infinite_ease-in-out]">
+          <ImageIcon size={10} className="text-neutral-500" />
+        </div>
+      }
+    />
+  </div>
+)
+
+// GAP 컨트롤 가이드: 목업 카드 3개의 간격이 좁게(12px) 홀드 → 넓게(36px) 홀드로 전환, 상단 배지가 현재 값 표시
+const GapGuide = () => (
+  <div className="w-full flex flex-col gap-1 select-none pointer-events-none">
+    <p className="text-[11.5px] text-neutral-300 font-medium leading-relaxed">
+      포트폴리오 그리드에서 프로젝트 카드 사이 간격(px)을 조절합니다. 0은 카드가 서로 붙는 타일형입니다.
     </p>
     <div className="w-full h-14 flex items-center justify-center bg-neutral-900/60 border border-white/5 rounded-lg overflow-hidden relative p-2 mt-1">
-      <div className="w-20 h-9 border border-neutral-700 bg-neutral-950 flex items-center justify-center relative overflow-hidden animate-[morphImage_2.5s_infinite_ease-in-out]">
-        <ImageIcon size={10} className="text-neutral-500" />
+      <div className="absolute top-1 inset-x-0 grid place-items-center">
+        <span className="col-start-1 row-start-1 text-[7.5px] font-mono font-black tracking-widest text-neutral-300 animate-[bcGapLabelA_4s_infinite_ease-in-out]">GAP 12px</span>
+        {/* 기본 opacity-0 — 모션 최소화 시 두 라벨이 겹쳐 보이는 것 방지 */}
+        <span className="col-start-1 row-start-1 text-[7.5px] font-mono font-black tracking-widest text-blue-300 opacity-0 animate-[bcGapLabelB_4s_infinite_ease-in-out]">GAP 36px</span>
       </div>
-      <style>{`
-        @keyframes morphImage {
-          0%, 100% { border-radius: 0px; }
-          50% { border-radius: 8px; }
-        }
-      `}</style>
+      {/* 기본 gap-3(12px) — 모션 최소화 정지 화면에서 카드가 붙어 보이지 않도록 */}
+      <div className="flex items-center mt-3 gap-3 animate-[bcGapDemo_4s_infinite_ease-in-out]">
+        {[0, 1, 2].map(i => (
+          <div key={i} className="w-6 h-5 bg-white/10 border border-white/15 rounded-[3px]" />
+        ))}
+      </div>
+      <style>{CORNER_GUIDE_KEYFRAMES}</style>
     </div>
   </div>
 )
@@ -306,14 +320,11 @@ export default function ThemeColorEditor({
   const [isUpdating, setIsUpdating] = useState(false)
   const [isPickerOpen, setIsPickerOpen] = useState(false)
   const [colorMode, setColorMode] = useState<'hsb' | 'cmyk'>('hsb')
-  const [hsbVals, setHsbVals] = useState(() => hexToHsb(currentThemeColor))
+  const [hsbInput, setHsbInput] = useState<{ color: string; values: ReturnType<typeof hexToHsb> } | null>(null)
+  const hsbVals = hsbInput?.color === color ? hsbInput.values : hexToHsb(color)
   const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null)
   const pickerRef = useRef<HTMLDivElement>(null)
   const router = useRouter()
-
-  useEffect(() => {
-    setHsbVals(hexToHsb(color))
-  }, [color])
 
   useEffect(() => {
     if (!isPickerOpen) return
@@ -341,7 +352,24 @@ export default function ThemeColorEditor({
   const [imageRound, setImageRound] = useState(initialConfig.imageRound)
   const [gridGap, setGridGap] = useState(initialConfig.gridGap)
   
-  const currentEffectName = initialConfig.effect
+  // 효과 키는 prop 스냅샷이 아니라 라이브로 추적 — ThemeEffectEditor에서 효과를 바꾼 직후
+  // (router.refresh 가 새 prop을 내려주기 전) 모서리/갭을 저장하면 낡은 효과 키가 복합 문자열에
+  // 되써져 방금 바꾼 배경 효과가 조용히 되돌아가는 레이스가 있었다.
+  // 같은 페이지의 theme-effect-change 이벤트(선택·롤백 모두 발화)를 구독해 항상 최신 키로 직렬화한다.
+  const [currentEffectName, setCurrentEffectName] = useState(initialConfig.effect)
+  useEffect(() => {
+    const onEffectChange = (e: Event) => {
+      setCurrentEffectName((e as CustomEvent<string>).detail || 'none')
+    }
+    window.addEventListener('theme-effect-change', onEffectChange)
+    return () => window.removeEventListener('theme-effect-change', onEffectChange)
+  }, [])
+  // router.refresh 후 서버 prop이 갱신되면 그 값으로도 재동기화
+  const [previousEffect, setPreviousEffect] = useState(currentThemeEffect)
+  if (previousEffect !== currentThemeEffect) {
+    setPreviousEffect(currentThemeEffect)
+    setCurrentEffectName(parseThemeDesignConfig(currentThemeEffect).effect)
+  }
 
   useEffect(() => {
     document.documentElement.style.setProperty('--card-corner-radius', cardRound ? '16px' : '0px')
@@ -362,28 +390,9 @@ export default function ThemeColorEditor({
     }
   }
 
-  const handleColorChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const newColor = e.target.value
-    setColor(newColor)
-    
-    const headerElement = document.querySelector('.hero-container') as HTMLElement
-    if (headerElement) {
-      headerElement.style.backgroundColor = newColor
-    }
-    const gradientElement = document.querySelector('.absolute.inset-0.z-10.pointer-events-none') as HTMLElement
-    if (gradientElement) {
-      gradientElement.style.background = `linear-gradient(to top, ${newColor}, transparent)`
-    }
-
-    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current)
-    saveTimeoutRef.current = setTimeout(() => {
-      saveColorToDb(newColor)
-    }, 400)
-  }
-
   const handleHsbChange = (h: number, s: number, b: number) => {
     const newHex = hsbToHex(h, s, b)
-    setHsbVals({ h, s, b })
+    setHsbInput({ color: newHex, values: { h, s, b } })
     setColor(newHex)
     
     const headerElement = document.querySelector('.hero-container') as HTMLElement
@@ -539,15 +548,18 @@ export default function ThemeColorEditor({
             className="absolute top-full mt-3 left-0 bg-neutral-950/95 border border-white/10 backdrop-blur-xl rounded-2xl shadow-2xl p-4 flex flex-col gap-4 w-[280px] z-50 text-left cursor-default select-none animate-in fade-in slide-in-from-top-2 duration-200"
             onClick={e => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-white/5 pb-2">
-              <span className="text-[11px] font-mono font-black text-neutral-350 tracking-wider uppercase">테마 색상 직접 상세 조절</span>
-              <button 
-                type="button"
-                onClick={() => setIsPickerOpen(false)}
-                className="text-[10px] text-neutral-400 hover:text-white bg-transparent border-0 cursor-pointer font-bold"
-              >
-                ✕
-              </button>
+            <div className="flex flex-col gap-1 border-b border-white/5 pb-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-mono font-black text-neutral-350 tracking-wider uppercase">테마 색상 직접 상세 조절</span>
+                <button
+                  type="button"
+                  onClick={() => setIsPickerOpen(false)}
+                  className="text-[10px] text-neutral-400 hover:text-white bg-transparent border-0 cursor-pointer font-bold"
+                >
+                  ✕
+                </button>
+              </div>
+              <p className="text-[10px] text-neutral-400 leading-relaxed">선택한 색은 히어로 배경과 포인트 색상에 즉시 적용됩니다</p>
             </div>
 
             {/* Circular Tabs for HSB & CMYK Selection */}
@@ -759,7 +771,7 @@ export default function ThemeColorEditor({
                       onClick={() => {
                         setColor(swatch.hex)
                         if (colorMode === 'hsb') {
-                          setHsbVals(hexToHsb(swatch.hex))
+                          setHsbInput({ color: swatch.hex, values: hexToHsb(swatch.hex) })
                         }
                         const headerElement = document.querySelector('.hero-container') as HTMLElement
                         if (headerElement) headerElement.style.backgroundColor = swatch.hex
@@ -826,7 +838,7 @@ export default function ThemeColorEditor({
       <div className="w-0.5 h-4 bg-white/20" />
 
       {/* 카드 모퉁이 토글 (Sharp / Round) */}
-      <Tooltip text={cardRound ? "카드 모서리: 날카롭게 (Sharp)" : "카드 모서리: 둥글게 (Round)"} visualContent={<CardCornerGuide />} position="bottom">
+      <Tooltip text={cardRound ? "클릭하여 직각 모서리로 전환" : "클릭하여 둥근 모서리로 전환"} visualContent={<CardCornerGuide />} position="bottom">
         <button 
           type="button"
           onClick={toggleCardCorner}
@@ -844,7 +856,7 @@ export default function ThemeColorEditor({
       <div className="w-0.5 h-4 bg-white/15" />
 
       {/* 섹션 모퉁이 토글 (Sharp / Round) */}
-      <Tooltip text={sectionRound ? "섹션 모서리: 날카롭게 (Sharp)" : "섹션 모서리: 둥글게 (Round)"} visualContent={<SectionCornerGuide />} position="bottom">
+      <Tooltip text={sectionRound ? "클릭하여 직각 모서리로 전환" : "클릭하여 둥근 모서리로 전환"} visualContent={<SectionCornerGuide />} position="bottom">
         <button 
           type="button"
           onClick={toggleSectionCorner}
@@ -862,7 +874,7 @@ export default function ThemeColorEditor({
       <div className="w-0.5 h-4 bg-white/15" />
 
       {/* 에디터 이미지 모퉁이 토글 (Sharp / Round) */}
-      <Tooltip text={imageRound ? "이미지 모서리: 날카롭게 (Sharp)" : "이미지 모서리: 둥글게 (Round)"} visualContent={<ImageCornerGuide />} position="bottom">
+      <Tooltip text={imageRound ? "클릭하여 직각 모서리로 전환" : "클릭하여 둥근 모서리로 전환"} visualContent={<ImageCornerGuide />} position="bottom">
         <button 
           type="button"
           onClick={toggleImageCorner}
@@ -880,7 +892,7 @@ export default function ThemeColorEditor({
       <div className="w-0.5 h-4 bg-white/20" />
 
       {/* 프로젝트 카드 간격 조절 스킨 (0px ~ 48px) */}
-      <Tooltip text="카드 사이 여백 조절" position="bottom">
+      <Tooltip text="카드 사이 여백 조절" visualContent={<GapGuide />} position="bottom">
         <div className="flex items-center gap-2">
           <span className="text-[10px] md:text-[11px] font-mono tracking-widest text-neutral-350 font-black uppercase select-none">GAP</span>
           <div className="flex gap-1 bg-neutral-900/90 p-1 rounded-full border border-white/10">

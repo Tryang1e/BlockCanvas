@@ -1,8 +1,10 @@
+import Link from 'next/link'
 import { prisma } from '@/lib/prisma'
 import { notFound } from 'next/navigation'
 import { cookies } from 'next/headers'
 import React from 'react'
 import { verifySession } from '@/lib/session'
+import { isAdminPanelAccess } from '@/lib/roles'
 
 export default async function CreatorLayout({
   children,
@@ -22,20 +24,39 @@ export default async function CreatorLayout({
   const session = verifySession(sessionToken)
   const isOwner = session === siteLower
 
-  // 2. 포트폴리오 및 활성화 상태 확인
-  const portfolio = await prisma.portfolio.findFirst({
-    where: { creator: { creator_name: siteLower } }
+  // 어드민/매니저는 비소유자라도 유저 대시보드 등 내부 페이지를 조회할 수 있어야 한다.
+  // (하위 dashboard/layout.tsx 와 동일한 정책 — 상위 레이아웃이 먼저 404로 막지 않도록 맞춘다.)
+  let isStaff = false
+  if (session && !isOwner) {
+    const sessionProfile = await prisma.profile.findUnique({
+      where: { creator_name: session }
+    })
+    isStaff = isAdminPanelAccess(sessionProfile?.role)
+  }
+  const isPrivileged = isOwner || isStaff
+
+  // 2. 프로필 및 포트폴리오 상태 확인
+  const profile = await prisma.profile.findUnique({
+    where: { creator_name: siteLower },
+    include: { portfolios: true }
   })
 
-  // 포트폴리오가 생성되어 있지 않은 경우, 소유자가 아니라면 404 에러를 반환합니다.
+  // 프로필이 없는 경우 포트폴리오 접근 자체를 404 차단
+  if (!profile) {
+    return notFound()
+  }
+
+  const portfolio = profile.portfolios
+
+  // 포트폴리오가 생성되어 있지 않은 경우, 소유자(또는 스태프)가 아니라면 404 에러를 반환합니다.
   if (!portfolio) {
-    if (!isOwner) {
+    if (!isPrivileged) {
       return notFound()
     }
   }
 
-  // 비공개 상태이고 소유자가 아닌 경우 차단 화면 표시
-  if (portfolio && !portfolio.is_published && !isOwner) {
+  // 비공개 상태이고 소유자(또는 스태프)가 아닌 경우 차단 화면 표시
+  if (portfolio && !portfolio.is_published && !isPrivileged) {
     return (
       <div className="flex items-center justify-center min-h-screen bg-[#111] text-white p-6 font-sans">
         <div className="text-center max-w-md">
@@ -45,9 +66,9 @@ export default async function CreatorLayout({
             현재 이 포트폴리오는 크리에이터에 의해 비공개로 설정되어 있습니다. <br/>
             준비가 완료되면 다시 방문해 주세요!
           </p>
-          <a href="/" className="inline-block px-6 py-3 bg-white text-black font-bold rounded-full hover:bg-neutral-200 transition-colors">
+          <Link href="/" className="inline-block px-6 py-3 bg-white text-black font-bold rounded-full hover:bg-neutral-200 transition-colors">
             메인으로 돌아가기
-          </a>
+          </Link>
         </div>
       </div>
     )

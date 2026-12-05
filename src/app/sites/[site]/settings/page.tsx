@@ -1,9 +1,9 @@
 import { prisma } from '@/lib/prisma'
 import { notFound, redirect } from 'next/navigation'
-import { cookies } from 'next/headers'
 import Link from 'next/link'
 import SettingsForm from './SettingsForm'
-import { verifySession } from '@/lib/session'
+import { sessionProfile } from '@/lib/server-auth'
+import { canManagePortfolio } from '@/lib/roles'
 
 export default async function SettingsPage({
   params,
@@ -11,23 +11,20 @@ export default async function SettingsPage({
   params: Promise<{ site: string }>
 }) {
   const { site } = await params
-  const creator_name = site
+  const creator_name = site.toLowerCase()
   
-  const cookieStore = await cookies()
-  const sessionToken = cookieStore.get('session')?.value
-  const session = verifySession(sessionToken)
-
-  if (session !== creator_name.toLowerCase()) {
+  const me = await sessionProfile()
+  if (!me || me.creator_name !== creator_name) {
     redirect(`/`)
   }
 
   // Fetch Creator Profile
   const profile = await prisma.profile.findUnique({
-    where: { creator_name },
+    where: { id: me.id },
     include: { portfolios: true }
   })
 
-  if (!profile) {
+  if (!profile || !canManagePortfolio(profile.role)) {
     notFound()
   }
 
@@ -37,7 +34,7 @@ export default async function SettingsPage({
   if (portfolio?.sns_settings) {
     try {
       snsSettings = typeof portfolio.sns_settings === 'string' ? JSON.parse(portfolio.sns_settings) : portfolio.sns_settings
-    } catch (e) {}
+    } catch {}
   }
 
   const profileData = {
@@ -60,7 +57,11 @@ export default async function SettingsPage({
 
   const otherProfiles = await prisma.profile.findMany({
     where: {
-      NOT: { creator_name: creator_name.toLowerCase() }
+      NOT: [
+        { creator_name: creator_name.toLowerCase() },
+        { creator_name: 'root' },
+        { role: 'user' }
+      ]
     },
     select: {
       creator_name: true,

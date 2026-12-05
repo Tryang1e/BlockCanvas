@@ -1,5 +1,5 @@
 generator client {
-  provider = "prisma-client-js"
+  provider   = "prisma-client-js"
   engineType = "library"
 }
 
@@ -8,57 +8,152 @@ datasource db {
 }
 
 model Profile {
-  id              String             @id @default(uuid())
-  role            String             @default("creator")
-  creator_name    String             @unique
+  id              String   @id @default(uuid())
+  role            String   @default("user")
+  creator_name    String   @unique
   display_name    String?
-  email           String?
+  email           String?  @unique // 한 이메일 = 한 계정(중복 가입/동시 인증 TOCTOU 방지). null 다수는 허용(소셜 전용 계정).
   password        String?
+  token_version   Int      @default(0) // 세션 무효화용. 비번 변경/재설정 시 +1 → 기존 세션 토큰(구버전) 거부.
   avatar_url      String?
-  commission_open Boolean            @default(false)
+  commission_open Boolean  @default(false)
   discord_id      String?
-  created_at      DateTime           @default(now())
-  portfolios      Portfolio?
-  sections        PortfolioSection[]
-  projects        Project[]
-  messages        ContactMessage[]
-  wip_logs        WipLog[]
-  two_factor_secret   String?
-  two_factor_enabled  Boolean            @default(false)
+  created_at      DateTime @default(now())
+
+  // --- 운영/제재 (어드민 처벌 체계) — 웹 DB가 원장, 마크/디스코드는 best-effort 전파(lib/moderation) ---
+  status            String             @default("active") // active | suspended(이용정지·DB 보관) | banned(항소 후 영구차단=삭제 대상)
+  suspended_until   DateTime? // 정지 만료 시각. status='suspended' 인데 null = 무기한 정지.
+  muted_until       DateTime? // 뮤트 만료 시각. null = 뮤트 아님.
+  moderation_reason String? // 최신 처벌 사유(로그인 차단/상태 표시용)
+  moderation_logs   ModerationAction[] // 이 유저에게 적용된 처벌 이력
+  notifications     Notification[] // 개인 알림함(공지·DM·처벌·코인 안내)
+
+  portfolios              Portfolio?
+  sections                PortfolioSection[]
+  projects                Project[]
+  project_likes           ProjectLike[] // 내가 누른 프로젝트 좋아요
+  purchases               Purchase[] // 상점 구매(영구 해금 등)
+  active_title            String? // 현재 적용 중인 칭호 키(상점 구매분 중 선택)
+  messages                ContactMessage[]
+  wip_logs                WipLog[]
+  two_factor_secret       String?
+  two_factor_enabled      Boolean            @default(false)
+  privacy_consented       Boolean            @default(false)
+  privacy_consented_at    DateTime?
+  privacy_consent_version String? // 동의한 개인정보 처리방침 버전(예: v2). 현재 버전과 다르면 재동의 필요. null=레거시 동의.
+  age_confirmed           Boolean            @default(false) // 가입 시 '만 14세 이상' 확인에 동의했는지(연령 게이트 증빙). 레거시/이전 가입 계정=false.
+  age_confirmed_at        DateTime? // 만 14세 이상 확인 동의 시각(가입 완료 시점). null=미확인/레거시.
+
+  // --- Minecraft 연동 (MC_SER) ---
+  minecraft_uuid            String?             @unique
+  minecraft_username        String?
+  // 인게임 표시 닉(CMI nick) — 상점 '닉네임 변경권'으로 바꾼 그 이름. IGN 과 다를 때만 값이 있고, 같으면 null.
+  // 프레즌스 하트비트(60초)가 채운다 — 닉을 바꾸면 다음 하트비트에 반영된다(플러그인 수정 불필요, lib/minecraftNick).
+  // ⚠ 닉변은 CMI 에만 적용되고 웹은 저장하지 않았었다 → 카드·표시용으로 쓰려면 이 사본이 필요하다.
+  minecraft_nick            String?
+  last_seen_at              DateTime? // 마지막 MC 접속(역동기화 role-sync). 스키매틱 90일 미접속 정리에 사용.
+  world_quota_state         String              @default("ok") // 월드 클라우드 쿼터: ok | warned(90%+) | locked(초과→전 월드 비활성, 다운로드/삭제만)
+  subscription_until        DateTime? // BLOCKCANVAS 구독(프리미엄) 만료 시각. null/과거=미구독. 코인 구매/Patreon 모두 이 필드를 max(now,until)+기간 으로 연장(소스 무관 누적).
+  lite_subscription_until   DateTime? // 라이트 구독 만료 시각(프리미엄과 독립 클럭). 활성 시 role=lite(클라우드 5GB·전송 2배, 포트폴리오 없음). 프리미엄 구매 시 이 클럭은 그대로 남아 프리미엄 만료 후 잔여 라이트로 폴백된다(subscriptionLifecycle).
+  role_granted_by_sub       Boolean             @default(false) // role 이 구독 혜택으로 승격된 것인지(프리미엄 user→creator, 라이트 user→lite 공용 표식). 만료 스윕이 이 유저만 강등(게이트만 닫힘=데이터 보존). 원래 크리에이터(false)는 불변.
+  block_invites             Boolean             @default(false) // 본인이 켜면 누구도 이 유저를 플롯/월드에 초대(trust)할 수 없음(웹+인게임 enforcement)
+  block_whispers            Boolean             @default(false) // 귓속말 수신 거부(/설정 5번) — 서버-로컬 SettingsStore 의 웹 권위 사본. 크로스서버 귓속말 릴레이가 이 값으로 판정하고, 접속 시 role-sync 응답으로 각 서버에 시드된다.
+  // --- 인게임 활동 보상(플러그인 보고 → 웹 지급, Phase2) ---
+  block_net_total           Int                 @default(0) // 누적 순설치 블록(설치−파괴). 플러그인이 델타 보고 → 웹 누적. 마일스톤 근거.
+  block_units_paid          Int                 @default(0) // 보상 완료한 순설치 블록 '개수' 워터마크. 다음 보상 = floor((block_net_total − 이 값)/step)
+  playtime_minutes_paid     Int                 @default(0) // 보상 완료한 누적접속 '분' 워터마크. 다음 보상 = floor((누적분 − 이 값)/step)
+  block_milestones_paid     Int                 @default(0) // (레거시) 구 마일스톤 '횟수'. step 을 바꾸면 과거 이력이 재계산돼 소급 지급/보상 정지가 나서 워터마크로 대체됨. 백필 후 미사용.
+  playtime_milestones_paid  Int                 @default(0) // (레거시) 구 마일스톤 '횟수'. 위와 동일 이유로 미사용(백필 근거로만 보존).
+  plot_slot_bonus           Int                 @default(0) // 상점 '플롯 확장 구매권' 누적 구매 수 = 최대 플롯 claim 한도 개인 보너스(+N). 다음 가격 = base×2^plot_slot_bonus. 마크 서버에 claim 요청 시 함께 전달돼 한도에 가산.
+  signup_bonus_at           DateTime? // 3종 인증(디스코드+마크+웹가입) 최초 완료 시 지급하는 가입 보너스 코인 지급 시각. null=미지급. 재지급 방지(멱등).
+
+  // --- 일일 퀘스트(일퀘) 연속 달성 — lib/dailyQuest ---
+  // 크론 없이 '읽을 때/완주할 때' 게으르게 갱신한다. 날짜는 전부 KST 달력일 키("YYYY-MM-DD").
+  quest_streak      Int     @default(0) // 현재 연속 완주 일수. 0 = 오늘 기준 연속 없음.
+  quest_streak_best Int     @default(0) // 역대 최고 연속(리셋돼도 남는 기록).
+  quest_last_day    String? // 마지막으로 '하루 3개 완주'한 날짜 키. 연속 판정의 유일한 근거.
+  quest_freeze_week String? // 연속 유예(스트릭 프리즈)를 소모한 ISO 주 키. 이번 주와 다르면 그 주 몫이 다시 찬 것.
+  quest_freeze_used Int     @default(0) // 그 주(quest_freeze_week)에 소모한 유예 횟수. 주가 바뀌면 0으로 간주(질의 시 판정).
+  daily_quests      DailyQuest[]
+  quest_bonuses     QuestBonus[]
+  minecraft_plots           MinecraftPlot[]
+  minecraft_worlds          MinecraftWorld[]
+  pending_transfers         PendingTransfer[]
+  schematic_shares_owned    SchematicShare[]    @relation("SchematicShareOwner") // 내가 남에게 공유한 폴더
+  schematic_shares_received SchematicShare[]    @relation("SchematicShareGrantee") // 나에게 공유된 폴더
+  blueprint_posts           BlueprintPost[] // 내가 갤러리에 공유한 블루프린트 게시물
+  blueprint_reports         BlueprintReport[]   @relation("BlueprintReportReporter") // 내가 신고한 게시물
+  blueprint_downloads       BlueprintDownload[] // 내가 다운로드한 갤러리 게시물(고유 카운트)
+  blueprint_bookmarks       BlueprintBookmark[] // 내가 북마크한 갤러리 게시물
+  blueprint_purchases       BlueprintPurchase[] // 내가 구매한 유료 블루프린트 게시물
+  coin_awards               CoinAward[] // 코인 획득 원장(분석용)
+  build_recommendations     BuildRecommendation[] // 내가 누른 건축물 추천(/추천 · /탐방 우클릭)
+  friendships_sent          Friendship[]        @relation("FriendshipRequester") // 내가 보낸 친구 요청(수락된 것 포함)
+  friendships_received      Friendship[]        @relation("FriendshipAddressee") // 내가 받은 친구 요청(수락된 것 포함)
+  blocks_made               PlayerBlock[]       @relation("PlayerBlockBlocker") // 내가 차단한 유저
+  blocks_received           PlayerBlock[]       @relation("PlayerBlockBlocked") // 나를 차단한 유저(⚠ 제3자 개인정보 — DSAR 내보내기에 원문 포함 금지, 건수 집계만)
+  social_rev                Int                 @default(0) // 친구/차단 변경 시마다 +1. 마크 서버 캐시가 낡은 push 를 무시하는 단조 증가 버전(replace 경합 방지).
+
+  // --- Discord 연동 (OAuth — discord_id/username 만 Profile 에 보관) ---
+  discord_username String?
+  // 현재 Discord 길드(서버) 멤버 여부. 연동 시 봇 토큰으로 확인해 true 로만 채워지고, 이탈하면 false 로 내려간다.
+  // 3종 인증 게이트(hasFullVerification)의 필수 조건 — false 면 인게임 건축권한(builder)·웹 건축 대시보드가 회수된다.
+  // ⚠ 이탈로 discord_id 를 지우지 않는다(로그인 수단·재가입 자동복구 보존; 개인정보 파기는 계정 탈퇴 경로에서만).
+  discord_in_guild Boolean @default(false)
+
+  // --- Patreon 연동 (OAuth — 후원자 식별자만 보관, 이메일/토큰 미저장) ---
+  // 활성 후원자의 Patreon 몫은 구독권(선물/상점구매)과 '합산'된다 — 단 한 결제주기(subscriptionDays)당 1회만 가산(lib/patreonGrant).
+  // 주기 내 재연결은 "적어도 지금+기간" 보장선만 유지(누적 없음, 악용 방지).
+  patreon_user_id    String?   @unique // Patreon user id(계정 1:1 매핑 + 중복 연결 차단). null=미연동.
+  patreon_full_name  String? // Patreon 표시 이름(연동 카드 표시용). 이메일은 저장하지 않는다.
+  patreon_granted_at DateTime? // 마지막으로 Patreon 몫을 '가산'한 시각. null=가산 이력 없음. 이 시각+주기 경과 후 재연결 시에만 다시 가산(주기당 1회 게이트).
+  // 웹훅 자동연장 멱등 키 — 마지막으로 '결제'로 처리한 Patreon 청구일(last_charge_date). 웹훅이 같은 결제를 재전송해도
+  // 이 값보다 새 청구일일 때만 +주기 가산(중복 결제 방지). OAuth 연결/가산 시에도 now 로 스탬프해 웹훅과 이중가산을 막는다.
+  patreon_last_charge_date DateTime?
 }
 
 model Portfolio {
-  creator_id    String  @id
-  headline      String?
-  about_text    String?
-  banner_url    String?
-  contact_email String?
-  footer_title  String?
+  creator_id      String  @id
+  headline        String?
+  about_text      String?
+  banner_url      String?
+  contact_email   String?
+  footer_title    String?
   footer_subtitle String?
-  patreon_url   String?
-  twitter_url   String?
-  youtube_url   String?
-  instagram_url String?
-  sns_settings  String? // Store JSON string or use separate fields
-  theme_bg_color String? @default("#222222")
+  patreon_url     String?
+  twitter_url     String?
+  youtube_url     String?
+  instagram_url   String?
+  sns_settings    String? // Store JSON string or use separate fields
+  theme_bg_color  String? @default("#222222")
   theme_bg_effect String? @default("none")
-  is_published  Boolean @default(true)
-  creator       Profile @relation(fields: [creator_id], references: [id], onDelete: Cascade)
+  // 레이아웃 템플릿 식별자. 'classic' = 기존 프로필형(중앙정렬 히어로+배너). 기존 레코드는 전부 이 값으로 수렴한다.
+  // 템플릿은 '껍데기'(배치·타이포·리듬)만 갈아끼우며, 섹션 내용물·프로젝트 카드·편집 오버레이는 전 템플릿 공유.
+  template        String  @default("classic")
+  // Atlas 데스크톱 작품 열 수. 방문자 공통 설정이며 좁은 화면은 템플릿에서 열 수를 줄인다.
+  atlas_grid_columns Int  @default(3)
+  is_published    Boolean @default(true)
+  creator         Profile @relation(fields: [creator_id], references: [id], onDelete: Cascade)
+
+  @@index([is_published]) // explore: 공개 포트폴리오 필터
 }
 
 model PortfolioSection {
-  id           String    @id @default(uuid())
-  creator_id   String
-  name         String
-  sort_order   Int       @default(0)
-  created_at   DateTime  @default(now())
-  section_type String    @default("image_grid")
-  content      String?
-  show_title   Boolean   @default(true)
-  is_visible   Boolean   @default(true)
-  animation_type String  @default("fade-in")
-  creator      Profile   @relation(fields: [creator_id], references: [id], onDelete: Cascade)
-  projects     Project[]
+  id             String    @id @default(uuid())
+  creator_id     String
+  name           String
+  sort_order     Int       @default(0)
+  created_at     DateTime  @default(now())
+  section_type   String    @default("image_grid")
+  content        String?
+  show_title     Boolean   @default(true)
+  is_visible     Boolean   @default(true)
+  animation_type String    @default("fade-in")
+  content_width  Int?      // 텍스트 섹션 본문 최대 폭(px). null이면 레거시 기본값(1280 = max-w-7xl)
+  creator        Profile   @relation(fields: [creator_id], references: [id], onDelete: Cascade)
+  projects       Project[]
+
+  @@index([creator_id]) // 크리에이터별 섹션 조회
 }
 
 model Project {
@@ -75,10 +170,44 @@ model Project {
   youtube_url   String?
   is_published  Boolean           @default(false)
   view_count    Int               @default(0)
+  like_count    Int               @default(0) // 좋아요 수(비정규화, 표시·정렬용. 원장=ProjectLike)
+  coin_rewarded Boolean           @default(false) // 게시 적립(작성자 코인) 지급 완료 여부 — 재발행 어뷰징 방지(1회만)
   creator       Profile           @relation(fields: [creator_id], references: [id], onDelete: Cascade)
   section       PortfolioSection? @relation(fields: [section_id], references: [id], onDelete: SetNull)
   widgets       ProjectWidget[]
   wip_logs      WipLog[]
+  likes         ProjectLike[]
+
+  @@index([creator_id]) // 크리에이터별 프로젝트 조회
+  @@index([section_id]) // 섹션별 프로젝트 조회
+  @@index([is_published, created_at]) // explore: 공개 프로젝트 최신순
+}
+
+// 프로젝트(전시 게시글) 좋아요 — 1인 1좋아요. 신규 좋아요 시 작성자에게 코인 적립(awardCoins).
+model ProjectLike {
+  id         String   @id @default(uuid())
+  project_id String
+  profile_id String
+  created_at DateTime @default(now())
+  project    Project  @relation(fields: [project_id], references: [id], onDelete: Cascade)
+  profile    Profile  @relation(fields: [profile_id], references: [id], onDelete: Cascade)
+
+  @@unique([project_id, profile_id]) // 같은 글에 중복 좋아요 방지
+  @@index([profile_id]) // 내가 누른 좋아요 조회
+}
+
+// 상점 구매 기록 — 영구 해금(칭호·치장 등). 코인 차감은 인게임 CMI(서버)에서, 여기엔 소유 기록만.
+model Purchase {
+  id         String   @id @default(uuid())
+  profile_id String
+  item_key   String // 카탈로그 키(예: title_master)
+  kind       String // 품목 종류(title | cosmetic | …)
+  price      Int // 구매 당시 가격(코인)
+  created_at DateTime @default(now())
+  profile    Profile  @relation(fields: [profile_id], references: [id], onDelete: Cascade)
+
+  @@unique([profile_id, item_key]) // 같은 항목 중복 구매 방지(영구 해금)
+  @@index([profile_id])
 }
 
 model ProjectWidget {
@@ -88,20 +217,22 @@ model ProjectWidget {
   content    String? // JSON string
   sort_order Int     @default(0)
   project    Project @relation(fields: [project_id], references: [id], onDelete: Cascade)
+
+  @@index([project_id]) // 프로젝트별 위젯 조회
 }
 
 model SiteSetting {
   key        String   @id
-  value      String   // JSON string
+  value      String // JSON string
   updated_at DateTime @updatedAt
 }
 
 model Category {
-  id         String    @id @default(uuid())
-  name       String    @unique
-  slug       String    @unique
-  sort_order Int       @default(0)
-  created_at DateTime  @default(now())
+  id         String   @id @default(uuid())
+  name       String   @unique
+  slug       String   @unique
+  sort_order Int      @default(0)
+  created_at DateTime @default(now())
 }
 
 model AuditLog {
@@ -111,6 +242,8 @@ model AuditLog {
   target_id  String?
   details    String?
   created_at DateTime @default(now())
+
+  @@index([created_at]) // 감사 로그 최신순 조회
 }
 
 model CreatorLog {
@@ -120,17 +253,65 @@ model CreatorLog {
   target_id    String?
   details      String?
   created_at   DateTime @default(now())
+
+  @@index([creator_name, created_at]) // 크리에이터별 활동 로그 최신순
+}
+
+// 처벌 이력 원장 — 한 유저에게 적용/해제된 모든 제재 기록(누가·언제·무엇을). Profile 상태필드는 비정규화 캐시.
+model ModerationAction {
+  id             String    @id @default(uuid())
+  target_id      String // 처벌 대상 Profile.id
+  moderator_name String // 처벌을 가한 관리자/스태프(creator_name 또는 'admin')
+  type           String // mute | suspend | ban | warn | lift_mute | lift_suspend | unban
+  severity       String? // low | medium | high | custom (처벌 적용 시. 해제 액션은 null)
+  reason         String?
+  mute_until     DateTime? // 이 액션이 설정한 뮤트 만료(없으면 null)
+  suspend_until  DateTime? // 이 액션이 설정한 정지 만료(무기한이면 null)
+  permanent      Boolean   @default(false) // ban(영구차단) 여부
+  created_at     DateTime  @default(now())
+  target         Profile   @relation(fields: [target_id], references: [id], onDelete: Cascade)
+
+  @@index([target_id, created_at]) // 대상별 처벌 이력 최신순
+}
+
+// 개인 알림함 — 공지(전체 fan-out)·DM·처벌 안내·코인 지급 안내. 유저 대시보드 메시지함에 노출.
+model Notification {
+  id           String   @id @default(uuid())
+  recipient_id String // 수신자 Profile.id
+  sender_name  String // 발신 관리자/스태프 또는 'system'
+  category     String   @default("notice") // dm | notice | moderation | coin | system
+  title        String
+  body         String
+  meta         String? // JSON(예: { coin: 100 }) — 카테고리별 부가정보
+  is_read      Boolean  @default(false)
+  created_at   DateTime @default(now())
+  recipient    Profile  @relation(fields: [recipient_id], references: [id], onDelete: Cascade)
+
+  @@index([recipient_id, is_read, created_at]) // 수신자별 미읽음/최신순
 }
 
 model ContactMessage {
-  id           String   @id @default(uuid())
-  creator_id   String
-  name         String
-  email        String
-  message      String
-  is_read      Boolean  @default(false)
-  created_at   DateTime @default(now())
-  creator      Profile  @relation(fields: [creator_id], references: [id], onDelete: Cascade)
+  id          String    @id @default(uuid())
+  creator_id  String
+  name        String
+  email       String
+  message     String
+  is_read     Boolean   @default(false)
+  reply       String?
+  replied_at  DateTime?
+  reply_read  Boolean   @default(false)
+  sender_name String?
+  created_at  DateTime  @default(now())
+  creator     Profile   @relation(fields: [creator_id], references: [id], onDelete: Cascade)
+
+  // --- 어드민 지원 티켓 워크플로우(2026-07-12, 어드민 문의함 전용 — 크리에이터 커미션함은 미사용) ---
+  admin_status  String  @default("open") // open | pending(보류/대기) | resolved(해결) | closed(종결)
+  assigned_to   String? // 담당 스태프 creator_name (null=미배정)
+  internal_note String? // 내부 메모(유저 비노출)
+
+  @@index([creator_id, created_at]) // 크리에이터별 메시지함 최신순
+  @@index([email, created_at]) // 이메일 기준 레이트리밋 조회
+  @@index([admin_status, created_at]) // 어드민 티켓함 상태별 조회
 }
 
 model WipLog {
@@ -142,8 +323,685 @@ model WipLog {
   created_at  DateTime @default(now())
   updated_at  DateTime @updatedAt
   project_id  String?
+  // 타임라인에서 직접 끌어 정한 표시 순서. 기존 행은 전부 0이라 created_at 이 동점을 갈라
+  // 예전과 똑같은 최신순으로 보인다(별도 백필 불필요). 한 번 끌면 0,1,2… 로 채워진다.
+  sort_order  Int      @default(0)
   profile     Profile  @relation(fields: [creator_id], references: [id], onDelete: Cascade)
   project     Project? @relation(fields: [project_id], references: [id], onDelete: SetNull)
 
   @@index([creator_id])
+  @@index([project_id]) // 프로젝트별 WIP 로그 조회
+  @@index([created_at]) // explore: 전체 WIP 로그 최신순
+  @@index([creator_id, sort_order]) // 타임라인 수동 정렬 조회
+}
+
+// ============================================================
+//  Minecraft 연동 (MC_SER) — 웹↔마인크래프트 서버 플롯 연동
+// ============================================================
+
+// 인게임 플롯의 웹측 캐시. syncMyPlots() 가 Spigot /api/plot/list 응답으로 upsert 한다.
+// NOTE: id 는 "<world>:<plotId>" 복합 문자열 PK (예: "plot_300:1;2"). 같은 plotId 가 여러 플롯월드에
+//       존재할 수 있어 world 로 네임스페이스한다(web: plotCacheId(world, plotId)). plot_id 는 표시·플러그인 호출용 바레 ID.
+model MinecraftPlot {
+  id              String   @id // "<world>:<plotId>" — 캐시 행 키(월드 간 충돌 방지)
+  plot_id         String   @default("") // PlotSquared 바레 플롯 ID "x;z" (표시·플러그인 호출용)
+  owner_id        String
+  world           String   @default("world")
+  alias           String?
+  members         String? // JSON 배열(임시 add 권한 UUID들)
+  trusted_players String? // JSON 배열(영구 trust 권한 UUID들)
+  center_x        Int? // 플롯 중심 월드 X (Dynmap 임베드용)
+  center_z        Int? // 플롯 중심 월드 Z (Dynmap 임베드용)
+  auction_price   Float? // 경매 매물 가격(코인). null = 경매중 아님 (인게임에서 역동기화)
+  updated_at      DateTime @updatedAt
+  owner           Profile  @relation(fields: [owner_id], references: [id], onDelete: Cascade)
+
+  @@index([owner_id]) // 소유자별 플롯 조회
+}
+
+// 웹에서 신청한 소유권 양도 요청 기록. 실제 권한 변경은 양수인이 /플롯 수락(인게임) 또는 웹 대시보드에서 수락할 때 완료된다(2FA).
+// 수락/거절 결과는 플러그인이 역방향 webhook(/api/minecraft/sync)으로 push 해 status 가 갱신된다.
+model PendingTransfer {
+  id          String   @id @default(uuid())
+  plot_id     String
+  world       String   @default("world") // 플롯이 속한 플롯월드(같은 plot_id 충돌 방지 — 마크 서버 재조회용)
+  from_id     String // 양도를 신청한 프로필
+  target_name String // 표시/감사용 이름 스냅샷(권위 식별자는 target_uuid)
+  target_uuid String? // 양수인 마크 UUID. null 은 UUID 도입 전 레거시 요청이며 안전하게 확인된 경우에만 백필
+  status      String   @default("pending") // pending | accepted | rejected | expired
+  created_at  DateTime @default(now())
+  from        Profile  @relation(fields: [from_id], references: [id], onDelete: Cascade)
+
+  @@index([from_id, status]) // 내 양도 신청 현황 조회
+  @@index([target_uuid, status]) // 닉변과 무관한 수신함 조회
+}
+
+// 이메일/비밀번호 회원가입 대기열. 인증 메일의 토큰 링크를 클릭하면 Profile(role=user) 로 승격된다.
+// 인증 전에는 Profile 을 만들지 않아(핸들 선점·미인증 계정 방지) 토큰 소비 시점에 생성한다.
+model EmailVerification {
+  id            String   @id @default(uuid())
+  email         String   @unique // 동일 이메일 재가입 시 upsert 로 토큰 갱신
+  password_hash String
+  display_name  String? // 가입 시 입력한 닉네임. 인증 완료 시 Profile.display_name + 핸들 기준으로 사용.
+  profile_id    String? // set 이면 신규 가입이 아니라 기존 계정에 이메일/비번 추가(Discord-only 가입자용 3종 충족)
+  token         String   @unique
+  created_at    DateTime @default(now())
+  age_consent   Boolean  @default(false) // 가입 시 '만 14세 이상' 확인 동의 여부. 인증 완료 시 Profile.age_confirmed 로 승계(연령 게이트 증빙).
+}
+
+// 비밀번호 재설정(비밀번호 찾기) 1회용 토큰. 메일 링크의 토큰으로 새 비밀번호를 설정하면 소비된다.
+// 계정 존재 여부 노출 방지를 위해 요청 액션은 항상 동일한 성공 응답을 반환한다(여기 레코드 유무는 비공개).
+model PasswordReset {
+  id         String   @id @default(uuid())
+  email      String   @unique // 동일 이메일 재요청 시 upsert 로 토큰 갱신
+  token      String   @unique
+  created_at DateTime @default(now())
+}
+
+// 인게임 개인 월드(클라우드). Multiverse-Core 로 호스팅. MyIdea §2(클라우드 제공) — Builder's Refuge 스타일.
+// 웹은 메타데이터/권한을 관리하고, 실제 생성·백업 등은 BlockCanvasLink 플러그인이 수행(추후 연동).
+model MinecraftWorld {
+  id                  String    @id @default(uuid())
+  owner_id            String
+  import_key          String?   @unique // 청크 업로드 멱등 키(= uploadId). 재시도/응답유실 시 같은 키면 재삽입 대신 기존 월드 반환 → 중복 방지.
+  name                String // 표시 이름(사용자가 정한 월드 이름)
+  world_key           String? // {닉네임}_{월드이름} 의 sha256 해시(hex). mv_world(서버 폴더명)의 원본 — 폴더명에 닉/이름 노출 방지.
+  source              String    @default("basic") // basic(기본 생성: 평지/야생) | import(.zip 업로드) | duplicate(기존 월드 복제)
+  mv_world            String? // 서버상의 월드 폴더명(= w_<world_key 앞부분>). 프로비저닝 완료 후 채워짐.
+  generator           String    @default("flat") // flat | wild | (커스텀 generator 문자열)
+  icon                String? // 월드 목록 아이콘 프리셋 키 (worldIcons.ts, 관리자 등록 블록 이미지)
+  version             String? // MC 버전 (예: "1.21.1")
+  size_bytes          BigInt    @default(0) // 디스크 사용량(바이트). 쿼터 계산용. 액션 경계에서 Number 로 변환.
+  border              Int       @default(3000) // 월드 보더 (청크 과확장 방지, MyIdea §2-6)
+  flags               String? // JSON: 게임룰/플래그 (mobSpawning, weather, time, blockPhysics, fluidSpread …)
+  trusted_players     String? // JSON 배열 [{uuid,name}] — 초대 멤버 (MyIdea §2-5/2-10)
+  status              String    @default("provisioning") // provisioning | active | archived(아카이브: 서버에서 내려감, Restore 가능)
+  last_saved          DateTime?
+  last_active_at      DateTime? // 마지막 사용(접속/열람) 시각. +30일 미사용=아카이브, +90일=영구삭제 (수명주기).
+  last_backup_at      DateTime? // 백업 24h 1회 제한 (MyIdea §2-5)
+  backup_path         String? // 최신 백업/아카이브 zip 절대경로(복구용 = backups[0]).
+  backups             String? // JSON 배열 [{path,ts,bytes}] 최신순, 최대 5개(초과 시 가장 오래된 것 삭제). 날짜별 다운로드용.
+  archived_at         DateTime? // 아카이브된 시각
+  pending_transfer_to String? // 양도 대기: 받는 사람 Profile.id (수락 시 owner_id 로 이전). null=대기 없음.
+  pending_transfer_uuid String? // 요청 당시 양수인 마크 UUID. 재연동으로 다른 계정이 수락하지 못하게 고정.
+  pending_transfer_at DateTime? // 양도 요청 시각
+  explore_shared      Boolean   @default(false) // 소유자가 "탐방 공유" 켬 — /탐방 목록에 노출(유저당 최대 9개)
+  explore_suspended   Boolean   @default(false) // 관리자/스태프가 이 월드의 탐방 공유를 정지(목록에서 숨김, 소유자 토글 무관)
+  // 받은 추천 수(/추천 · /탐방 우클릭). 권위는 BuildRecommendation 행 수이고 이 필드는 정렬용 비정규화 사본 —
+  // 추천 트랜잭션이 매번 실제 행 수를 세어 덮어쓴다(자가치유). /탐방 목록이 이 값 내림차순으로 정렬된다.
+  recommend_count     Int       @default(0)
+  created_at          DateTime  @default(now())
+  updated_at          DateTime  @updatedAt
+  owner               Profile   @relation(fields: [owner_id], references: [id], onDelete: Cascade)
+
+  @@index([pending_transfer_uuid])
+
+  @@index([owner_id, status]) // 소유자별 월드 조회
+  @@index([status, last_active_at]) // 수명주기 스윕(만료/삭제 대상 탐색)
+  @@index([explore_shared]) // 탐방 목록(공유된 월드) 조회
+  @@index([explore_shared, recommend_count]) // 탐방 목록 추천순 정렬
+}
+
+// 스키매틱 폴더 공유 — owner 가 grantee 에게 자기 개인 스키매틱 폴더(= owner.minecraft_uuid)를 공유.
+// 권한 레벨(월드 멤버 권한과 동일한 "권한 형식" 철학): view(보기/다운로드) | edit(+업로드/삭제).
+// 인게임 //schem load 는 FAWE 전체공개라 세분화 불가 → 웹 공유만 권한 세분화(다운로드 후 본인 폴더 업로드로 인게임 사용).
+model SchematicShare {
+  id         String   @id @default(uuid())
+  owner_id   String // 폴더 소유자 Profile.id (실제 폴더 = owner.minecraft_uuid)
+  grantee_id String // 공유받는 사람 Profile.id (웹 로그인해 "공유받은 스키매틱"에서 접근)
+  perm       String   @default("view") // view(보기/다운로드) | edit(+업로드/삭제)
+  created_at DateTime @default(now())
+  owner      Profile  @relation("SchematicShareOwner", fields: [owner_id], references: [id], onDelete: Cascade)
+  grantee    Profile  @relation("SchematicShareGrantee", fields: [grantee_id], references: [id], onDelete: Cascade)
+
+  @@unique([owner_id, grantee_id]) // 한 사람당 한 폴더에 권한 하나
+  @@index([grantee_id]) // 나에게 공유된 폴더 목록 조회
+}
+
+// ============================================================
+//  블루프린트 갤러리 (.bp/.schem 공유) — axiomassets 스타일 자체 갤러리.
+//  인증 완료 유저가 공유 → Discord 웹훅 게시 + 코인 적립, 다운로드(파일/내 클라우드 추가), 이용약관 위반 신고.
+//  파일은 갤러리 전용 스토리지에 스냅샷(불변) — 개인 스키매틱 클라우드(FAWE 폴더)와 분리.
+// ============================================================
+
+// 갤러리 공유 게시물 — .bp(Axiom)/.schem 한 건. 표지(.bp=내장 썸네일 자동추출, .schem=업로드)는 public 으로 서빙.
+model BlueprintPost {
+  id                       String              @id @default(uuid())
+  author_id                String
+  title                    String
+  description              String?
+  ext                      String // ".bp" | ".schem" — 저장된 원본 확장자
+  file_path                String // 갤러리 스토리지 상대경로(<postId>/blueprint.<ext>). 개인 클라우드와 무관(불변 스냅샷).
+  file_bytes               Int                 @default(0)
+  cover_path               String? // 표지 public 경로(/uploads/blueprints/<id>.webp). .bp=내장 썸네일 추출(직접 업로드 시 그것이 우선), .schem=업로드.
+  cover_rotate             Int                 @default(0) // 표지 회전각(0/90/180/270). .bp 내장 썸네일이 눕거나 뒤집혀 나올 때 작성자가 바로잡는 값 — 표지를 구울 때 적용되며 수정 시 원본에서 재-굽는다.
+  images                   String? // 추가 사진 public 경로 JSON 배열(/uploads/blueprints/<id>-N.webp, 최대 GALLERY_MAX_IMAGES). 표지와 별개로 상세에서 갤러리로 노출.
+  tags                     String? // JSON 배열(검색/필터용 태그)
+  price                    Int                 @default(0) // 판매가(코인). 0=무료(무료 다운로드+작성자 마일스톤 보상). >0=유료(구매 후 다운로드, 판매10%+구매10% 수수료 소각). 게시 후 변경 가능(updateBlueprintPost) — 변경 시 milestones_paid/download_bonus_paid 를 floor(download_count/step)로 소진해 유료 구간에 쌓인 판매수만큼 마일스톤이 소급 지급되는 것을 막는다.
+  status                   String              @default("published") // published | hidden(신고 임계 자동숨김) | removed(스태프 제거)
+  view_count               Int                 @default(0)
+  download_count           Int                 @default(0) // 무료글=고유 다운로더 수(BlueprintDownload 원장 기준). 유료글=판매 건수(구매 시 +1, BlueprintDownload 미생성). 인기순 정렬 공용.
+  bookmark_count           Int                 @default(0) // 북마크 수(BlueprintBookmark 원장 기준, 비정규화 표시용)
+  reaction_count           Int                 @default(0) // 👍 고유 반응자 수(웹 회원·작성자 제외, BlueprintReaction 원장 기준)
+  report_count             Int                 @default(0) // 미해결 신고 수(자동숨김 트리거)
+  publish_coin_rewarded    Boolean             @default(false) // (사용 안 함) 게시 적립 폐지됨 — 파밍 방지 위해 보상은 다운로드/반응 마일스톤만
+  milestones_paid          Int                 @default(0) // (기본 트랙) 지급 완료한 다운로드 마일스톤 횟수(floor(고유다운로드/step))
+  reaction_milestones_paid Int                 @default(0) // (기본 트랙) 지급 완료한 반응(👍) 마일스톤 횟수(floor(고유반응/step))
+  download_bonus_paid      Int                 @default(0) // (보너스 트랙) 지급 완료한 다운로드 보너스 마일스톤 횟수(floor(고유다운로드/bonusStep))
+  reaction_bonus_paid      Int                 @default(0) // (보너스 트랙) 지급 완료한 반응 보너스 마일스톤 횟수(floor(고유반응/bonusStep))
+  removal_reason           String? // 스태프 제거/자동숨김 사유(작성자 안내·감사용)
+  discord_message_id       String? // 웹훅으로 게시된 Discord 메시지 id(있으면)
+  featured                 Boolean             @default(false) // 편집자 큐레이션 — 갤러리 상단 고정(관리자 지정). 자동정렬보다 우선.
+  featured_at              DateTime? // 추천 지정 시각(추천 내 정렬용)
+  created_at               DateTime            @default(now())
+  updated_at               DateTime            @updatedAt
+  author                   Profile             @relation(fields: [author_id], references: [id], onDelete: Cascade)
+  reports                  BlueprintReport[]
+  downloads                BlueprintDownload[]
+  bookmarks                BlueprintBookmark[]
+  reactions                BlueprintReaction[]
+  purchases                BlueprintPurchase[]
+
+  @@index([status, created_at]) // 갤러리 최신순
+  @@index([status, download_count]) // 인기순
+  @@index([author_id]) // 내 게시물
+}
+
+// 게시물 신고 — 이용약관 위반 건축물 신고(1인 1게시물 1신고). 스태프가 검토 후 제거/기각.
+model BlueprintReport {
+  id          String        @id @default(uuid())
+  post_id     String
+  reporter_id String
+  reason      String // stolen(도용) | inappropriate(부적절) | spam(스팸) | broken(손상/오류) | other(기타)
+  detail      String?
+  status      String        @default("pending") // pending | resolved_removed(제거) | resolved_dismissed(기각)
+  resolved_by String? // 처리 스태프 creator_name
+  resolved_at DateTime?
+  created_at  DateTime      @default(now())
+  post        BlueprintPost @relation(fields: [post_id], references: [id], onDelete: Cascade)
+  reporter    Profile       @relation("BlueprintReportReporter", fields: [reporter_id], references: [id], onDelete: Cascade)
+
+  @@unique([post_id, reporter_id]) // 1인 1게시물 1신고(중복 신고/표 조작 방지)
+  @@index([status, created_at]) // 관리자 신고함 최신순
+}
+
+// 고유 다운로드 원장 — (게시물, 유저) 1행. 고유 다운로더 카운트 + 다운로드 마일스톤 보너스 어뷰징 방지(재다운/본인다운 무보상).
+model BlueprintDownload {
+  id         String        @id @default(uuid())
+  post_id    String
+  profile_id String
+  created_at DateTime      @default(now())
+  post       BlueprintPost @relation(fields: [post_id], references: [id], onDelete: Cascade)
+  profile    Profile       @relation(fields: [profile_id], references: [id], onDelete: Cascade)
+
+  @@unique([post_id, profile_id]) // 고유 다운로더 1회만 카운트
+  @@index([profile_id])
+}
+
+// 북마크(즐겨찾기) — (게시물, 유저) 1행. 내가 저장한 블루프린트를 '북마크' 탭에서 모아 본다.
+model BlueprintBookmark {
+  id         String        @id @default(uuid())
+  post_id    String
+  profile_id String
+  created_at DateTime      @default(now())
+  post       BlueprintPost @relation(fields: [post_id], references: [id], onDelete: Cascade)
+  profile    Profile       @relation(fields: [profile_id], references: [id], onDelete: Cascade)
+
+  @@unique([post_id, profile_id]) // 1인 1게시물 1북마크
+  @@index([profile_id, created_at]) // 내 북마크 최신순
+}
+
+// 디스코드 👍 반응 원장 — (게시물, 디스코드 유저 id) 1행. 고유 반응자 카운트 + 반응 마일스톤 파밍 방지.
+// 반응자는 웹 회원(Profile.discord_id 매칭)이어야 하고 작성자 본인은 제외(라우트에서 검증). Discord 는 유저당 같은
+// 이모지 1회만 허용 + 이 원장으로 뗐다 재-반응해도 재지급 없음. discord_user_id 는 Profile FK 아님(디스코드 id 문자열).
+model BlueprintReaction {
+  id              String        @id @default(uuid())
+  post_id         String
+  discord_user_id String
+  created_at      DateTime      @default(now())
+  post            BlueprintPost @relation(fields: [post_id], references: [id], onDelete: Cascade)
+
+  @@unique([post_id, discord_user_id]) // 고유 반응자 1회만 카운트
+  @@index([post_id])
+  @@index([discord_user_id, created_at]) // 일일 퀘스트 반응 집계 — ForumReaction 과 같은 이유
+}
+
+// 유료 블루프린트 구매 원장 — (게시물, 구매자) 1행. 유료글은 구매해야 다운로드/클라우드 추가 가능(구매 후 재다운로드 무료).
+// 구매자는 가격+구매수수료(기본 10%)를 지불, 판매자는 가격−판매수수료(기본 10%)를 받고, 수수료 합(20%)은 소각(경제에서 제거)돼
+// 서버 인플레이션·쌀먹(현금화)을 억제한다. price/fee/seller_amount 는 구매 시점 스냅샷(이후 판매가가 바뀌어도 불변).
+model BlueprintPurchase {
+  id            String        @id @default(uuid())
+  post_id       String
+  buyer_id      String
+  price         Int // 구매 시점 판매가(스냅샷)
+  fee           Int           @default(0) // 소각된 수수료 합(구매수수료 + 판매수수료)
+  seller_amount Int           @default(0) // 판매자가 받은 금액(가격 − 판매수수료)
+  created_at    DateTime      @default(now())
+  post          BlueprintPost @relation(fields: [post_id], references: [id], onDelete: Cascade)
+  buyer         Profile       @relation(fields: [buyer_id], references: [id], onDelete: Cascade)
+
+  @@unique([post_id, buyer_id]) // 1인 1게시물 1구매(재구매 방지 + 구매 여부 판정)
+  @@index([buyer_id, created_at]) // 내 구매목록 최신순
+  @@index([post_id])
+}
+
+// 일반 포럼 게시물(예: 전시관-showcase)의 👍 반응 보상 — allowlist 채널 + 인증 작성자 글이면 작성자에게 코인.
+// 블루프린트 갤러리(BlueprintPost)와 별개 트랙: 여긴 웹 업로드가 아니라 디스코드 포럼에 직접 올린 글(파일/표지 없음).
+// message_id = 포럼 게시물(스레드 시작 메시지) id. 반응 설정(step/coin)은 갤러리와 동일 config 공유.
+model ForumReactionPost {
+  message_id      String          @id // Discord 포럼 게시물(스레드 시작 메시지) id
+  channel_id      String // 부모 포럼 채널 id(allowlist 판정용)
+  author_id       String // 인증 작성자 Profile.id
+  reaction_count  Int             @default(0)
+  milestones_paid Int             @default(0) // (기본 트랙) floor(반응/step)
+  bonus_paid      Int             @default(0) // (보너스 트랙) floor(반응/bonusStep)
+  created_at      DateTime        @default(now())
+  reactions       ForumReaction[]
+
+  @@index([author_id])
+}
+
+model ForumReaction {
+  id              String            @id @default(uuid())
+  message_id      String
+  discord_user_id String
+  created_at      DateTime          @default(now())
+  post            ForumReactionPost @relation(fields: [message_id], references: [message_id], onDelete: Cascade)
+
+  @@unique([message_id, discord_user_id]) // 고유 반응자 1회만
+  @@index([message_id])
+  // 일일 퀘스트: "오늘 이 사람이 남긴 반응 수". 이게 없으면 풀스캔이고, 이 테이블은 계속 쌓이기만 하는
+  // 로그라 시간이 갈수록 느려진다(온라인 플레이어마다 5분에 한 번 세므로 티가 난다).
+  @@index([discord_user_id, created_at])
+}
+
+// 전시관(showcase) 포럼 주간 최다 반응 게시물 보상 원장 — ISO 주(월~일)당 1행(week_key unique 로 멱등).
+// 매주 스윕(/api/world/sweep)이 "직전 완료된 주"에 새로 받은 👍 반응 수가 가장 많은 게시물을 뽑아
+// 작성자에게 1회 보상한다. 반응 마일스톤(ForumReactionPost)과 별개 트랙 — 여긴 주간 1등 보너스만 기록.
+//  - 멱등: week_key 를 먼저 claim(create)한 뒤 지급 → 스윕이 8시간마다 여러 번 돌아도 주당 1회만 지급.
+//  - author_id 는 FK 아님(Profile 삭제돼도 수상 이력 보존) — CoinAward 와 동일 철학.
+//  - 그 주 반응이 0건이면 message_id/author_id=null, coin=0 으로 "처리됨"만 표시(재계산 방지).
+model ForumWeeklyAward {
+  id             String   @id @default(uuid())
+  week_key       String   @unique // ISO 주 키 "YYYY-Www" (예: "2026-W27")
+  message_id     String? // 수상 게시물(스레드 시작 메시지) id — 그 주 반응 0건이면 null
+  author_id      String? // 수상 작성자 Profile.id
+  reaction_count Int      @default(0) // 그 주에 새로 받은 반응 수(수상 근거)
+  coin           Int      @default(0) // 실제 지급 코인(일일 상한 반영 후, 0=미지급)
+  created_at     DateTime @default(now())
+
+  @@index([created_at])
+}
+
+// 포럼 게시(포스트 작성) 보상 원장 — 전시관/블루프린트/자료공간 새 글 1건당 1행(message_id unique 로 멱등).
+// message_id = 네이티브 포럼 글(스레드 시작 메시지 id) 또는 블루프린트 게시물 id → 게시글당 정확히 1회만 지급.
+//  - 삭제 후 재게시(새 스레드/새 업로드)는 새 id 라 새 행이 되지만, 유저 하루 보상 횟수 상한(forumPostDailyMax)
+//    으로 반복 파밍을 억제한다(coin>0 행만 세어 판정, 상한 초과분은 coin=0 으로 dedupe 만 남김).
+//  - author_id 는 FK 아님(Profile 삭제돼도 이력 보존) — CoinAward/ForumWeeklyAward 와 동일 철학.
+model ForumPostReward {
+  message_id String   @id // 네이티브 포럼 스레드 시작 메시지 id 또는 블루프린트 게시물 id(게시글당 1회)
+  channel_id String // 부모 포럼 채널 id 또는 라벨("blueprint")
+  author_id  String // 인증 작성자 Profile.id
+  coin       Int      @default(0) // 실제 지급 코인(0=상한 도달/미지급, dedupe 용으로만 행 유지)
+  created_at DateTime @default(now())
+
+  @@index([author_id, created_at])
+}
+
+// 건축물 추천 — 인게임 /추천(서 있는 플롯·개인 월드) · /탐방 목록 우클릭. 좋은 건축을 서로 띄워주는 장치.
+//  대상은 두 종류: target_type="world"(개인 월드 = MinecraftWorld.id) | "plot"(플롯 = "<world>:<plotId>").
+//  규칙(사장님 확정 2026-08-08): ① 같은 대상은 한 사람이 평생 1번(취소 없음) ② 추천자는 종류별로 하루(KST) 1번
+//  ③ 성립 시 추천한 사람·추천받은 소유자 양쪽에 각각 recommendCoin(기본 30) 지급 ④ 자기 것은 추천 불가.
+//  ①은 @@unique 가 DB 레벨에서 강제한다(동시 클릭 경합도 여기서 걸린다) — 애플리케이션 검사는 안내 메시지용.
+//  owner_* 는 FK 가 아니다(소유자 탈퇴/양도 후에도 "이 건축물이 받은 추천" 이력 보존 — CoinAward 와 동일 철학).
+//  voter 만 FK+Cascade: 추천은 그 유저의 행위라 계정 삭제 시 함께 사라진다(남은 대상 카운트는 다음 추천 때 재계산).
+model BuildRecommendation {
+  id          String   @id @default(uuid())
+  target_type String // "world"(개인 월드) | "plot"(플롯)
+  target_key  String // world: MinecraftWorld.id · plot: "<world>:<plotId>" (MinecraftPlot.id 와 동일 규칙)
+  voter_id    String // 추천한 사람 Profile.id
+  owner_id    String? // 추천받은 소유자 Profile.id (미연동 소유자면 null — FK 아님)
+  owner_uuid  String? // 추천받은 소유자 마크 UUID (플롯 소유자가 웹 미연동일 때의 지급/식별 경로)
+  label       String? // 대상 표시 이름 스냅샷(월드 이름 / 플롯 별칭·ID) — 어드민 열람·알림용
+  coin        Int      @default(0) // 이 추천으로 양쪽에 '각각' 지급된 코인(0 = 상한 등으로 미지급, 추천 자체는 성립)
+  created_at  DateTime @default(now())
+  voter       Profile  @relation(fields: [voter_id], references: [id], onDelete: Cascade)
+
+  @@unique([target_type, target_key, voter_id]) // 동일 대상 중복 추천 금지(영구) — 경합 방지의 최종 방어선
+  @@index([voter_id, target_type, created_at]) // 종류별 하루 1회 한도 판정
+  @@index([target_type, target_key]) // 대상별 추천 수 집계
+  @@index([owner_id, created_at]) // 내가 받은 추천 이력
+}
+
+// 일일 퀘스트 1건 — (프로필, KST 날짜, 슬롯) 하나에 한 행. lib/dailyQuest 가 그날 첫 열람 때 3행을 만든다.
+//
+// ⭐ target/coin/material 은 <b>배정 시점 스냅샷</b>이다. 어드민이 경제 설정을 바꿔도 진행 중인 오늘 퀘스트는
+//    절대 재계산되지 않는다(2026-07-31 활동보상 step 소급지급 사고와 같은 종류를 구조적으로 차단).
+// ⭐ 배정 자체는 결정적(seed = profile_id + day_key)이라 자정 크론이 없다 — 동시 열람이 경합해도 같은 3행으로 수렴.
+model DailyQuest {
+  id         String   @id @default(uuid())
+  profile_id String
+  day_key    String // KST 달력일 "YYYY-MM-DD"
+  slot       Int // 0=건축 · 1=오늘의 블록 · 2=커뮤니티 (표시 순서이자 배정 축)
+  metric     String // block_net | playtime | material | recommend | reaction
+  material   String? // metric=material 일 때 대상 블록 "minecraft:xxx" (그날 전 서버 공통)
+  target     Int // 목표치 스냅샷
+  coin       Int // 보상 스냅샷(questCoin × 난이도 가중치)
+  progress   Int      @default(0) // 현재 진행도(baseline/query 지표는 재계산, material 은 순설치 델타 증분)
+  baseline   Int? // 누적형 지표(block_net·playtime)의 '그날 시작값'. null = 아직 첫 보고 전.
+  completed_at DateTime? // 목표 도달 시각. null = 미완료.
+  claimed_at   DateTime? // 보상 수령 시각. null = 미수령. 조건부 갱신으로 이중수령 차단.
+  created_at   DateTime  @default(now())
+
+  profile Profile @relation(fields: [profile_id], references: [id], onDelete: Cascade)
+
+  @@unique([profile_id, day_key, slot]) // 결정적 배정의 수렴점 — 동시 생성 경합의 최종 방어선
+  // 이 인덱스 하나로 충분하다 — 조회도(오늘 행), 수령도(day_key 범위) 전부 이 앞자리를 탄다.
+  // 진행도 UPDATE 가 잦은 표라 인덱스를 늘리면 쓰기 비용만 커진다(완주일 집계는 QuestBonus 가 맡는다).
+  @@index([profile_id, day_key])
+}
+
+// 일일/주간 보너스 상자 — 확정(earned)과 수령(claimed)을 분리해 기록한다.
+// 확정 시점에 coin 을 스냅샷하므로(연속 보너스 배율 포함) 나중에 설정이 바뀌어도 이미 딴 상자의 금액은 불변.
+//  - kind=daily  : period_key = "YYYY-MM-DD" (그날 3개 완주)
+//  - kind=weekly : period_key = "YYYY-Www"   (그 주 questWeeklyTargetDays 일 완주)
+// @@unique 가 '한 기간에 한 상자'를 DB 레벨에서 강제 → 동시 완주 보고가 겹쳐도 이중 발행 없음.
+model QuestBonus {
+  id         String @id @default(uuid())
+  profile_id String
+  kind       String // daily | weekly
+  period_key String // daily: "YYYY-MM-DD" · weekly: "YYYY-Www"
+  coin       Int // 확정 시점 스냅샷(연속 보너스 반영 후 금액)
+  streak     Int      @default(0) // 확정 시점 연속일(표시·감사용)
+  earned_at  DateTime @default(now())
+  claimed_at DateTime? // null = 미수령
+
+  profile Profile @relation(fields: [profile_id], references: [id], onDelete: Cascade)
+
+  @@unique([profile_id, kind, period_key]) // 기간당 1상자(멱등)
+  @@index([profile_id, claimed_at])
+}
+
+// 일일 퀘스트용 '활동 원장' — <b>한 번 생기면 지워지지 않는다</b>. 커뮤니티 퀘스트 진행도의 근거.
+//
+// 왜 별도 표인가: 반응(ForumReaction/BlueprintReaction)은 <b>취소하면 행이 삭제되고 다시 달면 새로 생긴다</b>.
+// 그래서 그 표의 created_at 으로 "오늘 활동"을 세면, 어제 단 반응을 껐다 켜기만 해도 오늘 활동이 된다
+// (실측 확인 2026-09-02 — 어제 반응 3개를 토글하니 오늘 3으로 잡혔다).
+// 여기 원장은 @@unique(profile,kind,ref) 라 재-반응이 충돌로 흡수되고 **최초 day_key 가 그대로 남는다** → 파밍 무효.
+//
+// ⚠ 추천(BuildRecommendation)·게시(ForumPostReward/BlueprintPost)는 이미 append-only 라 여기 기록하지 않는다.
+//   토글 가능한 지표만 이 표를 거친다.
+model QuestActivity {
+  id         String   @id @default(uuid())
+  profile_id String // 활동한 사람(반응을 '남긴' 쪽 / 채팅한 쪽)
+  kind       String // reaction | chat (필요해지면 확장 — 자유 문자열이라 db push 불필요)
+  ref        String // 대상 식별자 — "forum:<message_id>" | "bp:<post_id>" | "chat:<5분 버킷 번호>"
+  day_key    String // 최초 발생일(KST "YYYY-MM-DD"). 재-반응해도 이 값이 바뀌지 않는 게 요점.
+  created_at DateTime @default(now())
+
+  @@unique([profile_id, kind, ref]) // 같은 대상 재-반응은 여기서 흡수(파밍 차단의 핵심)
+  @@index([profile_id, kind, day_key]) // "오늘 이 사람의 활동 수" 집계
+}
+
+// 하루치 서버 가동 기록 — "그날 사람이 접속해서 퀘스트를 깰 수 있었는가"의 유일한 근거.
+//
+// 왜 필요한가: 일일 퀘스트의 연속(streak)은 유저가 매일 들어왔다는 약속인데, <b>우리가</b> 서버를 내린 날까지
+// '빠진 날'로 세면 점검 한 번에 30일 연속이 날아간다. 그건 유저 잘못이 아니라서 반드시 면제해야 한다.
+//
+// 어떻게 채우는가: 이미 60초마다 오는 프레즌스 하트비트(/api/minecraft/presence)가 이 행을 +1 한다.
+// 따로 도는 잡이 없고, 하루 종일 정상이면 heartbeats ≈ 1440(분)이 된다.
+//   - heartbeats 가 기준(questExcuseUptimeMinutes, 기본 720=12시간) 미만  → 점검/장애일로 자동 판정
+//   - 행이 아예 없는데 그 앞뒤로 기록이 있음                              → 웹까지 죽어 있던 날(면제)
+//   - excused 를 관리자가 직접 지정하면 위 자동 판정을 이긴다(예정된 점검을 미리 찍어두는 용도)
+model ServerUptimeDay {
+  day_key    String   @id // KST 달력일 "YYYY-MM-DD"
+  heartbeats Int      @default(0) // 그날 받은 하트비트 수 ≈ 가동 분
+  excused    Boolean? // 관리자 강제 지정. true=점검일(면제) · false=정상으로 간주 · null=하트비트로 자동 판정
+  note       String? // 점검 사유 메모(어드민 표시용)
+  updated_at DateTime @updatedAt
+}
+
+// 코인 경제 원장 — 경제순환 분석용(유입/유출/순증감·소스별·유저별). 모든 코인 이동을 여기 1행으로 기록.
+// Profile 삭제돼도 이력 보존(SetNull). CMI 는 자체 잔액만 갖고 거래로그를 안 주므로 웹이 원장을 둔다.
+//  direction 으로 방향을 구분한다: in=유입(발행/보상) · out=유출(소각/상점) · transfer=유저 간 이체(순통화량 불변).
+//  amount 는 항상 양수(방향은 direction 이 결정) → net 통화량 증감 = Σin − Σout.
+model CoinAward {
+  id             String   @id @default(uuid())
+  profile_id     String? // 당사자 Profile.id (없을 수도)
+  minecraft_uuid String? // 당사자 마크 UUID(profile 없을 때 식별용)
+  amount         Int // 코인 양(항상 양수 — 방향은 direction)
+  source         String // blueprint_download(+_bonus) | blueprint_reaction(+_bonus) | forum_reaction(+_bonus) | forum_weekly | block_place | playtime | quest_daily | quest_daily_bonus | quest_weekly_bonus | admin_grant | shop_subscription | shop_nickname | shop_item | plot_claim | auction_buy | coin_transfer | ...
+  direction      String   @default("in") // in=유입(faucet) | out=유출(sink/소각) | transfer=유저간 이체(net-zero)
+  reason         String? // 상세(게시물 제목/사유/상대 등)
+  delivered      Boolean  @default(true) // CMI 실제 입금 여부. false = 미접속/서버오프라인 등으로 미지급 → 접속 시 정산. (유출/이체는 이미 처리된 것이라 항상 true)
+  created_at     DateTime @default(now())
+  profile        Profile? @relation(fields: [profile_id], references: [id], onDelete: SetNull)
+
+  @@index([created_at]) // 전체 기간 분석(시간당/평균)
+  @@index([source, created_at]) // 소스별 분석
+  @@index([profile_id, created_at]) // 유저별 획득/소비
+  @@index([direction, created_at]) // 방향별(유입/유출/이체) 순환 집계
+}
+
+// 상점 결제 사가 가드 — CMI 차감(chargeCoins)과 웹 부여(구매기록/혜택) 사이에서 프로세스가 죽어도
+// "차감됐는데 미부여"를 접속 시 자동 환불(reconcileStuckCharges → flushPendingCoins 정산)로 복구한다.
+//   상태: charging(차감 시도, 결과 미확정) → charged(차감 '확인') → resolved(부여완료 또는 환불완료).
+//   ⚠ 환불은 status='charged'(차감 확인된 건)만 대상 — 'charging'(차감 여부 불명)은 무상지급 위험이라 자동환불하지 않음.
+//   refund_award_id 로 intent 당 환불 원장을 1개로 고정(이중 환불 방지). 구현: lib/shopChargeGuard.
+model ChargeIntent {
+  id              String    @id @default(uuid())
+  profile_id      String? // 당사자 Profile.id (FK 아님 — 삭제돼도 정산 흔적 보존)
+  minecraft_uuid  String // 환불 대상 마크 UUID
+  amount          Int // 차감 시도 금액(코인)
+  purpose         String // shop_item:<key> | shop_subscription | shop_nickname | shop_plot_slot
+  status          String    @default("charging") // charging | charged | resolved
+  refund_award_id String? // 환불로 생성한 CoinAward.id (중복 환불 방지)
+  created_at      DateTime  @default(now())
+  resolved_at     DateTime?
+
+  @@index([status, created_at]) // 정산 스윕/조인 정산에서 미해결 건 스캔
+  @@index([minecraft_uuid, status]) // 유저 접속 시 본인 미해결 건 조회
+}
+
+// 접근 차단 목록(blocklist) — 약관 위반으로 제재된 이용자의 부계정 재가입·우회(제재 회피)를 막는 식별자 대조.
+// 인증(마크/Discord 연동·이메일 가입) 게이트에서 이 목록과 대조해 차단한다. 관계법령 검토: dev_notes/legal_blocklist_review.md
+//  - 개인정보 최소수집: 원문(UUID/Discord ID/이메일) 미보관, HMAC-SHA256 해시만 저장(재식별 방지). 근거=개인정보보호법 제15조①6호(정당한 이익)+동의.
+//  - linked_profile_id 는 FK 아님(관계 없음) — 회원 삭제돼도 차단은 유지되어야 하므로 cascade 대상에서 제외.
+//  - 자의적 차단 방지(약관규제법 제6조): reason 필수. 비례성: expires_at 로 유기(기간제) 차단 지원.
+//  - 유료가치 정산은 차단과 분리(settlement_note) — 전액 무보상 몰수 금지, 실손해 상계 후 환급 원칙.
+model BlockedIdentity {
+  id                String    @id @default(uuid())
+  type              String // minecraft_uuid | discord_id | email
+  value_hash        String // HMAC-SHA256(key, "<type>:<정규화 값>") — 원문 미보관(최소수집)
+  value_hint        String? // 관리용 마스킹 힌트(예: "3f2a…9c1d", "ab***@gmail.com") — 재식별 최소화한 식별 보조
+  reason            String // 차단 사유(필수) — 자의적 차단 방지(약관규제법 제6조 대응)
+  category          String    @default("other") // abuse(욕설/혐오) | exploit(시스템 악용) | griefing(테러/그리핑) | cheat(핵/치트) | payment_fraud(결제사기) | evasion(제재 회피) | other
+  blocked_by        String // 등록 관리자 creator_name(또는 'admin')
+  linked_profile_id String? // 등록 시점 이 식별자와 연동돼 있던 Profile.id(자동 이용정지 대상). FK 아님(회원 삭제돼도 차단 유지).
+  settlement_note   String? // 유료가치 정산 결정(환급/상계/해당없음 + 메모) — 차단과 분리된 별도 기록(전자상거래법·약관규제법 대응)
+  expires_at        DateTime? // null=영구 차단. 미래시각=유기(기간제) 차단(비례성). 과거시각=만료(판정 시 무시).
+  created_at        DateTime  @default(now())
+
+  @@unique([type, value_hash]) // 같은 식별자 중복 등록 방지
+  @@index([type, value_hash]) // 인증 게이트 조회(핫패스)
+  @@index([created_at]) // 관리 목록 최신순
+}
+
+// ============================================================
+//  어드민 운영 확장 (2026-07-12) — 지원 티켓·이메일 로그·컴플라이언스 대장.
+//  전부 추가 전용(additive) — 기존 행/코드에 영향 없음. db push 로 적용.
+// ============================================================
+
+// 이메일 발송 로그 — 인증/비번재설정/문의답변 등 트랜잭션 메일의 성공·실패 기록(발송 가시성·재발송 근거).
+model EmailLog {
+  id         String   @id @default(uuid())
+  to_email   String
+  subject    String
+  kind       String   @default("other") // verification | password_reset | inquiry_reply | other
+  status     String // sent | failed
+  error      String? // 실패 사유(있으면)
+  created_at DateTime @default(now())
+
+  @@index([created_at]) // 최신순 조회
+  @@index([to_email, created_at]) // 수신자별 이력
+}
+
+// 보존·파기 스윕 실행 대장 — 개인정보보호법 제21조(파기 사실의 관리·입증) 대응.
+// world-sweep 이 각 잡(job) 실행 결과를 1행씩 남긴다(성공/실패·삭제 건수 요약).
+model SweepRun {
+  id          String   @id @default(uuid())
+  job         String // data_retention | quota | lifecycle | discord_guild | ...
+  ok          Boolean  @default(true)
+  summary     String? // 삭제/보정 건수 등 요약(JSON 또는 텍스트)
+  started_at  DateTime
+  finished_at DateTime @default(now())
+
+  @@index([job, finished_at]) // 잡별 최근 실행 조회
+  @@index([finished_at]) // 전체 최신순
+}
+
+// 개인정보 열람·정정·삭제 요청(DSAR) 처리 대장 — 개인정보보호법 제35·36·38조(요청 접수·처리·기록) 대응.
+// 법정 기한(10일) 관리를 위해 due_at 을 접수 시 계산해 저장한다.
+model DsarRequest {
+  id          String    @id @default(uuid())
+  profile_id  String? // 요청자 Profile.id (탈퇴/비회원 요청이면 null — FK 아님, 처리 기록은 보존)
+  email       String // 요청자 연락 이메일(필수 — 처리 결과 통지)
+  type        String // access(열람) | correct(정정) | delete(삭제)
+  detail      String? // 요청 상세
+  status      String    @default("open") // open | processing | done | rejected
+  result_note String? // 처리 결과/거부 사유(기록 의무)
+  handled_by  String? // 처리 관리자 creator_name
+  due_at      DateTime // 법정 처리 기한(접수 +10일)
+  created_at  DateTime  @default(now())
+  resolved_at DateTime?
+
+  @@index([status, due_at]) // 미처리 기한순
+  @@index([created_at])
+}
+
+// 로그인 시도 기록 — 무차별 대입·탈취 시도 사후 분석(안전성 확보조치의 접근기록).
+// 성공/실패 모두 기록하되 비밀번호 등 민감값은 저장하지 않는다. 90일 후 파기(dataRetention 스윕 대상).
+model LoginAttempt {
+  id         String   @id @default(uuid())
+  email      String? // 시도된 로그인 식별자(이메일/아이디 — 존재 여부 무관 기록)
+  ip         String? // 요청 IP(프록시 헤더 기준)
+  success    Boolean  @default(false)
+  reason     String? // 실패 사유(unknown_user | bad_password | 2fa_failed | blocked | rate_limited ...)
+  created_at DateTime @default(now())
+
+  @@index([created_at]) // 최신순·파기 스윕
+  @@index([email, created_at]) // 계정별 시도 이력
+  @@index([ip, created_at]) // IP별 시도 이력
+}
+
+// 예약 공지 — 미래 시점에 발송할 전체/역할 공지. 스윕(/api/world/sweep)이 send_at 도래분을 발송한다.
+// ⚠ 발송 정밀도는 스윕 주기에 의존(도래 후 다음 스윕에 발송) — 점검 예고 등 대략적 예약용.
+model ScheduledBroadcast {
+  id         String    @id @default(uuid())
+  title      String
+  body       String
+  audience   String    @default("all") // all | user | creator | official | manager | admin
+  send_at    DateTime // 발송 예정 시각
+  sent_at    DateTime? // 실제 발송 시각(null=대기). set 되면 재발송 안 함(멱등).
+  recipients Int? // 발송된 수신자 수(발송 후 기록)
+  created_by String // 예약한 관리자 creator_name
+  created_at DateTime  @default(now())
+
+  @@index([sent_at, send_at]) // 스윕: 미발송 도래분 스캔
+  @@index([created_at])
+}
+
+// 채팅 브릿지 릴레이 매핑 — 인게임 채팅을 디스코드 웹훅으로 올릴 때 만들어진 디스코드 메시지 id ↔ 플레이어.
+//  디스코드에서 이 메시지에 "답장"하면 discord_message_id 로 player_uuid 를 역추적해 인게임 @멘션으로 배달한다(Phase 4).
+//  dataRetention 스윕이 오래된 행을 정리한다(오래된 메시지 답장은 매핑 없음→일반 릴레이로 폴백, 무해).
+model ChatRelayMessage {
+  id                 String   @id @default(uuid())
+  discord_message_id String   @unique // 디스코드 웹훅이 ?wait=true 로 돌려준 메시지 id
+  player_uuid        String // 이 메시지가 대변하는 인게임 플레이어(Profile.minecraft_uuid)
+  player_name        String? // 게시 당시 표시 닉(로그/디버그용)
+  created_at         DateTime @default(now())
+
+  @@index([created_at]) // 스윕: 오래된 매핑 정리
+}
+
+// 프로젝트 서버(제2 백엔드) 입장 화이트리스트 — 초대된 마크 UUID 만 프로젝트 서버 로그인 허용.
+//  플러그인(project 모드)의 ProjectGateListener 가 로그인 시 /api/minecraft/project-access 로 질의한다(fail-closed+캐시).
+//  초대/추방은 어드민 페이지(/adminpage/project-server)에서 관리. 웹 계정 미연동 유저도 UUID 직접 등록 가능.
+model ProjectServerMember {
+  id                 String   @id @default(uuid())
+  minecraft_uuid     String   @unique // 대상 마크 UUID (대시 포함 canonical 표기)
+  minecraft_username String? // 등록 당시 계정명/닉(표시·검색용 스냅샷 — 권위는 UUID)
+  invited_by         String? // 초대한 관리자 creator_name
+  note               String? // 관리 메모(어떤 프로젝트로 초대했는지 등)
+  created_at         DateTime @default(now())
+
+  @@index([created_at])
+}
+
+// ============================================================
+//  인게임 친구·차단 (/친구 · /차단) — 웹 DB 가 권위, 마크 서버는 판정용 캐시만 든다.
+//  Profile.id 쌍으로 저장한다(SchematicShare 와 같은 형태) — minecraft_uuid 가 아니라서
+//  닉변·재연동에도 관계가 끊기지 않고, 탈퇴 시 Cascade 로 양방향이 함께 정리된다.
+//  변경 시 Profile.social_rev 를 +1 하고, 그 값을 마크 서버 push 에 실어 낡은 갱신을 무시하게 한다.
+// ============================================================
+
+// 친구 관계 — 요청(pending) → 수락(accepted) 2단계. 행 1개가 양방향 관계 하나를 대변한다.
+//  ⚠ @@unique 는 (requester, addressee) 방향성이라 A→B 와 B→A 를 DB 가 막지 못한다.
+//    동시 상호신청은 라우트가 $transaction 안에서 OR 양방향 선조회 후 역방향 pending 을 accepted 로 승격해 처리한다.
+model Friendship {
+  id           String    @id @default(uuid())
+  requester_id String // 요청을 보낸 Profile.id
+  addressee_id String // 요청을 받은 Profile.id
+  status       String    @default("pending") // pending(대기) | accepted(친구 성립). 거절·삭제는 행 삭제로 처리(이력 미보관 = 최소수집).
+  created_at   DateTime  @default(now())
+  responded_at DateTime? // 수락 시각. pending 이면 null.
+  requester    Profile   @relation("FriendshipRequester", fields: [requester_id], references: [id], onDelete: Cascade)
+  addressee    Profile   @relation("FriendshipAddressee", fields: [addressee_id], references: [id], onDelete: Cascade)
+
+  @@unique([requester_id, addressee_id]) // 같은 방향 중복 요청 방지
+  @@index([addressee_id, status]) // "나에게 온 대기중 요청" 조회(접속 시 안내 + GUI 요청 탭)
+  @@index([requester_id, status]) // "내가 보낸 요청" 조회
+}
+
+// 개인 차단 — blocker 가 blocked 를 차단. 효과는 양방향(서로의 공개채팅·귓속말·멘션·초대·/tp 가 막힌다)이라
+//  판정은 항상 "이 쌍이 어느 방향으로든 존재하는가" 하나로 끝난다(마크 캐시가 무방향 집합인 이유).
+//  ⚠ 방향을 보존하는 이유는 해제 권한 때문 — 내가 건 차단만 내가 풀 수 있다.
+model PlayerBlock {
+  id         String   @id @default(uuid())
+  blocker_id String // 차단한 Profile.id (이 사람만 해제 가능)
+  blocked_id String // 차단당한 Profile.id
+  created_at DateTime @default(now())
+  blocker    Profile  @relation("PlayerBlockBlocker", fields: [blocker_id], references: [id], onDelete: Cascade)
+  blocked    Profile  @relation("PlayerBlockBlocked", fields: [blocked_id], references: [id], onDelete: Cascade)
+
+  @@unique([blocker_id, blocked_id]) // 멱등 upsert 키
+  @@index([blocked_id]) // "나를 차단한 사람" 역방향 조회(대칭 뮤트 집합 계산 + 초대 차단 판정)
+}
+
+// 포트폴리오 조회 원장 — "언제·무엇을·어디서 들어와서 봤는가" 1건 1행.
+//
+// 왜 필요한가: 지금까지 우리가 가진 건 Project.view_count(누적 카운터) 하나뿐이라, 대시보드의 "주간 조회수 추이"는
+//   누적값을 요일별로 <b>임의 분배</b>한 가짜 그래프였다(기울기·요일이 아무 의미도 없었다). 일자별·시간대별·유입경로는
+//   카운터를 아무리 쪼개도 복원되지 않는다 — 조회가 일어난 그 순간을 남기는 수밖에 없다.
+//
+// 개인정보: IP·UA·유저 식별자를 <b>일부러</b> 담지 않는다(방문자 개인 식별 불가 = 통계 자료). 유입경로도 원본 referrer 가
+//   아니라 버킷 문자열(discord·search…)만 남긴다. 그래서 처리방침 개정 없이 운영할 수 있다. 이 원칙을 깨지 말 것 —
+//   '순 방문자'를 세겠다고 IP 해시를 넣는 순간 가명정보가 되어 방침 §3 과 DSAR 대상이 된다.
+//
+// project_id 에 FK 를 걸지 않는 이유: 작품을 지우면 cascade 로 과거 조회가 사라져 <b>지난 날짜의 합계가 바뀐다</b>.
+//   원장은 과거를 바꾸면 안 된다. 삭제된 작품의 행은 일자별 합계에 남고 '인기 작품' 목록에서만 조용히 빠진다.
+model PortfolioView {
+  id           String   @id @default(uuid())
+  creator_name String // 누구의 포트폴리오를 봤는가(소문자 핸들). 비정규화 — 크리에이터 단위 집계가 기본 질의라 조인을 없앤다.
+  project_id   String? // 작품 상세 조회면 Project.id, 포트폴리오 홈 방문이면 null
+  kind         String // home(포트폴리오 첫 화면) | project(작품 상세)
+  source       String // 유입경로 버킷 — direct | internal | discord | search | social | external (lib/portfolioAnalytics)
+  day_key      String // KST "YYYY-MM-DD". SQLite 라 날짜 함수 대신 문자열 키로 groupBy 한다(QuestActivity 와 같은 방식).
+  kst_hour     Int // KST 0~23. 시간대 히트맵·실시간 48시간을 <b>groupBy 한 방으로</b> 뽑으려고 기록 시점에 박아둔다
+  //                  (안 그러면 원본 행 수만 줄을 통째로 읽어와 JS 에서 세야 한다 = 대시보드 한 번 열 때마다 수만 행 전송).
+  created_at   DateTime @default(now())
+
+  @@index([creator_name, day_key]) // 일자별 추이·기간 합계(기본 질의)
+  @@index([creator_name, created_at]) // 실시간 48시간 시간대 버킷
+  @@index([project_id, day_key]) // 작품별 기간 조회수
 }

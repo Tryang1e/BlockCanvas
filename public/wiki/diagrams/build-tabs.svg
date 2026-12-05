@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="320" viewBox="0 0 760 320" role="img" aria-labelledby="build-title build-desc" focusable="false">
+  <title id="build-title">건축 서버 대시보드의 탭 구조</title>
+  <desc id="build-desc">상단에서 플롯, 스키매틱, 월드 중 하나를 선택합니다. 월드 탭에서 관리할 월드를 선택하면 개요, 멤버, 환경 설정, 지도 화면을 이용할 수 있습니다. 연결선은 한 번만 나타나며 모든 내용은 마지막에 그대로 유지됩니다.</desc>
+  <defs>
+    <marker id="build-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1 8 5 1 9" fill="none" stroke="#4e6547" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <style>
+      text { font-family: system-ui, 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif; fill: #263424; }
+      .heading { font-size: 26px; font-weight: 700; }
+      .tab { font-size: 28px; font-weight: 700; text-anchor: middle; }
+      .label { font-size: 24px; font-weight: 600; text-anchor: middle; }
+      .light { fill: #fafbf7; }
+      .flow { fill: none; stroke: #4e6547; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: none; stroke-dashoffset: 0; animation: build-line 1.1s ease-out 0.15s 1 both; }
+      .branch { animation-name: build-branch; animation-delay: 0.75s; }
+      .detail { animation: build-reveal 0.6s ease-out 0.8s 1 both; }
+      @keyframes build-line { from { stroke-dasharray: 320; stroke-dashoffset: 320; } to { stroke-dasharray: 320; stroke-dashoffset: 0; } }
+      @keyframes build-branch { from { stroke-dasharray: 650; stroke-dashoffset: 650; } to { stroke-dasharray: 650; stroke-dashoffset: 0; } }
+      @keyframes build-reveal { from { opacity: 0.45; } to { opacity: 1; } }
+      @media (prefers-reduced-motion: reduce) {
+        .flow, .detail { animation: none; }
+        .flow { stroke-dasharray: none; stroke-dashoffset: 0; }
+        .detail { opacity: 1; }
+      }
+    </style>
+  </defs>
+  <rect x="1" y="1" width="758" height="318" rx="22" fill="#fafbf7" stroke="#dce3d4"/>
+  <text x="28" y="39" class="heading">건축 서버 대시보드</text>
+  <rect x="28" y="60" width="216" height="56" rx="12" fill="#ffffff" stroke="#dce3d4" stroke-width="2"/>
+  <rect x="272" y="60" width="216" height="56" rx="12" fill="#ffffff" stroke="#dce3d4" stroke-width="2"/>
+  <rect x="516" y="60" width="216" height="56" rx="12" fill="#4e6547"/>
+  <text x="136" y="97" class="tab">플롯</text>
+  <text x="380" y="97" class="tab">스키매틱</text>
+  <text x="624" y="97" class="tab light">월드</text>
+  <path class="flow" d="M624 118 V140 H380 V160" marker-end="url(#build-arrow)"/>
+  <rect x="264" y="166" width="232" height="48" rx="12" fill="#eef2e8" stroke="#4e6547" stroke-width="1.5"/>
+  <text x="380" y="198" class="label">월드 선택</text>
+  <path class="flow branch" d="M380 216 V234 M110 234 H650 M110 234 V246 M290 234 V246 M470 234 V246 M650 234 V246"/>
+  <g class="detail">
+    <rect x="28" y="252" width="164" height="48" rx="10" fill="#ffffff" stroke="#dce3d4" stroke-width="2"/>
+    <rect x="208" y="252" width="164" height="48" rx="10" fill="#ffffff" stroke="#dce3d4" stroke-width="2"/>
+    <rect x="388" y="252" width="164" height="48" rx="10" fill="#ffffff" stroke="#dce3d4" stroke-width="2"/>
+    <rect x="568" y="252" width="164" height="48" rx="10" fill="#ffffff" stroke="#dce3d4" stroke-width="2"/>
+    <text x="110" y="284" class="label">개요</text>
+    <text x="290" y="284" class="label">멤버</text>
+    <text x="470" y="284" class="label">환경 설정</text>
+    <text x="650" y="284" class="label">지도</text>
+  </g>
+</svg>

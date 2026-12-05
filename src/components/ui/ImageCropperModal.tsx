@@ -2,7 +2,9 @@
 
 import React, { useState, useRef, useEffect } from 'react'
 import { createPortal } from 'react-dom'
-import { useLenis } from '@studio-freight/react-lenis'
+import { useLenis } from 'lenis/react'
+import Image from 'next/image'
+import { useHydrated } from '@/lib/client-state'
 
 interface ImageCropperModalProps {
   isOpen: boolean
@@ -19,17 +21,15 @@ export default function ImageCropperModal({
   onClose,
   onCrop
 }: ImageCropperModalProps) {
-  const [imgSrc, setImgSrc] = useState<string | null>(null)
+  const [loadedImage, setLoadedImage] = useState<{ file: File; src: string; width: number; height: number } | null>(null)
+  const [imageError, setImageError] = useState<{ file: File; message: string } | null>(null)
+  const imgSrc = loadedImage?.file === file ? loadedImage.src : null
   const [zoom, setZoom] = useState(1.0)
   const [offset, setOffset] = useState({ x: 0, y: 0 })
   const [isDragging, setIsDragging] = useState(false)
   const dragStart = useRef({ x: 0, y: 0 })
-  const [mounted, setMounted] = useState(false)
+  const mounted = useHydrated()
   const lenis = useLenis()
-  
-  useEffect(() => {
-    setMounted(true)
-  }, [])
   
   const containerRef = useRef<HTMLDivElement>(null)
   const imgRef = useRef<HTMLImageElement>(null)
@@ -39,17 +39,34 @@ export default function ImageCropperModal({
   const cropHeight = cropType === 'circle' ? 300 : 150
 
   useEffect(() => {
-    if (!file) {
-      setImgSrc(null)
-      return
-    }
+    if (!file) return
+    let cancelled = false
     const reader = new FileReader()
+    const image = new window.Image()
     reader.onload = () => {
-      setImgSrc(reader.result as string)
+      if (cancelled || typeof reader.result !== 'string') return
+      image.src = reader.result
+    }
+    image.onload = () => {
+      if (cancelled) return
+      setLoadedImage({ file, src: image.src, width: image.naturalWidth, height: image.naturalHeight })
       setZoom(1.0)
       setOffset({ x: 0, y: 0 })
     }
+    const reportError = () => {
+      if (!cancelled) setImageError({ file, message: '이미지를 불러올 수 없습니다. 다른 이미지 파일을 선택해 주세요.' })
+    }
+    reader.onerror = reportError
+    image.onerror = reportError
     reader.readAsDataURL(file)
+    return () => {
+      cancelled = true
+      image.onload = null
+      image.onerror = null
+      reader.onload = null
+      reader.onerror = null
+      if (reader.readyState === FileReader.LOADING) reader.abort()
+    }
   }, [file])
 
   useEffect(() => {
@@ -91,7 +108,17 @@ export default function ImageCropperModal({
     }
   }, [isOpen, lenis])
 
-  if (!isOpen || !imgSrc || !mounted || typeof document === 'undefined') return null
+  if (!isOpen || !mounted || typeof document === 'undefined') return null
+  if (!imgSrc) return createPortal(
+    <div role="dialog" aria-modal="true" aria-label="이미지 불러오기" className="fixed inset-0 z-[100000] flex items-center justify-center bg-black/70 p-6">
+      <div className="rounded-2xl bg-white p-6 text-neutral-900 shadow-xl">
+        <p role={imageError?.file === file ? 'alert' : 'status'}>
+          {imageError?.file === file ? imageError.message : '이미지를 불러오는 중입니다.'}
+        </p>
+        <button type="button" onClick={onClose} className="mt-4 rounded-lg bg-neutral-900 px-4 py-2 text-white">닫기</button>
+      </div>
+    </div>, document.body,
+  )
 
   const handleMouseDown = (e: React.MouseEvent) => {
     e.preventDefault()
@@ -159,10 +186,6 @@ export default function ImageCropperModal({
     // Source image dimensions
     const naturalWidth = img.naturalWidth
     const naturalHeight = img.naturalHeight
-
-    // Calculate scaling ratio
-    const scaleX = naturalWidth / img.clientWidth
-    const scaleY = naturalHeight / img.clientHeight
 
     // Relative offset of visual image inside the crop window
     // Visual crop window is centered in the container
@@ -236,7 +259,9 @@ export default function ImageCropperModal({
         >
           {/* Draggable Image */}
           {imgSrc && (
-            <img
+            <Image unoptimized
+              width={loadedImage?.width || 1}
+              height={loadedImage?.height || 1}
               ref={imgRef}
               src={imgSrc}
               alt="Cropping View"

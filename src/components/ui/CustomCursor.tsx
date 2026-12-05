@@ -1,12 +1,18 @@
 'use client'
 
 import React, { useEffect, useRef } from 'react'
+import { useHydrated, useMediaQuery } from '@/lib/client-state'
 import { gsap } from 'gsap'
 
 export default function CustomCursor() {
   const cursorRef = useRef<HTMLDivElement>(null)
+  const hydrated = useHydrated()
+  const coarsePointer = useMediaQuery('(pointer: coarse)')
+  const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
+  const enabled = hydrated && !coarsePointer && !reducedMotion
 
   useEffect(() => {
+    if (!enabled) return
     const cursor = cursorRef.current
     if (!cursor) return
 
@@ -67,13 +73,15 @@ export default function CustomCursor() {
       document.documentElement.removeEventListener('mouseleave', handleMouseLeave)
       document.documentElement.removeEventListener('mouseenter', handleMouseEnter)
     }
-  }, [])
+  }, [enabled])
+
+  if (!enabled) return null
 
   return (
     <div
       ref={cursorRef}
       className="fixed top-0 left-0 w-3.5 h-3.5 bg-white mix-blend-difference rounded-full pointer-events-none z-[99999] -translate-x-1/2 -translate-y-1/2 shadow-[0_0_10px_rgba(255,255,255,0.2)]"
-      style={{ willChange: 'transform, opacity' }}
+      style={{ willChange: 'transform, opacity', opacity: 0 }}
     />
   )
 }

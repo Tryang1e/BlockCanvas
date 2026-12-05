@@ -1,5 +1,7 @@
 import { prisma } from '@/lib/prisma'
-import Link from 'next/link'
+import Link from '@/components/dashboard/CreatorSiteLink'
+import { notFound } from 'next/navigation'
+import { canManagePortfolio } from '@/lib/roles'
 import ProjectManagementList from '@/components/dashboard/ProjectManagementList'
 
 export default async function DashboardProjectsPage({
@@ -14,7 +16,9 @@ export default async function DashboardProjectsPage({
     where: { creator_name }
   })
 
-  if (!profile) return null
+  if (!profile || !canManagePortfolio(profile.role)) {
+    notFound()
+  }
 
   const sections = await prisma.portfolioSection.findMany({
     where: { creator_id: profile.id },
@@ -32,19 +36,6 @@ export default async function DashboardProjectsPage({
     ]
   })
 
-  const projectsBySection = sections.map(section => ({
-    section,
-    projects: projects.filter(p => p.section_id === section.id)
-  }))
-
-  const unassignedProjects = projects.filter(p => !p.section_id || !sections.find(s => s.id === p.section_id))
-  if (unassignedProjects.length > 0) {
-    projectsBySection.push({
-      section: { id: 'unassigned', name: '미배정 (Unassigned)', is_visible: true } as any,
-      projects: unassignedProjects
-    })
-  }
-
   return (
     <div className="animate-in fade-in zoom-in-95 duration-500">
       <div className="mb-8 flex justify-between items-end">
@@ -54,6 +45,7 @@ export default async function DashboardProjectsPage({
         </div>
         <Link 
           href={`/`}
+          portfolioRoot
           className="bg-black text-white px-5 py-2.5 rounded-lg text-sm font-bold shadow hover:bg-neutral-800 transition-colors"
         >
           + 새 게시물 작성하러 가기

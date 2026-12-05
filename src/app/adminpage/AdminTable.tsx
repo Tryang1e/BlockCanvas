@@ -1,43 +1,86 @@
 'use client'
 
-import React, { useState, useEffect } from 'react'
+import { useId, useMemo, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { deleteUserAction, updateUserRoleAction, impersonateUserAction, resetUser2FAAction } from '@/app/actions/admin'
 import Link from 'next/link'
+import type { Profile } from '@prisma/client'
+import { ChevronLeft, ChevronRight, ExternalLink, RotateCcw, Search, Users, X } from 'lucide-react'
+import { deleteUserAction, updateUserRoleAction, resetUser2FAAction } from '@/app/actions/admin'
+import { isSuperAdmin, roleLabel, type WebRole } from '@/lib/roles'
+import { RoleBadge, StatusBadge, Badge, Button, EmptyState } from '@/components/admin/ui'
+import { useAdminUserModal } from '@/components/admin/AdminUserModal'
+import { useAdminCreatorHref } from '@/components/admin/useAdminCreatorHref'
+import styles from './AdminTable.module.css'
 
-export default function AdminTable({ profiles }: { profiles: any[] }) {
+type AdminProfile = Pick<Profile,
+  'id' | 'creator_name' | 'display_name' | 'email' | 'discord_id' | 'discord_username' |
+  'minecraft_username' | 'minecraft_nick' | 'minecraft_uuid' | 'role' | 'status' |
+  'suspended_until' | 'muted_until' | 'two_factor_enabled' | 'created_at'
+>
+type SortOrder = 'newest' | 'oldest' | 'name'
+const PAGE_SIZE = 20
+const ROLES: WebRole[] = ['user', 'lite', 'creator', 'official', 'manager', 'admin']
+const nameOrder = new Intl.Collator('ko-KR', { numeric: true, sensitivity: 'base' })
+const normalize = (value: string) => value.normalize('NFKC').toLowerCase()
+
+export default function AdminTable({ profiles, viewerRole }: { profiles: AdminProfile[]; viewerRole?: string }) {
   const router = useRouter()
+  const canSuper = isSuperAdmin(viewerRole)
+  const { open: openUser } = useAdminUserModal()
   const [loading, setLoading] = useState<string | null>(null)
-  const [isMounted, setIsMounted] = useState(false)
+  const [query, setQuery] = useState('')
+  const [role, setRole] = useState('all')
+  const [sort, setSort] = useState<SortOrder>('newest')
+  const [page, setPage] = useState(1)
+  const creatorHref = useAdminCreatorHref()
+  const tableRegion = useRef<HTMLDivElement>(null)
+  const id = useId()
 
-  useEffect(() => {
-    setIsMounted(true)
-  }, [])
+  const filteredProfiles = useMemo(() => {
+    const terms = normalize(query).trim().split(/\s+/).filter(Boolean)
+    return profiles.filter((profile) => {
+      if (role !== 'all' && profile.role.toLowerCase() !== role) return false
+      if (!terms.length) return true
+      const searchable = normalize([
+        profile.creator_name, profile.display_name, profile.email, profile.discord_username,
+        profile.discord_id, profile.minecraft_username, profile.minecraft_nick, profile.minecraft_uuid,
+      ].filter(Boolean).join(' '))
+      return terms.every((term) => searchable.includes(term))
+    }).sort((a, b) => {
+      if (sort === 'name') return nameOrder.compare(a.creator_name, b.creator_name) || a.id.localeCompare(b.id)
+      const difference = new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+      return (sort === 'oldest' ? -difference : difference) || nameOrder.compare(a.creator_name, b.creator_name)
+    })
+  }, [profiles, query, role, sort])
 
-  // 0. URL helper for subdomain routing
-  const getFullUrl = (subdomain: string, path: string = '') => {
-    if (!isMounted || typeof window === 'undefined') return path
-    const host = window.location.host
-    const protocol = window.location.protocol
-    
-    // Remove current subdomain if exists to get base domain
-    let baseDomain = host
-    if (host.includes('craftopia.work')) {
-      baseDomain = 'craftopia.work'
-    } else if (host.includes('localhost')) {
-      // test.localhost:3000 -> localhost:3000
-      const parts = host.split('.')
-      if (parts.length > 1) {
-        baseDomain = parts[parts.length - 1]
-      }
+  const roleCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const profile of profiles) {
+      const key = profile.role.toLowerCase()
+      counts.set(key, (counts.get(key) || 0) + 1)
     }
-    
-    return `${protocol}//${subdomain}.${baseDomain}${path}`
+    return counts
+  }, [profiles])
+  const pageCount = Math.max(1, Math.ceil(filteredProfiles.length / PAGE_SIZE))
+  const currentPage = Math.min(page, pageCount)
+  const firstIndex = (currentPage - 1) * PAGE_SIZE
+  const visibleProfiles = filteredProfiles.slice(firstIndex, firstIndex + PAGE_SIZE)
+  const hasFilters = !!query.trim() || role !== 'all'
+  const hasChanges = !!query || role !== 'all' || sort !== 'newest'
+
+  function resetFilters() {
+    setQuery('')
+    setRole('all')
+    setSort('newest')
+    setPage(1)
   }
-  
-  // 1. 클릭 시 사용자 상세 정보를 확인하는 모달 상태
-  const [selectedUserProfile, setSelectedUserProfile] = useState<any | null>(null)
-  
+
+  function changePage(next: number) {
+    setPage(next)
+    tableRegion.current?.focus({ preventScroll: true })
+    tableRegion.current?.scrollIntoView({ block: 'start', behavior: 'auto' })
+  }
+
   const [modalConfig, setModalConfig] = useState<{
     isOpen: boolean;
     type: 'role' | 'delete' | 'reset2fa' | null;
@@ -88,17 +131,10 @@ export default function AdminTable({ profiles }: { profiles: any[] }) {
           alert(`오류: ${res.error}`)
         } else {
           alert('해당 사용자의 2FA 보안 설정이 성공적으로 초기화되었습니다.')
-          if (selectedUserProfile && selectedUserProfile.id === id) {
-            setSelectedUserProfile({
-              ...selectedUserProfile,
-              two_factor_enabled: false,
-              two_factor_secret: null
-            })
-          }
         }
       }
-    } catch (err: any) {
-      alert(`오류: ${err.message || '서버 통신 실패'}`)
+    } catch (err: unknown) {
+      alert(`오류: ${err instanceof Error ? err.message : '서버 통신 실패'}`)
     } finally {
       setLoading(null)
       closeModal()
@@ -106,126 +142,142 @@ export default function AdminTable({ profiles }: { profiles: any[] }) {
     }
   }
 
-  const handleImpersonation = async (creatorName: string) => {
-    const check = confirm(`정말로 [${creatorName}] 크리에이터 계정으로 대리(강제) 로그인하시겠습니까?\n세션 쿠키가 강제 갱신되며, 해당 사용자의 대시보드로 이동합니다.`)
-    if (!check) return
-
-    try {
-      setLoading(selectedUserProfile?.id || 'impersonate')
-      const response = await fetch('/api/admin/impersonate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ creatorName })
-      })
-      const res = await response.json()
-      if (res.error) {
-        alert(`대리 로그인 실패: ${res.error}`)
-      } else {
-        // 성공 시 즉각 해당 사용자의 대시보드로 통째로 밀어넣으며 하드 리플레시(세션 갱신)!
-        window.location.href = getFullUrl(creatorName, '/dashboard')
-      }
-    } catch (err: any) {
-      alert(`시스템 에러: ${err.message || '네트워크 통신 예외 발생'}`)
-    } finally {
-      setLoading(null)
-    }
-  }
-
   return (
     <>
-      <div className="overflow-x-auto">
-        <table className="w-full text-sm text-left align-middle border-collapse">
-          <thead className="bg-neutral-50 text-neutral-500 border-b border-neutral-200 text-xs tracking-wide">
-            <tr>
-              <th className="px-6 py-3 font-semibold uppercase">크리에이터 닉네임</th>
-              <th className="px-6 py-3 font-semibold uppercase">디스코드 / 이메일</th>
-              <th className="px-6 py-3 font-semibold uppercase">권한 (Role)</th>
-              <th className="px-6 py-3 font-semibold uppercase">2차 보안 (2FA)</th>
-              <th className="px-6 py-3 font-semibold uppercase">가입일</th>
-              <th className="px-6 py-3 font-semibold uppercase text-right">관리 작업</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-neutral-100 bg-white text-neutral-600">
-            {profiles && profiles.map((profile: any) => (
-              <tr key={profile.id} className="hover:bg-blue-50/50 transition-colors">
-                  <td className="px-6 py-4">
-                    <button
-                      onClick={() => setSelectedUserProfile(profile)}
-                      type="button"
-                      className="font-bold text-neutral-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400 transition-colors text-left focus:outline-none group flex items-center gap-1.5"
-                      title="클릭하여 상세 정보 확인"
-                    >
-                      <span>{profile.creator_name}</span>
-                      <span className="text-neutral-400 font-normal group-hover:text-blue-500 transition-colors">({profile.display_name})</span>
-                      <svg className="w-3.5 h-3.5 text-neutral-400 group-hover:text-blue-500 opacity-0 group-hover:opacity-100 transform scale-90 group-hover:scale-100 transition-all duration-300" fill="none" stroke="currentColor" strokeWidth="2.5" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
-                      </svg>
-                    </button>
-                  </td>
-                  <td className="px-6 py-4">
-                    <div className="text-xs font-medium text-neutral-900">{profile.discord_id || '-'}</div>
-                    <div className="text-xs text-neutral-400">{profile.email}</div>
-                  </td>
-                  <td className="px-6 py-4">
-                    <span className={`px-2.5 py-1 bg-opacity-20 rounded-md text-[11px] font-bold tracking-wide uppercase ${profile.role?.toLowerCase() === 'admin' ? 'bg-purple-100 text-purple-700' : 'bg-green-100 text-green-700'}`}>
-                      {profile.role}
-                    </span>
-                  </td>
-                  <td className="px-6 py-4">
-                    {profile.two_factor_enabled ? (
-                      <div className="flex items-center gap-2">
-                        <span className="px-2 py-0.5 bg-emerald-50 text-emerald-600 border border-emerald-200/50 rounded-md text-[10px] font-bold tracking-wide uppercase">
-                          ✅ 활성화
-                        </span>
-                        <button
-                          onClick={() => openReset2FAModal(profile.id, profile.creator_name)}
-                          type="button"
-                          className="px-1.5 py-0.5 bg-amber-50 hover:bg-amber-100 text-amber-600 border border-amber-200/40 rounded-md text-[9px] font-bold transition-all"
-                          title="2FA 강제 초기화"
-                        >
-                          초기화
-                        </button>
+      <div className={styles.directory}>
+        <div className={styles.toolbar}>
+          <div className={styles.searchField}>
+            <label htmlFor={`${id}-query`}>회원 검색</label>
+            <div className={styles.searchInput}>
+              <Search size={16} aria-hidden="true" />
+              <input
+                id={`${id}-query`}
+                type="search"
+                value={query}
+                onChange={(event) => { setQuery(event.target.value); setPage(1) }}
+                placeholder="닉네임, 이메일, 디스코드, 마인크래프트"
+                autoComplete="off"
+              />
+              {query && <button type="button" aria-label="검색어 지우기" onClick={() => { setQuery(''); setPage(1) }}><X size={15} aria-hidden="true" /></button>}
+            </div>
+          </div>
+          <div className={styles.selectField}>
+            <label htmlFor={`${id}-role`}>역할</label>
+            <select id={`${id}-role`} value={role} onChange={(event) => { setRole(event.target.value); setPage(1) }}>
+              <option value="all">전체 역할</option>
+              {ROLES.map((value) => <option key={value} value={value}>{roleLabel(value)} ({roleCounts.get(value) || 0})</option>)}
+            </select>
+          </div>
+          <div className={styles.selectField}>
+            <label htmlFor={`${id}-sort`}>정렬</label>
+            <select id={`${id}-sort`} value={sort} onChange={(event) => { setSort(event.target.value as SortOrder); setPage(1) }}>
+              <option value="newest">최근 가입순</option>
+              <option value="oldest">오래된 가입순</option>
+              <option value="name">닉네임순</option>
+            </select>
+          </div>
+          <Button type="button" variant="ghost" size="sm" className={styles.resetButton} onClick={resetFilters} disabled={!hasChanges}>
+            <RotateCcw size={13} aria-hidden="true" />초기화
+          </Button>
+        </div>
+
+        <div className={styles.resultBar}>
+          <p role="status" aria-live="polite" aria-atomic="true">
+            {hasFilters ? <><strong>검색 결과 {filteredProfiles.length.toLocaleString('ko-KR')}명</strong><span> / 전체 {profiles.length.toLocaleString('ko-KR')}명</span></> : <strong>전체 {profiles.length.toLocaleString('ko-KR')}명</strong>}
+          </p>
+          {filteredProfiles.length > 0 && <span>{firstIndex + 1}–{Math.min(firstIndex + PAGE_SIZE, filteredProfiles.length)}번째 · {PAGE_SIZE}명씩</span>}
+        </div>
+
+        {visibleProfiles.length ? <>
+          <p className={styles.scrollHint}>표가 잘리면 좌우로 스크롤해 관리 작업을 확인하세요.</p>
+          <div ref={tableRegion} className={styles.tableScroll} tabIndex={0} role="region" aria-label="회원 목록 표, 좌우로 스크롤할 수 있습니다">
+            <table className={styles.table}>
+              <caption className={styles.srOnly}>회원 정보와 관리 작업. {currentPage} / {pageCount}페이지</caption>
+              <colgroup>
+                <col className={styles.memberColumn} /><col className={styles.contactColumn} /><col className={styles.roleColumn} />
+                <col className={styles.statusColumn} /><col className={styles.securityColumn} /><col className={styles.dateColumn} /><col className={styles.actionColumn} />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th scope="col">회원 닉네임</th>
+                  <th scope="col">디스코드 / 이메일</th>
+                  <th scope="col">역할</th>
+                  <th scope="col">제재 상태</th>
+                  <th scope="col">2차 보안 (2FA)</th>
+                  <th scope="col">가입일</th>
+                  <th scope="col">관리 작업</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibleProfiles.map((profile) => (
+                  <tr key={profile.id}>
+                    <td>
+                      <button
+                        onClick={() => openUser({ id: profile.id, name: profile.creator_name })}
+                        type="button"
+                        className={styles.memberButton}
+                        aria-label={`${profile.creator_name} 회원 상세 정보 보기`}
+                        title={profile.creator_name}
+                      >
+                        <span className={styles.memberName}>{profile.creator_name}</span>
+                        {profile.display_name && <span className={styles.displayName}>{profile.display_name}</span>}
+                      </button>
+                      {(profile.minecraft_nick || profile.minecraft_username) && <span className={styles.minecraftName} title={profile.minecraft_username || undefined}>MC · {profile.minecraft_nick || profile.minecraft_username}</span>}
+                    </td>
+                    <td>
+                      <div className={styles.discordName}>{profile.discord_username || profile.discord_id || '연동 안 됨'}</div>
+                      <div className={styles.email}>{profile.email || '이메일 없음'}</div>
+                    </td>
+                    <td><RoleBadge role={profile.role} /></td>
+                    <td><StatusBadge status={profile.status} suspendedUntil={profile.suspended_until} mutedUntil={profile.muted_until} /></td>
+                    <td>
+                      {profile.two_factor_enabled ? (
+                        <div className={styles.security}>
+                          <Badge tone="success" dot>활성화</Badge>
+                          <button
+                            onClick={() => openReset2FAModal(profile.id, profile.creator_name)}
+                            disabled={loading === profile.id}
+                            type="button"
+                            className={styles.resetSecurity}
+                            title="2FA 강제 초기화"
+                          >초기화</button>
+                        </div>
+                      ) : <Badge tone="neutral">미설정</Badge>}
+                    </td>
+                    <td className={styles.date}>{new Date(profile.created_at).toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul' })}</td>
+                    <td>
+                      <div className={styles.actions}>
+                        <Link href={`/adminpage/users/${profile.id}`} className={styles.primaryAction}>상세 관리</Link>
+                        <a href={creatorHref(profile.creator_name, 'dashboard')} target="_blank" rel="noopener noreferrer">대시보드<ExternalLink size={11} aria-hidden="true" /></a>
+                        {canSuper && <>
+                          <button type="button" onClick={() => openRoleModal(profile.id, profile.creator_name, profile.role)} disabled={loading === profile.id}>권한 수정</button>
+                          <button type="button" className={styles.deleteAction} onClick={() => openDeleteModal(profile.id, profile.creator_name)} disabled={loading === profile.id}>삭제</button>
+                        </>}
                       </div>
-                    ) : (
-                      <span className="px-2 py-0.5 bg-neutral-50 text-neutral-400 border border-neutral-200/50 rounded-md text-[10px] font-bold tracking-wide uppercase">
-                        미설정
-                      </span>
-                    )}
-                  </td>
-                  <td className="px-6 py-4 tabular-nums text-xs">
-                  {isMounted ? new Date(profile.created_at).toLocaleDateString() : ''}
-                  </td>
-                  <td className="px-6 py-4 text-right space-x-3">
-                    <a 
-                      href={getFullUrl(profile.creator_name, '/dashboard')}
-                      target="_blank"
-                      className="text-neutral-600 hover:text-neutral-900 hover:underline font-bold text-[11px] uppercase"
-                    >
-                      대시보드 보기
-                    </a>
-                    <button 
-                      onClick={() => openRoleModal(profile.id, profile.creator_name, profile.role)}
-                      disabled={loading === profile.id}
-                      className="text-blue-600 hover:text-blue-800 hover:underline font-bold text-[11px] uppercase disabled:opacity-50"
-                    >
-                      권한수정
-                    </button>
-                    <button 
-                      onClick={() => openDeleteModal(profile.id, profile.creator_name)}
-                      disabled={loading === profile.id}
-                      className="text-red-500 hover:text-red-700 hover:underline font-bold text-[11px] uppercase disabled:opacity-50"
-                    >
-                      삭제
-                    </button>
-                  </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        
-        {(!profiles || profiles.length === 0) && (
-          <div className="p-10 text-center text-neutral-400 font-medium">데이터가 없습니다.</div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className={styles.pagination}>
+            <span>{currentPage} / {pageCount}페이지</span>
+            <nav aria-label="회원 목록 페이지">
+              <Button type="button" variant="secondary" size="sm" disabled={currentPage === 1} onClick={() => changePage(currentPage - 1)}>
+                <ChevronLeft size={14} aria-hidden="true" />이전
+              </Button>
+              <Button type="button" variant="secondary" size="sm" disabled={currentPage === pageCount} onClick={() => changePage(currentPage + 1)}>
+                다음<ChevronRight size={14} aria-hidden="true" />
+              </Button>
+            </nav>
+          </div>
+        </> : (
+          <EmptyState
+            icon={<Users size={28} />}
+            title={hasFilters ? '조건에 맞는 회원이 없습니다.' : '아직 등록된 회원이 없습니다.'}
+            description={hasFilters ? '검색어를 줄이거나 역할을 전체로 바꿔 보세요.' : '가입한 회원이 여기에 표시됩니다.'}
+            action={hasChanges ? <Button type="button" variant="secondary" size="sm" onClick={resetFilters}>검색·필터 초기화</Button> : undefined}
+          />
         )}
       </div>
 
@@ -269,11 +321,14 @@ export default function AdminTable({ profiles }: { profiles: any[] }) {
                       onChange={(e) => setModalConfig({ ...modalConfig, selectedRole: e.target.value })}
                       className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                     >
+                      <option value="official">Official (공식 크리에이터)</option>
                       <option value="creator">Creator (일반 크리에이터)</option>
-                      <option value="admin">Admin (관리자)</option>
-                      <option value="moderator">Moderator (게시물 관리자)</option>
-                      <option value="viewer">Viewer (일반 열람자)</option>
+                      <option value="lite">Lite (라이트 · 포트폴리오 없음)</option>
+                      <option value="user">User (일반 사용자)</option>
+                      <option value="manager">Manager (중간 관리자/스태프)</option>
+                      <option value="admin">Admin (최종 관리자)</option>
                     </select>
+                    <p className="mt-1.5 text-[11px] text-neutral-400">수동 지정한 역할은 구독 만료와 무관하게 유지됩니다(구독 승격 표식 해제). 기간제로 주려면 유저 상세의 구독 관리를 이용하세요.</p>
                   </div>
                 </div>
               )}
@@ -310,213 +365,6 @@ export default function AdminTable({ profiles }: { profiles: any[] }) {
                 )}
               </button>
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* 👤 어드민 전용 사용자 상세 프로필 모달 */}
-      {selectedUserProfile && (
-        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 backdrop-blur-md p-4 animate-in fade-in duration-300">
-          <div className="bg-white dark:bg-neutral-900 border border-neutral-200/50 dark:border-neutral-800/60 rounded-3xl w-full max-w-[480px] overflow-hidden shadow-2xl relative animate-in zoom-in-95 duration-300 select-none">
-            
-            {/* 상단 장식 광선 */}
-            <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-blue-500 via-indigo-500 to-purple-500 pointer-events-none" />
-
-            {/* 헤더 타이틀 */}
-            <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-900/50 flex justify-between items-center">
-              <h3 className="text-base font-extrabold text-neutral-800 dark:text-white flex items-center gap-2">
-                👤 크리에이터 상세 정보
-              </h3>
-              <button
-                type="button"
-                onClick={() => setSelectedUserProfile(null)}
-                className="w-7 h-7 flex items-center justify-center rounded-full bg-neutral-200/60 dark:bg-neutral-800 text-neutral-500 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-200 transition-all font-bold"
-              >
-                ✕
-              </button>
-            </div>
-
-            {/* 본문 정보 리스트 */}
-            <div className="p-8 space-y-6 max-h-[460px] overflow-y-auto">
-              
-              {/* 아바타와 닉네임 기본 영역 */}
-              <div className="flex items-center gap-4 border-b border-neutral-100 dark:border-neutral-800/80 pb-6">
-                <div className="w-16 h-16 rounded-2xl bg-neutral-100 dark:bg-neutral-800 border border-neutral-200/50 dark:border-neutral-700/50 overflow-hidden flex items-center justify-center text-2xl font-black text-blue-600 dark:text-blue-400">
-                  {selectedUserProfile.avatar_url ? (
-                    <img src={selectedUserProfile.avatar_url} alt="avatar" className="w-full h-full object-cover" />
-                  ) : (
-                    (selectedUserProfile.display_name || selectedUserProfile.creator_name || 'U').charAt(0).toUpperCase()
-                  )}
-                </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-lg font-black text-neutral-900 dark:text-white leading-tight">
-                      {selectedUserProfile.creator_name}
-                    </span>
-                    <span className="px-2 py-0.5 bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 rounded-md text-[10px] font-bold tracking-wide uppercase border border-blue-100 dark:border-blue-900/40">
-                      {selectedUserProfile.role}
-                    </span>
-                  </div>
-                  <p className="text-xs text-neutral-400 dark:text-neutral-500 mt-1 font-medium">
-                    닉네임: {selectedUserProfile.display_name || '-'}
-                  </p>
-                </div>
-              </div>
-
-              {/* 상세 세부 항목 리스트 */}
-              <div className="space-y-4 text-xs font-medium text-neutral-600 dark:text-neutral-400">
-                <div className="flex justify-between items-center py-1">
-                  <span className="text-neutral-400">고유 계정 ID</span>
-                  <span className="font-mono bg-neutral-50 dark:bg-neutral-950 px-2.5 py-1 rounded-lg border border-neutral-200/40 dark:border-neutral-800/60 text-neutral-800 dark:text-neutral-300 select-all">
-                    {selectedUserProfile.id}
-                  </span>
-                </div>
-
-                <div className="flex justify-between items-center py-1">
-                  <span className="text-neutral-400">이메일 주소</span>
-                  <span className="font-bold text-neutral-800 dark:text-white">
-                    {selectedUserProfile.email || '-'}
-                  </span>
-                </div>
-
-                <div className="flex justify-between items-center py-1">
-                  <span className="text-neutral-400">디스코드 계정</span>
-                  <span className="font-mono bg-indigo-50/50 dark:bg-indigo-950/20 text-indigo-600 dark:text-indigo-400 px-2.5 py-1 rounded-lg border border-indigo-100/40 dark:border-indigo-900/40 font-bold">
-                    {selectedUserProfile.discord_id || '연동 안 됨'}
-                  </span>
-                </div>
-
-                <div className="flex justify-between items-center py-1">
-                  <span className="text-neutral-400">2차 보안 인증 (2FA)</span>
-                  {selectedUserProfile.two_factor_enabled ? (
-                    <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-600 border border-emerald-200/50 rounded-md text-[10px] font-bold tracking-wide uppercase font-bold">
-                      ✅ 활성화됨
-                    </span>
-                  ) : (
-                    <span className="px-2.5 py-0.5 bg-neutral-100 text-neutral-400 border border-neutral-200/50 rounded-md text-[10px] font-bold tracking-wide uppercase">
-                      비활성화
-                    </span>
-                  )}
-                </div>
-
-                <div className="flex justify-between items-center py-1">
-                  <span className="text-neutral-400">가입 날짜</span>
-                  <span className="text-neutral-800 dark:text-white">
-                    {isMounted ? new Date(selectedUserProfile.created_at).toLocaleString() : ''}
-                  </span>
-                </div>
-              </div>
-
-              {/* 🔗 포트폴리오 및 대시보드 바로가기 구획 */}
-              <div className="border-t border-neutral-100 dark:border-neutral-800/80 pt-5 space-y-3">
-                <h4 className="text-[10px] uppercase font-bold text-neutral-400 dark:text-neutral-500 tracking-wider">
-                  🔗 포트폴리오 및 대시보드 바로가기
-                </h4>
-                <div className="grid grid-cols-2 gap-2.5">
-                  {/* 1. 사용자 대시보드 바로가기 */}
-                  <a
-                    href={getFullUrl(selectedUserProfile.creator_name, '/dashboard')}
-                    target="_blank"
-                    className="px-3 py-3 bg-neutral-50 hover:bg-neutral-100 dark:bg-neutral-950/40 dark:hover:bg-neutral-950 border border-neutral-200/50 dark:border-neutral-800/80 text-neutral-700 dark:text-neutral-300 rounded-2xl text-xs font-bold transition-all text-center flex items-center justify-center gap-1.5 active:scale-[0.98]"
-                  >
-                    <span>📊 대시보드 이동</span>
-                  </a>
-
-                  {/* 2. 포트폴리오 사이트 바로가기 (비활성 시 disabled 및 디밍) */}
-                  {selectedUserProfile.portfolios && selectedUserProfile.portfolios.is_published ? (
-                    <a
-                      href={getFullUrl(selectedUserProfile.creator_name)}
-                      target="_blank"
-                      className="px-3 py-3 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/20 dark:hover:bg-indigo-950/40 border border-indigo-200/50 dark:border-indigo-900/40 text-indigo-600 dark:text-indigo-400 rounded-2xl text-xs font-bold transition-all text-center flex items-center justify-center gap-1.5 active:scale-[0.98]"
-                    >
-                      <span>🎨 포트폴리오 가기</span>
-                    </a>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled
-                      className="px-3 py-3 bg-neutral-100 dark:bg-neutral-950/20 border border-neutral-200/30 dark:border-neutral-800/30 text-neutral-400 dark:text-neutral-600 rounded-2xl text-xs font-bold transition-all text-center flex items-center justify-center gap-1.5 cursor-not-allowed opacity-50 select-none"
-                      title="포트폴리오가 생성되지 않았거나 비공개 상태입니다."
-                    >
-                      <span>🔒 포트폴리오 (비활성)</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-            </div>
-
-            {/* 하단 액션 버튼 바 */}
-            <div className="p-6 bg-neutral-50 dark:bg-neutral-900/60 border-t border-neutral-100 dark:border-neutral-800 flex flex-col sm:flex-row gap-2.5 justify-end">
-              
-              {/* 🔑 원터치 비밀번호 초기화 탭 즉각 자동연계 연동 */}
-              {selectedUserProfile.email && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedUserProfile(null)
-                    router.push(`/adminpage/password-reset?email=${encodeURIComponent(selectedUserProfile.email)}`)
-                  }}
-                  className="w-full sm:w-auto px-4 py-2.5 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/20 dark:hover:bg-rose-950/40 border border-rose-200 dark:border-rose-900/40 text-rose-600 dark:text-rose-400 rounded-xl text-xs font-bold transition-all text-center flex items-center justify-center gap-1 active:scale-[0.98]"
-                >
-                  🔑 비밀번호 리셋하러 가기
-                </button>
-              )}
-
-              {/* 🔒 2FA 강제 초기화 단추 */}
-              {selectedUserProfile.two_factor_enabled && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedUserProfile(null)
-                    openReset2FAModal(selectedUserProfile.id, selectedUserProfile.creator_name)
-                  }}
-                  className="w-full sm:w-auto px-4 py-2.5 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/20 dark:hover:bg-amber-950/40 border border-amber-200 dark:border-amber-900/40 text-amber-600 dark:text-amber-400 rounded-xl text-xs font-bold transition-all text-center flex items-center justify-center gap-1.5 active:scale-[0.98]"
-                >
-                  🔒 2FA 보안 해제하기
-                </button>
-              )}
-
-              {/* 👥 대행 로그인 강제 세션 가로채기 단추 */}
-              <button
-                type="button"
-                disabled={loading !== null}
-                onClick={() => handleImpersonation(selectedUserProfile.creator_name)}
-                className="w-full sm:w-auto px-4 py-2.5 bg-violet-600 hover:bg-violet-700 text-white rounded-xl text-xs font-bold transition-all text-center flex items-center justify-center gap-1.5 active:scale-[0.98] disabled:opacity-50"
-              >
-                {loading === selectedUserProfile.id ? (
-                  <>
-                    <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin block"></span>
-                    <span>대행 중...</span>
-                  </>
-                ) : (
-                  <>
-                    <span>👥 대행 로그인 (강제)</span>
-                  </>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedUserProfile(null)
-                  openRoleModal(selectedUserProfile.id, selectedUserProfile.creator_name, selectedUserProfile.role)
-                }}
-                className="w-full sm:w-auto px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-all text-center flex items-center justify-center gap-1 active:scale-[0.98]"
-              >
-                🛠️ 권한 변경
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setSelectedUserProfile(null)}
-                className="w-full sm:w-auto px-4 py-2.5 bg-white dark:bg-neutral-850 hover:bg-neutral-50 border border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-400 rounded-xl text-xs font-bold transition-all text-center active:scale-[0.98]"
-              >
-                닫기
-              </button>
-
-            </div>
-
           </div>
         </div>
       )}

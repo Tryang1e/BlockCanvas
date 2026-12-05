@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" shape-rendering="crispEdges">
+  <g fill="#36704d">
+    <path d="M0 2h2V0h6v2H4v2H2v4H0Z"/>
+    <path d="M0 2h2V0h6v2H4v2H2v4H0Z" transform="translate(24 0) scale(-1 1)"/>
+    <path d="M0 2h2V0h6v2H4v2H2v4H0Z" transform="translate(0 24) scale(1 -1)"/>
+    <path d="M0 2h2V0h6v2H4v2H2v4H0Z" transform="translate(24 24) scale(-1 -1)"/>
+  </g>
+</svg>

@@ -1,0 +1,163 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="1740" viewBox="0 0 1280 1740" role="img" aria-labelledby="title desc">
+  <title id="title">Atlas — 하나의 프레임이 이어가는 포트폴리오</title>
+  <desc id="desc">스크롤 스토리보드. 대문의 이미지가 작품 카드가 되고, 가로로 펼쳐진 같은 카드들이 그리드에 정렬된다. 마지막 카드의 테두리가 다음 섹션을 열고, 마지막에는 연락 카드로 이어진다. 민트색 선은 장면 사이에서 계속 이어지는 프레임을 뜻한다.</desc>
+  <defs>
+    <style>
+      text { font-family: 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif; fill: #26302a; }
+      .title { font-size: 34px; font-weight: 700; letter-spacing: -1px; }
+      .scene { font-size: 22px; font-weight: 700; }
+      .body { font-size: 17px; }
+      .small { font-size: 14px; fill: #657166; }
+      .mono { font-family: Consolas, monospace; font-size: 12px; letter-spacing: 1px; }
+      .light { fill: #f7f7ee; }
+      .accent { fill: #257853; }
+      .frame { fill: none; stroke: #92d9ac; stroke-width: 4; }
+      .ghost { fill: none; stroke: #9ca99d; stroke-width: 1.5; stroke-dasharray: 6 6; }
+      .motion { fill: none; stroke: #257853; stroke-width: 2; marker-end: url(#arrow); }
+      .ui { fill: #e6e9dd; }
+    </style>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M1 1 6 4 1 7" fill="none" stroke="#257853" stroke-width="1.5"/></marker>
+    <linearGradient id="photo" x2="1" y2="1"><stop stop-color="#5f7972"/><stop offset="1" stop-color="#293d3a"/></linearGradient>
+    <linearGradient id="shade"><stop stop-color="#111e1b" stop-opacity=".9"/><stop offset="1" stop-color="#111e1b" stop-opacity=".08"/></linearGradient>
+    <symbol id="work" viewBox="0 0 300 180" preserveAspectRatio="xMidYMid slice">
+      <rect width="300" height="180" fill="url(#photo)"/>
+      <path d="M0 160 64 101 113 123 192 42 300 123V180H0Z" fill="#8caa92"/>
+      <path d="M100 150V80l54-25 55 25v70l-55 25Z" fill="#c1c8aa"/>
+      <path d="m154 55 55 25-55 25-54-25Z" fill="#e4dfbe"/>
+      <path d="M154 105v70l55-25V80Z" fill="#768b75"/>
+      <path d="M109 97v43m14-36v42m15-35v41" stroke="#566c60" stroke-width="5"/>
+      <circle cx="250" cy="33" r="16" fill="#d4d5b5" opacity=".7"/>
+    </symbol>
+    <symbol id="workB" viewBox="0 0 188 124" preserveAspectRatio="xMidYMid slice">
+      <rect width="188" height="124" fill="#bea58f"/>
+      <path d="m28 103 44-76 68 76Z" fill="#887862"/>
+    </symbol>
+    <symbol id="workC" viewBox="0 0 188 124" preserveAspectRatio="xMidYMid slice">
+      <rect width="188" height="124" fill="#b8c2c5"/>
+      <path d="M24 102V40h40v62m14 0V11h40v91m14 0V51h35v51" fill="#7e9296"/>
+    </symbol>
+    <symbol id="avatar" viewBox="0 0 60 60">
+      <circle cx="30" cy="30" r="29" fill="#f5f2e5" stroke="#92d9ac" stroke-width="2"/>
+      <path d="m15 26 32-11-7 33Z" fill="#263d32"/>
+    </symbol>
+    <symbol id="browser" viewBox="0 0 690 238">
+      <rect x="1" y="1" width="688" height="236" rx="10" fill="#fbfcf6" stroke="#c7d0c4"/>
+      <path d="M1 27H689" stroke="#d8dfd3"/>
+      <circle cx="17" cy="14" r="3" fill="#b5c2b4"/><circle cx="29" cy="14" r="3" fill="#b5c2b4"/><circle cx="41" cy="14" r="3" fill="#b5c2b4"/>
+      <text x="669" y="18" text-anchor="end" class="mono" fill="#859383">ATLAS</text>
+    </symbol>
+    <clipPath id="coverClip"><rect x="109" y="191" width="650" height="193" rx="2"/></clipPath>
+  </defs>
+
+  <rect width="1280" height="1740" fill="#f1f0e8"/>
+  <text x="52" y="44" class="mono accent">ATLAS / MOTION STORYBOARD / CONCEPT 01</text>
+  <text x="52" y="91" class="title">하나의 프레임이 이어가는 포트폴리오</text>
+  <text x="52" y="124" class="body">대문 → 작품의 확장 → 탐색 → 다음 장 → 다시 창작자에게</text>
+  <rect x="884" y="43" width="338" height="70" rx="12" fill="#e3ebdf"/>
+  <rect x="902" y="61" width="30" height="30" class="frame"/>
+  <text x="946" y="70" class="small">민트색 = 계속 이어지는 같은 프레임</text>
+  <text x="946" y="94" class="small">점선·화살표 = 이전 위치와 이동 방향</text>
+
+  <!-- One continuous scroll rail connects all five scenes. -->
+  <path d="M51 191V1550" stroke="#c9d5c5" stroke-width="2"/>
+  <text x="40" y="172" class="mono accent">SCROLL</text>
+  <path d="M51 1550v57" class="motion"/>
+
+  <!-- 01: One large canvas, with the creator clearly present. -->
+  <circle cx="51" cy="185" r="13" fill="#257853"/><text x="51" y="190" text-anchor="middle" class="mono light">01</text>
+  <use href="#browser" x="90" y="156" width="690" height="238"/>
+  <g clip-path="url(#coverClip)">
+    <use href="#work" x="109" y="153" width="650" height="270" preserveAspectRatio="xMidYMid slice"/>
+    <rect x="109" y="191" width="650" height="193" fill="url(#shade)"/>
+  </g>
+  <rect x="109" y="191" width="650" height="193" class="frame"/>
+  <use href="#avatar" x="137" y="214" width="54" height="54"/>
+  <text x="137" y="309" font-size="36" font-weight="700" class="light">Creator.</text>
+  <text x="137" y="335" class="small light">프로필 · 이름 · 활동 분야</text>
+  <rect x="137" y="351" width="102" height="22" rx="3" fill="#92d9ac"/><text x="188" y="367" text-anchor="middle" font-size="12">작품 보기 ↗</text>
+  <text x="806" y="195" class="scene">01. 창작자의 세계에 들어가기</text>
+  <text x="806" y="231" class="body"><tspan x="806">대표 이미지가 하나의 큰 캔버스.</tspan><tspan x="806" dy="28">프로필과 이름이 앞에 놓입니다.</tspan></text>
+  <text x="806" y="319" class="small"><tspan x="806">스크롤이 시작되면</tspan><tspan x="806" dy="24">프로필은 가장자리로 정리되고</tspan><tspan x="806" dy="24">이미지 위의 어두운 막이 걷힙니다.</tspan></text>
+  <path d="M435 404V437" class="motion"/>
+  <text x="455" y="428" class="small accent">배경의 테두리가 드러나며, 같은 이미지가 첫 카드가 됨</text>
+
+  <!-- 02: The former cover becomes the first item in the horizontal strip. -->
+  <circle cx="51" cy="495" r="13" fill="#257853"/><text x="51" y="500" text-anchor="middle" class="mono light">02</text>
+  <use href="#browser" x="90" y="466" width="690" height="238"/>
+  <rect x="109" y="501" width="650" height="183" class="ghost"/>
+  <use href="#work" x="122" y="526" width="206" height="124"/>
+  <rect x="122" y="526" width="206" height="124" class="frame"/>
+  <text x="132" y="544" class="mono light">A / SAME IMAGE</text>
+  <rect x="348" y="526" width="188" height="124" fill="#bea58f"/>
+  <path d="m376 629 44-76 68 76Z" fill="#887862"/><text x="362" y="547" class="mono">B</text>
+  <rect x="556" y="526" width="188" height="124" fill="#b8c2c5"/>
+  <path d="M580 628V566h40v62m14 0v-91h40v91m14 0v-51h35v51" fill="#7e9296"/><text x="570" y="547" class="mono">C</text>
+  <path d="M703 671H174" class="motion"/>
+  <text x="435" y="519" text-anchor="middle" class="small accent">세로 스크롤 → 카드 띠의 가로 이동</text>
+  <text x="806" y="505" class="scene">02. 한 작품에서 작업의 폭으로</text>
+  <text x="806" y="541" class="body"><tspan x="806">대문의 이미지 A가 왼쪽으로 이동.</tspan><tspan x="806" dy="28">다른 작품이 같은 흐름에 합류합니다.</tspan></text>
+  <text x="806" y="629" class="small"><tspan x="806">전환은 짧은 가로 이동 구간.</tspan><tspan x="806" dy="24">새 프리뷰 목록을 따로 만들지 않고</tspan><tspan x="806" dy="24">실제 작품 카드가 이동합니다.</tspan></text>
+  <path d="M435 714V747" class="motion"/>
+  <text x="455" y="738" class="small accent">가로 이동이 잦아들고, 같은 카드들이 탐색 위치로 정렬</text>
+
+  <!-- 03: The same cards settle into the configurable grid. -->
+  <circle cx="51" cy="805" r="13" fill="#257853"/><text x="51" y="810" text-anchor="middle" class="mono light">03</text>
+  <use href="#browser" x="90" y="776" width="690" height="238"/>
+  <text x="116" y="826" class="small">작품</text>
+  <text x="690" y="826" text-anchor="end" class="small">2 · 3 · 4열</text>
+  <use href="#work" x="119" y="839" width="195" height="83" preserveAspectRatio="xMidYMid slice"/>
+  <rect x="119" y="839" width="195" height="83" class="frame"/>
+  <text x="131" y="860" class="mono light">A</text>
+  <use href="#workB" x="335" y="839" width="195" height="83"/><text x="348" y="860" class="mono">B</text>
+  <use href="#workC" x="550" y="839" width="195" height="83"/><text x="563" y="860" class="mono">C</text>
+  <rect x="119" y="938" width="195" height="53" fill="#d6d8c8"/><text x="131" y="958" class="mono">D</text>
+  <rect x="335" y="938" width="195" height="53" fill="#c8bdb0"/><text x="348" y="958" class="mono">E</text>
+  <rect x="550" y="938" width="195" height="53" fill="#a4b5a6"/><text x="563" y="958" class="mono">F</text>
+  <path d="M294 807q20 2 20 22M510 807q20 2 20 22M725 807q20 2 20 22" class="motion"/>
+  <text x="806" y="815" class="scene">03. 움직임이 탐색으로 정착</text>
+  <text x="806" y="851" class="body"><tspan x="806">A · B · C가 그대로 작품 그리드가 됨.</tspan><tspan x="806" dy="28">이제 자유롭게 읽고 선택하는 구간.</tspan></text>
+  <text x="806" y="939" class="small"><tspan x="806">전환이 끝나면 화면은 안정됩니다.</tspan><tspan x="806" dy="24">소유자가 정한 열 수와 작품 순서를</tspan><tspan x="806" dy="24">탐색의 기준으로 유지합니다.</tspan></text>
+  <path d="M435 1024V1057" class="motion"/>
+  <text x="455" y="1048" class="small accent">마지막 카드의 테두리가 다음 장을 여는 연결선으로 변함</text>
+
+  <!-- 04: One edge becomes the next section's frame. -->
+  <circle cx="51" cy="1115" r="13" fill="#257853"/><text x="51" y="1120" text-anchor="middle" class="mono light">04</text>
+  <use href="#browser" x="90" y="1086" width="690" height="238"/>
+  <g opacity=".38">
+    <rect x="119" y="1138" width="195" height="83" fill="#d6d8c8"/>
+    <rect x="335" y="1138" width="195" height="83" fill="#c8bdb0"/>
+    <rect x="550" y="1138" width="195" height="83" fill="#a4b5a6"/>
+  </g>
+  <path d="M550 1138h195v83H550Z" class="ghost"/>
+  <rect x="295" y="1152" width="450" height="151" fill="#eef3e8"/>
+  <path d="M550 1138h195v165H295v-151h255Z" fill="none" stroke="#92d9ac" stroke-width="4"/>
+  <path d="M550 1147H351" class="motion"/>
+  <text x="320" y="1191" font-size="23" font-weight="700">다음 섹션</text>
+  <text x="320" y="1219" class="small">소개 · 작업 과정 · 영상 · 다른 작품들</text>
+  <rect x="320" y="1240" width="342" height="5" class="ui"/><rect x="320" y="1255" width="298" height="5" class="ui"/><rect x="320" y="1270" width="318" height="5" class="ui"/>
+  <text x="806" y="1125" class="scene">04. 프레임을 다음 장에 건네기</text>
+  <text x="806" y="1161" class="body"><tspan x="806">마지막 카드의 한쪽 변이 길어져</tspan><tspan x="806" dy="28">다음 섹션을 담는 공간을 엽니다.</tspan></text>
+  <text x="806" y="1249" class="small"><tspan x="806">앞 장은 뒤로, 다음 장은 앞으로.</tspan><tspan x="806" dy="24">같은 연결 문법 안에서 내용에 따라</tspan><tspan x="806" dy="24">옆으로 열리거나 넓게 펼쳐집니다.</tspan></text>
+  <path d="M435 1334V1367" class="motion"/>
+  <text x="455" y="1358" class="small accent">사용자의 섹션 순서대로 이어지고, 마지막에는 프레임이 모임</text>
+
+  <!-- 05: The original frame resolves into the creator's contact card. -->
+  <circle cx="51" cy="1425" r="13" fill="#257853"/><text x="51" y="1430" text-anchor="middle" class="mono light">05</text>
+  <use href="#browser" x="90" y="1396" width="690" height="238"/>
+  <rect x="113" y="1436" width="643" height="179" class="ghost"/>
+  <rect x="235" y="1451" width="400" height="147" rx="9" fill="#263d32"/>
+  <rect x="235" y="1451" width="400" height="147" rx="9" class="frame"/>
+  <use href="#avatar" x="260" y="1475" width="58" height="58"/>
+  <text x="336" y="1496" font-size="25" font-weight="700" class="light">Creator.</text>
+  <text x="336" y="1523" class="small light">다음 작업을 함께 이야기해요</text>
+  <rect x="336" y="1544" width="120" height="29" rx="4" fill="#92d9ac"/>
+  <text x="396" y="1564" font-size="13" text-anchor="middle">연락하기 ↗</text>
+  <path d="M130 1510H218M739 1510H652" class="motion"/>
+  <text x="806" y="1435" class="scene">05. 다시 창작자에게</text>
+  <text x="806" y="1471" class="body"><tspan x="806">이어져 온 프레임이 연락 카드가 됨.</tspan><tspan x="806" dy="28">처음 만난 프로필이 다시 나타납니다.</tspan></text>
+  <text x="806" y="1559" class="small"><tspan x="806">작품을 본 경험이 자연스럽게</tspan><tspan x="806" dy="24">창작자와의 다음 대화로 이어집니다.</tspan></text>
+
+  <path d="M90 1661H1222" stroke="#c7d0c4"/>
+  <text x="90" y="1692" class="small">움직임의 연결: 같은 이미지 · 같은 카드 · 같은 프레임이 역할을 바꾼다.</text>
+  <text x="90" y="1717" class="small">개념 약도 — 색상·비율·전환 길이는 미정. 기존 사이트 수정 없이 흐름만 제안합니다.</text>
+</svg>

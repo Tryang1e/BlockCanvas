@@ -1,82 +1,40 @@
-import Link from 'next/link'
-import { cookies } from 'next/headers'
 import { redirect } from 'next/navigation'
-import { prisma } from '@/lib/prisma'
-import { verifySession } from '@/lib/session'
+import { sessionProfile } from '@/lib/server-auth'
+import { isAdminPanelAccess, isSuperAdmin } from '@/lib/roles'
+import { getModerationState } from '@/lib/moderation'
+import AdminSidebar from '@/components/admin/AdminSidebar'
+import { AdminUserModalProvider } from '@/components/admin/AdminUserModal'
+import AdminWorkspace from '@/components/admin/AdminWorkspace'
+import styles from '@/components/admin/AdminWorkspace.module.css'
 
 export default async function AdminLayout({
   children,
 }: {
   children: React.ReactNode
 }) {
-  const cookieStore = await cookies()
-  const sessionToken = cookieStore.get('session')?.value
-  const session = verifySession(sessionToken)
-  
-  if (!session) redirect('/login')
-  
+  const profile = await sessionProfile()
+  if (!profile) redirect('/login')
+  const session = profile.creator_name
+
+  // 슈퍼계정('admin')은 role 무관 최종관리자. 그 외는 Profile.role 로 패널 접근 판정.
+  let viewerRole = 'admin'
+  let viewerName = 'admin'
   if (session !== 'admin') {
-    const profile = await prisma.profile.findUnique({
-      where: { creator_name: session }
-    })
-    
-    if (!profile || profile.role !== 'admin') {
+    if (!isAdminPanelAccess(profile.role)) {
       redirect(`http://${session}.craftopia.work/dashboard`)
     }
+    if (getModerationState(profile).isBlocked) redirect('/suspended')
+    viewerRole = profile.role
+    viewerName = profile.display_name || profile.creator_name
   }
 
-  return (
-    <div className="flex h-screen bg-neutral-100 text-neutral-900">
-      {/* Sidebar */}
-      <aside className="w-64 bg-white border-r border-neutral-200">
-        <div className="p-6">
-          <h1 className="text-xl font-bold font-sans tracking-tight">BlockCanvas Admin</h1>
-        </div>
-        <nav className="mt-4">
-          <ul className="space-y-1 px-3">
-            <li>
-              <Link href="/adminpage" className="block px-3 py-2 text-sm font-medium hover:bg-neutral-50 rounded-md transition-colors">
-                회원 및 대시보드
-              </Link>
-            </li>
-            <li>
-              <Link href="/adminpage/projects" className="block px-3 py-2 text-sm font-medium hover:bg-neutral-50 rounded-md transition-colors">
-                전체 게시물 관리
-              </Link>
-            </li>
-            <li>
-              <Link href="/adminpage/categories" className="block px-3 py-2 text-sm font-medium hover:bg-neutral-50 rounded-md transition-colors">
-                카테고리 마스터
-              </Link>
-            </li>
-            <li>
-              <Link href="/adminpage/audit-logs" className="block px-3 py-2 text-sm font-medium hover:bg-neutral-50 rounded-md transition-colors">
-                관리자 활동 로그
-              </Link>
-            </li>
-            <li>
-              <Link href="/adminpage/creator-logs" className="block px-3 py-2 text-sm font-medium hover:bg-neutral-50 rounded-md transition-colors">
-                전체 유저 활동 로그
-              </Link>
-            </li>
-            <li>
-              <Link href="/adminpage/settings" className="block px-3 py-2 text-sm font-medium hover:bg-neutral-50 rounded-md transition-colors">
-                사이트 설정
-              </Link>
-            </li>
-            <li>
-              <Link href="/adminpage/password-reset" className="block px-3 py-2 text-sm font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/20 rounded-md transition-all font-bold">
-                비밀번호 초기화
-              </Link>
-            </li>
-          </ul>
-        </nav>
-      </aside>
+  const canSuper = isSuperAdmin(viewerRole)
 
-      {/* Main Content */}
-      <main className="flex-1 p-8 overflow-auto">
-        {children}
-      </main>
+  return (
+    <div className={styles.shell}>
+      <a href="#admin-content" className={styles.skipLink}>관리 본문으로 바로가기</a>
+      <AdminSidebar canSuper={canSuper} viewerName={viewerName} viewerRole={viewerRole} />
+      <AdminWorkspace><AdminUserModalProvider>{children}</AdminUserModalProvider></AdminWorkspace>
     </div>
   )
 }

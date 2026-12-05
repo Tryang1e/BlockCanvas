@@ -1,6 +1,7 @@
 'use client'
 
-import React, { useState, useRef, useEffect } from 'react'
+import React, { useState, useRef } from 'react'
+import { useHydrated } from '@/lib/client-state'
 import { createPortal } from 'react-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 
@@ -9,17 +10,18 @@ interface TooltipProps {
   children: React.ReactNode
   position?: 'top' | 'bottom' | 'left' | 'right'
   visualContent?: React.ReactNode
+  /** true면 열지 않고, 열려 있던 것도 닫는다 — 드래그 중 가이드 팝업이 드롭 영역을 가리는 것을 방지 */
+  disabled?: boolean
 }
 
-export default function Tooltip({ text, children, position = 'top', visualContent }: TooltipProps) {
+export default function Tooltip({ text, children, position = 'top', visualContent, disabled = false }: TooltipProps) {
   const [isOpen, setIsOpen] = useState(false)
   const [coords, setCoords] = useState({ top: 0, left: 0 })
   const wrapperRef = useRef<HTMLDivElement>(null)
-  const [mounted, setMounted] = useState(false)
+  const mounted = useHydrated()
 
-  useEffect(() => {
-    setMounted(true)
-  }, [])
+  // 드래그 중(disabled)에는 이미 떠 있던 툴팁도 렌더 단계에서 즉시 숨긴다 (effect 없이 파생 게이트)
+  const shown = isOpen && !disabled
 
   const updateCoords = () => {
     if (!wrapperRef.current) return
@@ -51,6 +53,9 @@ export default function Tooltip({ text, children, position = 'top', visualConten
   }
 
   const handleMouseEnter = () => {
+    if (disabled) return
+    // 터치 탭이 합성한 mouseenter는 무시 — 닫아줄 mouseleave가 없어 툴팁이 고착된다
+    if (typeof window !== 'undefined' && window.matchMedia?.('(hover: none)').matches) return
     updateCoords()
     setIsOpen(true)
   }
@@ -127,7 +132,7 @@ export default function Tooltip({ text, children, position = 'top', visualConten
       </div>
       {mounted && createPortal(
         <AnimatePresence>
-          {isOpen && (
+          {shown && (
             <motion.div
               initial="hidden"
               animate="visible"

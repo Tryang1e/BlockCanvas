@@ -1,7 +1,10 @@
 'use client'
 
 import { useState } from 'react'
+import Image from 'next/image'
+import type { EditorWidget, EditorProject, EditorCategory } from '@/types/portfolio'
 import { publishProjectAction } from '@/app/actions/publish'
+import { trackSessionUpload, getSessionUploads, clearSessionUploads } from '@/lib/upload-tracker'
 
 
 export default function PublishSettingsModal({ 
@@ -15,10 +18,10 @@ export default function PublishSettingsModal({
   onPublishStart 
 }: { 
   creatorName: string, 
-  widgets: any[], 
+  widgets: EditorWidget[], 
   sectionId?: string, 
-  initialProject?: any, 
-  categories?: any[], 
+  initialProject?: EditorProject | null, 
+  categories?: EditorCategory[], 
   isOpen?: boolean, 
   setIsOpen?: (open: boolean) => void, 
   onPublishStart?: () => void 
@@ -29,14 +32,16 @@ export default function PublishSettingsModal({
   
   const [coverUrl, setCoverUrl] = useState<string | null>(initialProject?.thumbnail_url || null)
   const [uploading, setUploading] = useState(false)
+  // 발행 공개 여부(기본 공개). 수정 시엔 기존 게시물 상태를 따른다.
+  const [isPublic, setIsPublic] = useState(initialProject?.is_published !== false)
 
   // Parse [SIZE:WxH] or [SIZE:W] and clean title from initialProject
   const getInitialSizeAndCleanTitle = () => {
     const rawTitle = initialProject?.title || ''
-    const sizeMatch = rawTitle.match(/\[SIZE:([1-3])(?:x([1-3]))?\]/)
+    const sizeMatch = rawTitle.match(/\[\s*SIZE\s*:\s*([1-3])\s*(?:[xX]\s*([1-3]))?\s*\]/i)
     const width = sizeMatch ? sizeMatch[1] : '1'
     const height = sizeMatch && sizeMatch[2] ? sizeMatch[2] : '1'
-    const cleanTitle = rawTitle.replace(/\[SIZE:[1-3](?:x[1-3])?\]/, '').trim()
+    const cleanTitle = rawTitle.replace(/\[\s*SIZE\s*:\s*[1-3]\s*(?:[xX]\s*[1-3])?\s*\]/gi, '').trim()
     return { width, height, cleanTitle }
   }
 
@@ -45,18 +50,24 @@ export default function PublishSettingsModal({
   const [cardHeight, setCardHeight] = useState<string>(initialData.height)
   const [title, setTitle] = useState<string>(initialData.cleanTitle)
 
-  // 프로젝트 제작 연도 및 월 설정 상태 추가
+  // 프로젝트 제작 연도, 월, 일 설정 상태 추가
   const getInitialYearAndMonth = () => {
     const d = initialProject?.created_at ? new Date(initialProject.created_at) : new Date()
     return {
       year: String(d.getFullYear()),
-      month: String(d.getMonth() + 1)
+      month: String(d.getMonth() + 1),
+      day: String(d.getDate())
     }
   }
 
   const initDate = getInitialYearAndMonth()
   const [projectYear, setProjectYear] = useState<string>(initDate.year)
   const [projectMonth, setProjectMonth] = useState<string>(initDate.month)
+  const [chosenProjectDay, setProjectDay] = useState<string>(initDate.day)
+  const [isDateChanged, setIsDateChanged] = useState<boolean>(false)
+
+  const maxDays = new Date(Number(projectYear), Number(projectMonth), 0).getDate()
+  const projectDay = String(Math.min(Number(chosenProjectDay), maxDays))
 
   // Extract all images uploaded inside the editor widgets
   const canvasImages = widgets
@@ -82,7 +93,7 @@ export default function PublishSettingsModal({
         throw new Error(errorData.error || '이미지 업로드에 실패했습니다.')
       }
       const data = await response.json()
-      if (data.url) setCoverUrl(data.url)
+      if (data.url) { setCoverUrl(data.url); trackSessionUpload(data.url) }
     } catch (err) {
       console.error(err)
     }
@@ -100,20 +111,32 @@ export default function PublishSettingsModal({
 
       {isOpen && (
         <div className="fixed inset-0 bg-black/60 z-[999999] flex items-center justify-center p-2 sm:p-4 backdrop-blur-[2px]">
-          <form 
-            action={publishProjectAction} 
+          <form
+            action={publishProjectAction}
             onSubmit={() => {
               if (onPublishStart) onPublishStart();
+              // FormData는 이미 직렬화된 뒤이므로 여기서 세션 추적을 비워도 안전하다.
+              clearSessionUploads();
             }}
             className="bg-[#f8f8f8] w-full max-w-[1000px] max-h-[90vh] rounded-xl shadow-2xl flex flex-col overflow-hidden relative animate-in fade-in zoom-in-95 duration-200"
           >
             {/* Hidden fields mapped for Server Action Payload */}
             {initialProject?.id && <input type="hidden" name="project_id" value={initialProject.id} />}
+            {/* 이번 세션에 올린 업로드 목록 — 서버가 최종 본문에 없는 잉여 이미지를 정리하는 데 사용 */}
+            <input type="hidden" name="session_uploads" value={JSON.stringify(getSessionUploads())} />
+            {/* 공개/비공개 발행 여부 */}
+            <input type="hidden" name="is_published" value={isPublic ? 'true' : 'false'} />
             <input type="hidden" name="creator_name" value={creatorName} />
             <input type="hidden" name="widgets_json" value={JSON.stringify(widgets)} />
-            {sectionId && <input type="hidden" name="section_id" value={sectionId} />}
+            {/* 섹션 보존: 생성 시엔 URL의 sectionId, 수정 시엔 기존 프로젝트의 섹션을 유지한다.
+                (수정은 /editor?project_id=… 로 들어와 sectionId가 없어 예전엔 섹션이 null로 풀리던 버그 수정) */}
+            {(sectionId || initialProject?.section_id) && (
+              <input type="hidden" name="section_id" value={sectionId || initialProject?.section_id || ''} />
+            )}
             {finalCoverUrl && <input type="hidden" name="thumbnail_url" value={finalCoverUrl} />}
-            <input type="hidden" name="created_at" value={`${projectYear}-${String(projectMonth).padStart(2, '0')}-01T00:00:00.000Z`} />
+            {isDateChanged && (
+              <input type="hidden" name="created_at" value={`${projectYear}-${String(projectMonth).padStart(2, '0')}-${String(projectDay).padStart(2, '0')}T00:00:00.000Z`} />
+            )}
 
             {/* Header */}
             <div className="h-14 bg-white border-b border-neutral-200 flex items-center justify-between px-6 shrink-0">
@@ -132,8 +155,7 @@ export default function PublishSettingsModal({
 
                 <div className="bg-white border hover:border-blue-300 border-neutral-200 rounded-lg flex items-center justify-center text-neutral-500 transition-all duration-300 min-h-[220px] relative overflow-hidden shadow-sm group">
                   {finalCoverUrl ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img src={finalCoverUrl} alt="Cover" className="w-full h-full absolute inset-0 object-cover" />
+                    <Image unoptimized fill src={finalCoverUrl} alt="Cover" className="object-cover" />
                   ) : (
                     <p className="text-xs text-neutral-400 text-center px-4 leading-relaxed z-10">
                       표지 이미지가 없습니다.<br />캔버스에 이미지를 추가하거나<br />아래에서 업로드하세요.
@@ -154,8 +176,7 @@ export default function PublishSettingsModal({
                           onClick={() => setCoverUrl(url)}
                           className={`w-16 h-12 shrink-0 rounded cursor-pointer border-2 transition-all overflow-hidden ${finalCoverUrl === url ? 'border-blue-600 shadow-md ring-2 ring-blue-200' : 'border-transparent opacity-60 hover:opacity-100'}`}
                         >
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img src={url} alt={`Canvas img ${idx}`} className="w-full h-full object-cover" />
+                          <Image unoptimized width={64} height={48} src={url} alt={`Canvas img ${idx}`} className="w-full h-full object-cover" />
                         </div>
                       ))}
                     </div>
@@ -257,12 +278,16 @@ export default function PublishSettingsModal({
                     </div>
 
                     <div>
-                      <label className="block text-xs font-bold text-neutral-600 mb-2">제작 연도 및 월 설정</label>
+                      <label className="block text-xs font-bold text-neutral-600 mb-2">제작 연도, 월, 일 설정</label>
                       <div className="flex gap-2">
                         <div className="flex-1">
                           <select 
                             value={projectYear} 
-                            onChange={e => setProjectYear(e.target.value)} 
+                            onChange={e => {
+                              setProjectYear(e.target.value)
+                              setProjectDay(String(Math.min(Number(projectDay), new Date(Number(e.target.value), Number(projectMonth), 0).getDate())))
+                              setIsDateChanged(true)
+                            }} 
                             className="w-full border border-neutral-300 rounded bg-white text-neutral-900 font-medium p-2.5 text-sm focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-shadow"
                           >
                             {Array.from({ length: 2035 - 1995 + 1 }, (_, i) => String(1995 + i)).reverse().map(yr => (
@@ -273,7 +298,11 @@ export default function PublishSettingsModal({
                         <div className="flex-1">
                           <select 
                             value={projectMonth} 
-                            onChange={e => setProjectMonth(e.target.value)} 
+                            onChange={e => {
+                              setProjectMonth(e.target.value)
+                              setProjectDay(String(Math.min(Number(projectDay), new Date(Number(projectYear), Number(e.target.value), 0).getDate())))
+                              setIsDateChanged(true)
+                            }} 
                             className="w-full border border-neutral-300 rounded bg-white text-neutral-900 font-medium p-2.5 text-sm focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-shadow"
                           >
                             {Array.from({ length: 12 }, (_, i) => String(i + 1)).map(mon => (
@@ -281,9 +310,23 @@ export default function PublishSettingsModal({
                             ))}
                           </select>
                         </div>
+                        <div className="flex-1">
+                          <select 
+                            value={projectDay} 
+                            onChange={e => {
+                              setProjectDay(e.target.value)
+                              setIsDateChanged(true)
+                            }} 
+                            className="w-full border border-neutral-300 rounded bg-white text-neutral-900 font-medium p-2.5 text-sm focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-shadow"
+                          >
+                            {Array.from({ length: new Date(Number(projectYear), Number(projectMonth), 0).getDate() }, (_, i) => String(i + 1)).map(d => (
+                              <option key={d} value={d}>{d}일</option>
+                            ))}
+                          </select>
+                        </div>
                       </div>
                       <p className="text-[11px] text-neutral-500 mt-1.5">
-                        선택하신 년도와 월이 포트폴리오 메인 카드 하단에 노출됩니다.
+                        선택하신 년도, 월, 일이 포트폴리오 메인 카드 하단에 노출됩니다.
                       </p>
                     </div>
 
@@ -291,7 +334,7 @@ export default function PublishSettingsModal({
                       <label className="block text-xs font-bold text-neutral-600 mb-2">카테고리 (선택)</label>
                       <select name="category_id" defaultValue={initialProject?.category_id || ''} className="w-full border border-neutral-300 rounded bg-white text-neutral-900 font-medium p-2.5 text-sm focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-shadow">
                         <option value="">카테고리 없음</option>
-                        {categories.map((c: any) => (
+                        {categories.map((c) => (
                           <option key={c.id} value={c.id}>{c.name}</option>
                         ))}
                       </select>
@@ -334,9 +377,23 @@ export default function PublishSettingsModal({
               <button type="button" onClick={() => setIsOpen(false)} className="text-sm font-bold text-neutral-500 hover:text-neutral-800 transition-colors">
                 취소
               </button>
-              <button type="submit" className="bg-[#00c853] hover:bg-green-600 text-white font-bold text-sm px-8 py-2.5 rounded-full transition-colors shadow">
-                게시
-              </button>
+              <div className="flex items-center gap-4">
+                {/* 공개/비공개 토글 */}
+                <button
+                  type="button"
+                  onClick={() => setIsPublic(v => !v)}
+                  className="flex items-center gap-2 text-sm font-bold text-neutral-600 hover:text-neutral-900 transition-colors"
+                  title={isPublic ? '발행 시 모두에게 공개됩니다' : '비공개 — 나만 볼 수 있습니다(방문자·explore·직접URL 모두 차단)'}
+                >
+                  <span className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${isPublic ? 'bg-blue-600' : 'bg-neutral-300'}`}>
+                    <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${isPublic ? 'translate-x-6' : 'translate-x-1'}`} />
+                  </span>
+                  <span className={isPublic ? '' : 'text-amber-700'}>{isPublic ? '공개' : '비공개'}</span>
+                </button>
+                <button type="submit" className="bg-[#00c853] hover:bg-green-600 text-white font-bold text-sm px-8 py-2.5 rounded-full transition-colors shadow">
+                  게시
+                </button>
+              </div>
             </div>
           </form>
         </div>
