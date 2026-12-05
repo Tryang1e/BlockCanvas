@@ -9,8 +9,11 @@
 //                  4 corner uv (texture units x256), cull direction (-1 | index into `directions`)
 //   models[m]      [g, mat0, mat1, ...] one material per face of geometry g, optionally followed by an
 //                  array of fixed RGB tints (only when some face uses tint 5)
-//   material       atlasCell | tint << 12 | alpha << 15 | emissive(0..15) << 17
+//   material       atlasCell | tint << 12 | alpha << 15 | emissive(0..15) << 17 | shade << 21
 //                  tint: 0 none, 1 grass, 2 foliage, 3 dry_foliage, 4 water, 5 fixed; alpha: 0 opaque, 1 cutout, 2 blend
+//                  shade: 0 by the face direction, 1 none (model shade:false), 2..7 like an up, down, north, south,
+//                  west, east face (26.3 shade_direction_override: crossed plants shade like tops). Readers that
+//                  predate it ignore these bits.
 //   states         canonical state string -> model index; unknownModel for anything else
 //   biomes         biome id -> [grassRGB, foliageRGB, dryFoliageRGB, waterRGB], plus a 5th entry 1 when
 //                  grass takes the swamp noise colours (swamp, mangrove_swamp; client/biome-colors.ts)
@@ -28,12 +31,13 @@ import { BIOME_COLOR_DATA } from "../src/lib/native-map/biome-color-data.ts";
 const ATLAS_SIZE = 1024, CELL_STRIDE = 18, CELL_SIZE = 16, CELL_COLUMNS = 56;
 const DIRS = ["up", "down", "north", "south", "west", "east"]; // index = face-mask bit in BCT1 records
 const TINT = { grass: 1, foliage: 2, dry_foliage: 3, water: 4 };
+const SHADE = { none: 1, up: 2, down: 3, north: 4, south: 5, west: 6, east: 7 };
 // Faces of these blocks are blended (partially transparent textures); other non-opaque textures are cut out.
 const TRANSLUCENT = /(^water$|^bubble_column$|stained_glass|^tinted_glass$|^ice$|^frosted_ice$|^slime_block$|^honey_block$|^nether_portal$)/;
 
 const root = process.cwd();
 const cache = path.resolve(process.env.BLOCKCANVAS_MAP_CACHE_DIR || path.join(root, ".blockcanvas-map-cache"));
-const tilesRoot = path.resolve(process.argv[2] || process.env.BLOCKCANVAS_MAP_TILES_DIR || path.join(cache, "tiles-v1"));
+const tilesRoot = path.resolve(process.argv[2] || process.env.BLOCKCANVAS_MAP_TILES_DIR || path.join(cache, "tiles-v2"));
 const reportFile = path.resolve(process.env.BLOCKCANVAS_MAP_BLOCK_REPORT || path.join(cache, "assets-source", "26.3", "generated", "reports", "blocks.json"));
 
 const current = JSON.parse(await readFile(path.join(cache, "assets", "current.json"), "utf8"));
@@ -75,7 +79,7 @@ function encodeModel(faces, short) {
     if (face.biomeTint) tint = TINT[face.biomeTint] ?? 0;
     else if (face.tint.some(v => Math.abs(v - 1) > 1e-6)) { tint = 5; anyFixed = true; rgb = (Math.round(face.tint[0] * 255) << 16) | (Math.round(face.tint[1] * 255) << 8) | Math.round(face.tint[2] * 255); }
     const emissive = Math.max(0, Math.min(15, Math.round((face.emissive || 0) * 15)));
-    materials.push(cellOf(face.atlas) | (tint << 12) | (alpha << 15) | (emissive << 17));
+    materials.push(cellOf(face.atlas) | (tint << 12) | (alpha << 15) | (emissive << 17) | ((face.shade ? SHADE[face.shade] : 0) << 21));
     fixed.push(rgb);
   }
   const g = intern(geometries, geometryIndex, geometry);

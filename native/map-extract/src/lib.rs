@@ -17,7 +17,7 @@ fn panic(_: &PanicInfo) -> ! {
     core::arch::wasm32::unreachable()
 }
 
-const ABI: u32 = 1;
+const ABI: u32 = 2;
 const CW: usize = 6; // window size in chunks
 const W: usize = CW * 16; // window size in blocks (96)
 const APRON: usize = 16;
@@ -26,6 +26,9 @@ const MAX_SECTIONS: usize = 32; // up to 512 blocks of height
 const SLOT_MAX: usize = 256 * 16 * MAX_SECTIONS;
 const CELLS_MAX: usize = CW * CW * SLOT_MAX;
 const OUT_CAP: usize = 18 * 1024 * 1024;
+/// Face-light list of one tile (ABI 2): records whose open faces are not all lit like the record.
+/// A tile whose list would not fit gets none (its faces then all take the record light).
+const FACE_CAP: usize = 2 * 1024 * 1024;
 
 // Registry flag bits (must match scripts/map-extract-registry.mts).
 const OCCLUDING: u8 = 1;
@@ -53,6 +56,7 @@ static mut GROUPS: [u16; 65536] = [0; 65536];
 static mut TOP: [i16; W * W] = [0; W * W];
 static mut LOW: [i16; W * W] = [0; W * W];
 static mut OUT: [u8; OUT_CAP] = [0; OUT_CAP];
+static mut FACE_OUT: [u8; FACE_CAP] = [0; FACE_CAP];
 static mut COLUMN: [u8; 16 * MAX_SECTIONS * 8] = [0; 16 * MAX_SECTIONS * 8];
 static mut LOCAL_OF: [u16; 65536] = [0; 65536];
 static mut LOCAL_LIST: [u16; 65536] = [0; 65536];
@@ -270,6 +274,7 @@ pub extern "C" fn mx_ptr(kind: u32) -> u32 {
             10 => addr_of!(LOCAL_LIST) as usize,
             11 => addr_of!(BIOME_LIST) as usize,
             12 => addr_of!(STATS) as usize,
+            13 => addr_of!(FACE_OUT) as usize,
             _ => 0,
         }) as u32
     }
@@ -282,12 +287,15 @@ pub extern "C" fn mx_limits(kind: u32) -> u32 {
         1 => OUT_CAP as u32,
         2 => CW as u32,
         3 => TILE as u32,
+        4 => FACE_CAP as u32,
         _ => 0,
     }
 }
 
 /// Builds one tile from the window currently in memory.
 /// Returns the byte length of the column data in OUT, or u32::MAX on invalid input/overflow.
+/// ABI 2 also writes the tile's face-light list to FACE_OUT: STATS[8] entries, STATS[9] bytes; STATS[10] is 1
+/// when the list did not fit (then no list: 0 entries).
 #[no_mangle]
 pub extern "C" fn mx_build(sections: u32, min_y: i32, options: u32) -> u32 {
     let sections = sections as usize;
@@ -299,7 +307,7 @@ pub extern "C" fn mx_build(sections: u32, min_y: i32, options: u32) -> u32 {
     let use_groups = options & OPT_NO_GROUPS == 0;
     let keep_down_only = options & OPT_KEEP_DOWN_ONLY != 0;
     // SAFETY: single-threaded instance; the host does not touch memory during the call.
-    let (mut win, out, column, local_of, local_list, biome_of, biome_list, stats) = unsafe {
+    let (mut win, out, face_out, column, local_of, local_list, biome_of, biome_list, stats) = unsafe {
         let used = CW * CW * stride;
         let ext_all: &mut [u8; CELLS_MAX] = &mut *addr_of_mut!(EXT);
         let states_all: &[u16; CELLS_MAX] = &*addr_of!(STATES);
@@ -325,6 +333,7 @@ pub extern "C" fn mx_build(sections: u32, min_y: i32, options: u32) -> u32 {
                 stride,
             },
             &mut *addr_of_mut!(OUT),
+            &mut *addr_of_mut!(FACE_OUT),
             &mut *addr_of_mut!(COLUMN),
             &mut *addr_of_mut!(LOCAL_OF),
             &mut *addr_of_mut!(LOCAL_LIST),
@@ -344,6 +353,12 @@ pub extern "C" fn mx_build(sections: u32, min_y: i32, options: u32) -> u32 {
     let mut faces = 0u32;
     let mut columns = 0u32;
     let mut overflow = false;
+    // Face lights (ABI 2): per listed record, a varint gap from the previous listed record (index - previous - 1,
+    // the first counts from -1), then the light of each open face in face-mask bit order.
+    let mut face_len = 0usize;
+    let mut face_entries = 0u32;
+    let mut face_overflow = false;
+    let mut face_last: i64 = -1;
 
     'columns: for tz in 0..TILE {
         for tx in 0..TILE {
@@ -382,20 +397,45 @@ pub extern "C" fn mx_build(sections: u32, min_y: i32, options: u32) -> u32 {
                         if win.open(wx - 1, yu, wz, group) { mask |= 16; }
                         if win.open(wx + 1, yu, wz, group) { mask |= 32; }
                         if mask != 0 && (mask != 2 || keep_down_only) {
-                            // Light comes from the exterior cell the block is seen through.
+                            // Each face is lit by the exterior cell it is seen through; the record keeps the light of
+                            // the first open face of up, north, south, west, east, down (format 1 has only that one).
+                            let mut face_light = [0u8; 6];
+                            if mask & 1 != 0 { face_light[0] = win.light_at(wx, yu + 1, wz); }
+                            if mask & 2 != 0 { face_light[1] = win.light_at(wx, yu - 1, wz); }
+                            if mask & 4 != 0 { face_light[2] = win.light_at(wx, yu, wz - 1); }
+                            if mask & 8 != 0 { face_light[3] = win.light_at(wx, yu, wz + 1); }
+                            if mask & 16 != 0 { face_light[4] = win.light_at(wx - 1, yu, wz); }
+                            if mask & 32 != 0 { face_light[5] = win.light_at(wx + 1, yu, wz); }
                             let light = if mask & 1 != 0 {
-                                win.light_at(wx, yu + 1, wz)
+                                face_light[0]
                             } else if mask & 4 != 0 {
-                                win.light_at(wx, yu, wz - 1)
+                                face_light[2]
                             } else if mask & 8 != 0 {
-                                win.light_at(wx, yu, wz + 1)
+                                face_light[3]
                             } else if mask & 16 != 0 {
-                                win.light_at(wx - 1, yu, wz)
+                                face_light[4]
                             } else if mask & 32 != 0 {
-                                win.light_at(wx + 1, yu, wz)
+                                face_light[5]
                             } else {
-                                win.light_at(wx, yu - 1, wz)
+                                face_light[1]
                             };
+                            let mut differs = false;
+                            for bit in 0..6 {
+                                if mask & (1 << bit) != 0 && face_light[bit] != light { differs = true; }
+                            }
+                            if differs && !face_overflow {
+                                if face_len + 5 + 6 > FACE_CAP {
+                                    face_overflow = true;
+                                } else {
+                                    let index = (records as usize + count) as i64;
+                                    face_len = write_varint(face_out, face_len, (index - face_last - 1) as u32);
+                                    for bit in 0..6 {
+                                        if mask & (1 << bit) != 0 { face_out[face_len] = face_light[bit]; face_len += 1; }
+                                    }
+                                    face_entries += 1;
+                                    face_last = index;
+                                }
+                            }
                             let mut local = local_of[state as usize];
                             if local == 0 {
                                 local_list[local_count] = state;
@@ -459,5 +499,8 @@ pub extern "C" fn mx_build(sections: u32, min_y: i32, options: u32) -> u32 {
     stats[5] = marked;
     stats[6] = seeds;
     stats[7] = columns;
+    stats[8] = if face_overflow { 0 } else { face_entries };
+    stats[9] = if face_overflow { 0 } else { face_len as u32 };
+    stats[10] = face_overflow as u32;
     if overflow { u32::MAX } else { out_len as u32 }
 }

@@ -16,7 +16,7 @@ export const FLAG = { OCCLUDING: 1, EMPTY: 2, FLUID: 4, WATERLOGGED: 8, LEAVES: 
 
 const root = process.cwd();
 const cache = path.resolve(process.env.BLOCKCANVAS_MAP_CACHE_DIR || path.join(root, ".blockcanvas-map-cache"));
-const outDir = path.resolve(process.argv[2] || path.join(cache, "tiles-v1"));
+const outDir = path.resolve(process.argv[2] || path.join(cache, "tiles-v2"));
 const reportFile = path.resolve(process.env.BLOCKCANVAS_MAP_BLOCK_REPORT || path.join(cache, "assets-source", "26.3", "generated", "reports", "blocks.json"));
 
 const current = JSON.parse(await readFile(path.join(cache, "assets", "current.json"), "utf8"));

@@ -8,6 +8,10 @@
 // Worlds: by default every world that already has a map (<tiles root>/<world>/manifest.json) and whose
 // world folder still exists, longest unrefreshed first. --all also maps worlds without one (a first full
 // extraction each: slow for big or scattered worlds), smallest first; --worlds a,b runs just those.
+// The tiles root: --root, else BLOCKCANVAS_MAP_TILES_DIR, else tiles-v2 in the map cache (BLOCKCANVAS_MAP_CACHE_DIR, else
+// .blockcanvas-map-cache), in tile version 2. Sites built before version 2 read tiles-v1 instead: while that folder
+// is there and no root is configured, a pass first brings it up to date in version 1, as a pass of its own (see
+// "tiles-v1" below). Delete tiles-v1 once every site reads version 2.
 // One pass at a time per tiles root (lock file .map-refresh.lock, scripts/map-lock.mjs); after
 // --budget-minutes a pass starts no more worlds (they come first next time), and a world's extraction
 // (with its bake) running longer than --world-timeout-minutes is stopped with everything it started.
@@ -24,9 +28,9 @@
 // and its tombstone stays; a game folder made after the deletion is a new world and gets a new map.
 //
 //   node scripts/map-refresh.mjs [--all | --worlds a,b] [--threads n] [--budget-minutes n] [--world-timeout-minutes n]
-//        [--root tiles dir] [--worlds-dir dir] [--log file] [--verbose] [--dry-run]
-import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
+//        [--root tiles dir] [--tile-format 1|2] [--worlds-dir dir] [--log file] [--verbose] [--dry-run]
+import { spawn, spawnSync } from "node:child_process";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,7 +41,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
 const opt = (name, fallback) => { const i = args.indexOf(`--${name}`); return i >= 0 && i + 1 < args.length && !args[i + 1].startsWith("--") ? args[i + 1] : fallback; };
 const flag = name => args.includes(`--${name}`);
-const usage = message => { console.error(`${message}\nUsage: node scripts/map-refresh.mjs [--all | --worlds a,b] [--threads n] [--budget-minutes n] [--world-timeout-minutes n] [--root dir] [--worlds-dir dir] [--log file] [--verbose] [--dry-run]`); process.exit(2); };
+const usage = message => { console.error(`${message}\nUsage: node scripts/map-refresh.mjs [--all | --worlds a,b] [--threads n] [--budget-minutes n] [--world-timeout-minutes n] [--root dir] [--tile-format 1|2] [--worlds-dir dir] [--log file] [--verbose] [--dry-run]`); process.exit(2); };
 
 /** BLOCKCANVAS_MAP_TILES_DIR as the tile server gets it: the environment, else the .env files (only that key is read). */
 function tilesDirSetting() {
@@ -53,7 +57,12 @@ function tilesDirSetting() {
   return "";
 }
 
-const tilesRoot = path.resolve(root, opt("root") ?? (tilesDirSetting() || path.join(".blockcanvas-map-cache", "tiles-v1")));
+const cacheDir = path.resolve(root, process.env.BLOCKCANVAS_MAP_CACHE_DIR || ".blockcanvas-map-cache");
+const configuredRoot = opt("root") ?? tilesDirSetting();
+const tilesRoot = path.resolve(root, configuredRoot || path.join(cacheDir, "tiles-v2"));
+/** Tile version for the extractor; by default it picks (scripts/map-extract.mjs: 1 in tiles-v1, else 2). */
+const tileFormat = opt("tile-format");
+if (tileFormat !== undefined && tileFormat !== "1" && tileFormat !== "2") usage("--tile-format must be 1 or 2");
 const worldsDir = path.resolve(root, opt("worlds-dir", path.join("MC_SER", "Server", "world", "dimensions", "minecraft")));
 const threads = Number(opt("threads", 2)), budgetMinutes = Number(opt("budget-minutes", 10)), worldTimeoutMinutes = Number(opt("world-timeout-minutes", 120));
 if (!Number.isInteger(threads) || threads < 1 || threads > 16) usage("--threads must be 1..16");
@@ -88,6 +97,28 @@ const subdirs = dir => { try { return readdirSync(dir, { withFileTypes: true }).
 const mtime = file => { try { return statSync(file).mtimeMs; } catch { return 0; } };
 const regionFiles = name => { try { return readdirSync(path.join(sourceDir(name), "region")).filter(f => f.endsWith(".mca")).length; } catch { return 0; } };
 
+// ---- tiles-v1, while sites built before tile version 2 read it (src/lib/map-tiles/root.ts pointed there)
+// Without a configured root, a pass first brings tiles-v1 up to date in version 1: this script again with --root
+// tiles-v1 (its own lock and log lines). Those sites remove a world deleted for good from tiles-v1 only, so its
+// tombstones are copied here first: the world's map here goes too (below).
+const legacyRoot = configuredRoot ? null : path.join(cacheDir, "tiles-v1");
+if (legacyRoot && existsSync(legacyRoot)) {
+  if (!flag("dry-run")) {
+    try {
+      for (const entry of readdirSync(path.join(legacyRoot, ".removed"), { withFileTypes: true })) {
+        const target = path.join(tilesRoot, ".removed", entry.name);
+        if (!entry.isFile() || !SERVABLE.test(entry.name) || existsSync(target)) continue;
+        mkdirSync(path.dirname(target), { recursive: true });
+        copyFileSync(path.join(legacyRoot, ".removed", entry.name), target);
+      }
+    } catch { /* no tombstones there */ }
+  }
+  const passOn = args.filter((arg, i) => arg !== "--tile-format" && !(args[i - 1] === "--tile-format" && !arg.startsWith("--")));
+  const legacy = spawnSync(process.execPath, [fileURLToPath(import.meta.url), ...passOn, "--root", legacyRoot, "--tile-format", "1"],
+    { cwd: root, stdio: "inherit", windowsHide: true });
+  if (legacy.status !== 0) process.exitCode = 1; // reported by its own lines; this pass still runs
+}
+
 // Worlds deleted for good (src/lib/map-tiles/cleanup.ts): their maps go this pass (below, under the pass lock).
 const NOT_WORLDS = new Set(["client"]); // beside the worlds in the tiles root: the renderer's assets
 const tombstonesDir = path.join(tilesRoot, ".removed"), tombstoneOf = name => path.join(tombstonesDir, name);
@@ -115,11 +146,14 @@ if (!candidates) {
 const missing = candidates.filter(name => !hasRegions(name) && !tombstones.includes(name));
 // A deleted world made again under its name starts over: its old map goes first.
 let worlds = candidates.filter(name => hasRegions(name) && !notYetGone.has(name)).map(name => ({ name, new: !isMapped(name) || tombstones.includes(name) }));
-if (flag("dry-run")) { console.log(JSON.stringify({ tilesRoot, worldsDir, worlds, missing, ...(tombstones.length ? { removing: tombstones } : {}) })); process.exit(0); }
+if (flag("dry-run")) {
+  console.log(JSON.stringify({ tilesRoot, ...(tileFormat ? { tileFormat: Number(tileFormat) } : {}), worldsDir, worlds, missing, ...(tombstones.length ? { removing: tombstones } : {}) }));
+  process.exit();
+}
 
 const passStarted = performance.now();
 const seconds = since => +((performance.now() - since) / 1000).toFixed(1);
-if (!worlds.length && !tombstones.length) { log({ pass: "done", worlds: 0, ...(missing.length ? { missing } : {}), seconds: seconds(passStarted) }); process.exit(0); }
+if (!worlds.length && !tombstones.length) { log({ pass: "done", worlds: 0, ...(missing.length ? { missing } : {}), seconds: seconds(passStarted) }); process.exit(); }
 
 // ---- one pass at a time (a holder that died stops touching the lock and is replaced after 2 minutes)
 mkdirSync(tilesRoot, { recursive: true });
@@ -130,7 +164,7 @@ if (lock.busy) {
   const since = Date.parse(lock.busy.startedAt ?? "");
   if (Number.isFinite(since) && Date.now() - since > 3 * 3600_000) { log({ pass: "stuck", holder: lock.busy.pid ?? "unknown", since: lock.busy.startedAt }); process.exit(1); }
   log({ pass: "busy", holder: lock.busy.pid ?? "unknown" });
-  process.exit(0);
+  process.exit();
 }
 
 // ---- the maps of worlds deleted for good, removed under their world lock: never from under an extraction or bake
@@ -162,7 +196,8 @@ worlds = worlds.filter(world => !removing.includes(world.name)); // a new world 
 function extract(world) {
   return new Promise(resolve => {
     const started = performance.now();
-    const child = spawn(process.execPath, [path.join(root, "scripts", "map-extract.mjs"), "--world", sourceDir(world.name), "--out", tilesRoot, "--incremental", "--threads", String(threads)],
+    const child = spawn(process.execPath, [path.join(root, "scripts", "map-extract.mjs"), "--world", sourceDir(world.name), "--out", tilesRoot, "--incremental", "--threads", String(threads),
+      ...(tileFormat ? ["--tile-format", tileFormat] : [])],
       { cwd: root, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     let out = "", err = "", timedOut = false;
     const timer = setTimeout(() => { timedOut = true; killTree(child); }, worldTimeoutMinutes * 60_000);
@@ -218,4 +253,4 @@ log({
   ...(notStarted.length ? { notStarted } : {}), ...(missing.length ? { missing } : {}), ...(removed.length ? { removed } : {}),
   ...(removing.length ? { removing } : {}), seconds: seconds(passStarted),
 });
-process.exitCode = failed ? 1 : 0;
+if (failed) process.exitCode = 1;

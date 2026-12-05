@@ -197,3 +197,51 @@ test("a deleted world's game folder that is still there is not mapped again; a w
     assert.equal(existsSync(path.join(env.tiles, ".removed", "b")), false);
   } finally { await rm(env.base, { recursive: true, force: true }); }
 });
+
+/** A pass without --root as the scheduled task runs it: its tiles roots in a cache folder of its own (BLOCKCANVAS_MAP_CACHE_DIR). */
+function scheduledRefresh(cache, worlds, ...extra) {
+  const env = { ...process.env, BLOCKCANVAS_MAP_CACHE_DIR: cache };
+  delete env.BLOCKCANVAS_MAP_TILES_DIR;
+  const run = spawnSync(process.execPath, ["scripts/map-refresh.mjs", "--worlds-dir", worlds, ...extra], { encoding: "utf8", timeout: 60_000, env });
+  return { status: run.status, stderr: run.stderr, lines: run.stdout.trim().split("\n").filter(Boolean).map(line => JSON.parse(line)) };
+}
+
+test("without a configured root a pass maps into tiles-v2, after bringing tiles-v1 up to date in tile version 1 while it is there", async () => {
+  const env = await setup();
+  const cache = path.join(env.base, "cache"), v1 = path.join(cache, "tiles-v1"), v2 = path.join(cache, "tiles-v2");
+  try {
+    await mkdir(path.join(v1, "a"), { recursive: true });
+    await writeFile(path.join(v1, "a", "manifest.json"), "{}");
+    const plans = scheduledRefresh(cache, env.worlds, "--dry-run", "--all", "--tile-format", "2");
+    assert.equal(plans.status, 0, plans.stderr);
+    assert.deepEqual(plans.lines.map(({ tilesRoot, tileFormat, worlds }) => ({ tilesRoot, tileFormat, worlds })), [
+      { tilesRoot: v1, tileFormat: 1, worlds: [{ name: "a", new: false }, { name: "b", new: true }] },
+      { tilesRoot: v2, tileFormat: 2, worlds: [{ name: "a", new: true }, { name: "b", new: true }] },
+    ], "the sites built before version 2 read tiles-v1: it stays in version 1 whatever the pass is asked for");
+    await rm(v1, { recursive: true });
+    const alone = scheduledRefresh(cache, env.worlds, "--dry-run");
+    assert.equal(alone.status, 0, alone.stderr);
+    assert.deepEqual(alone.lines.map(line => line.tilesRoot), [v2], "once tiles-v1 is deleted, tiles-v2 alone");
+    assert.equal(scheduledRefresh(cache, env.worlds, "--tile-format", "3").status, 2);
+  } finally { await rm(env.base, { recursive: true, force: true }); }
+});
+
+test("a world deleted for good while the sites still read tiles-v1 loses its tiles-v2 map too", async () => {
+  const env = await setup();
+  const cache = path.join(env.base, "cache"), v1 = path.join(cache, "tiles-v1"), v2 = path.join(cache, "tiles-v2");
+  try {
+    // A site that reads tiles-v1 removed the world's map there and left a tombstone (src/lib/map-tiles/cleanup.ts).
+    await mkdir(path.join(v1, ".removed"), { recursive: true });
+    await writeFile(path.join(v1, ".removed", "gone"), JSON.stringify({ at: new Date().toISOString() }));
+    await mkdir(path.join(v2, "gone"), { recursive: true });
+    await writeFile(path.join(v2, "gone", "manifest.json"), "{}");
+    const run = scheduledRefresh(cache, env.worlds, "--budget-minutes", "0");
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(run.lines.map(({ seconds, ...rest }) => rest), [
+      { pass: "done", worlds: 0, changed: 0, failed: 0, removed: ["gone"] },
+      { pass: "done", worlds: 0, changed: 0, failed: 0, removed: ["gone"] },
+    ]);
+    assert.equal(existsSync(path.join(v2, "gone")), false, "its tiles-v2 map is gone");
+    assert.equal(existsSync(path.join(v1, ".removed", "gone")) || existsSync(path.join(v2, ".removed", "gone")), false, "both tombstones are done");
+  } finally { await rm(env.base, { recursive: true, force: true }); }
+});

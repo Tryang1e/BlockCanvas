@@ -9,7 +9,7 @@ const args = process.argv.slice(2);
 const opt = name => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : undefined; };
 const packs = args.filter((a, i) => !a.startsWith("--") && !(i > 0 && args[i - 1].startsWith("--")));
 const pngPath = opt("png");
-const registry = JSON.parse(readFileSync(opt("registry") || path.resolve(".blockcanvas-map-cache/tiles-v1/registry.json"), "utf8"));
+const registry = JSON.parse(readFileSync(opt("registry") || path.resolve(".blockcanvas-map-cache/tiles-v2/registry.json"), "utf8"));
 const idOf = new Map(registry.states.map((s, i) => [s, i]));
 const colorBuf = Buffer.from(registry.colors, "base64");
 const colors = new Uint32Array(colorBuf.buffer.slice(colorBuf.byteOffset, colorBuf.byteOffset + colorBuf.length));
