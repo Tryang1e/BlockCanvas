@@ -52,7 +52,7 @@ type Cached<T> = { value: T; expires: number };
 type Globals = {
   __bcTileStoreV1?: TilePackStore;
   __bcTileLimiterV1?: TileRequestLimiter;
-  __bcTileCachesV1?: { access: Map<string, Cached<TileAccess | null>>; viewers: Map<string, Cached<TileViewer>> };
+  __bcTileCachesV1?: { access: Map<string, Cached<TileAccess | null>>; viewers: Map<string, Cached<TileViewer>>; readable?: Map<string, Cached<ReadonlySet<string>>> };
 };
 const globals = globalThis as typeof globalThis & Globals;
 
@@ -70,7 +70,8 @@ export function tileLimiter(): TileRequestLimiter {
   return globals.__bcTileLimiterV1 ??= new TileRequestLimiter();
 }
 
-const caches = globals.__bcTileCachesV1 ??= { access: new Map(), viewers: new Map() };
+// `readable` is optional: a process that loaded an older version of this module made the object without it.
+const caches: NonNullable<Globals["__bcTileCachesV1"]> = globals.__bcTileCachesV1 ??= { access: new Map(), viewers: new Map(), readable: new Map() };
 
 function remember<T>(map: Map<string, Cached<T>>, key: string, value: T, ttl: number, now: number) {
   if (map.size >= MAX_CACHE_ENTRIES) {
@@ -145,6 +146,24 @@ export async function tileWorldAccess(request: Request, world: string): Promise<
   if (hit && hit.expires > now) return hit.value;
   const value = await decide();
   remember(caches.access, key, value, value ? ALLOW_TTL_MS : DENY_TTL_MS, now);
+  return value;
+}
+
+/**
+ * Names of every world the request's session may read on the map (listAuthorizedMapWorlds: the public plot
+ * worlds, explore-shared worlds, one's own and invited worlds); share links play no part. One lookup for all
+ * of them, cached per session for ALLOW_TTL_MS as tileWorldAccess caches its answers, for a caller asking
+ * about many worlds at once (the online players): asking world by world cost a lookup per world each time.
+ */
+export async function readableMapWorlds(request: Request): Promise<ReadonlySet<string>> {
+  const decide = async (): Promise<ReadonlySet<string>> => new Set((await listAuthorizedMapWorlds()).map(world => world.name));
+  const { key: session, cacheable } = sessionKey(request);
+  if (!cacheable) return decide();
+  const readable = caches.readable ??= new Map(), key = session ?? "guest";
+  const now = Date.now(), hit = readable.get(key);
+  if (hit && hit.expires > now) return hit.value;
+  const value = await decide();
+  remember(readable, key, value, ALLOW_TTL_MS, now);
   return value;
 }
 

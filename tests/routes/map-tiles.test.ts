@@ -30,6 +30,7 @@ const ROUTES = {
   assetsFile: compile("src/app/api/map-tiles/assets/[file]/route.ts"),
   lod: compile("src/app/api/map-tiles/[world]/lod/route.ts"),
   lodPack: compile("src/app/api/map-tiles/[world]/lod/[rotation]/[level]/[px]/[pz]/route.ts"),
+  players: compile("src/app/api/map-tiles/players/route.ts"),
 };
 
 type Handler = (request: Request, context?: { params: Promise<Record<string, string>> }) => Promise<Response>;
@@ -54,8 +55,10 @@ async function fixture() {
 
 type FakeTimer = { fn: () => void; ms: number; cleared: boolean; unref(): FakeTimer };
 
-function harness(root: string, options: { enabled?: boolean; allowed?: string[]; shares?: Record<string, string>; limiter?: limiterModule.TileRequestLimiter; store?: packStore.TilePackStore; fakeTimers?: boolean } = {}) {
-  const calls = { authorizations: [] as string[], shareLookups: [] as string[], viewers: 0, gates: [] as { weight: number; key: string; len: number }[], ended: 0 };
+type PresenceFixture = { playersAvailable: boolean; players: { uuid: string; name: string; nick?: string; world: string; x: number; y: number; z: number }[]; updatedAt: number | null };
+
+function harness(root: string, options: { enabled?: boolean; allowed?: string[]; shares?: Record<string, string>; limiter?: limiterModule.TileRequestLimiter; store?: packStore.TilePackStore; fakeTimers?: boolean; presence?: PresenceFixture } = {}) {
+  const calls = { authorizations: [] as string[], shareLookups: [] as string[], lists: 0, viewers: 0, gates: [] as { weight: number; key: string; len: number }[], ended: 0 };
   const allowed = new Set(options.allowed ?? []);
   const timers: FakeTimer[] = [];
   const fakeSetTimeout = (fn: () => void, ms: number) => { const timer: FakeTimer = { fn, ms, cleared: false, unref: () => timer }; timers.push(timer); return timer; };
@@ -73,7 +76,7 @@ function harness(root: string, options: { enabled?: boolean; allowed?: string[];
     "@/lib/native-map/catalog": {
       isPublicMapWorld: (name: string) => name === "plotworld",
       getAuthorizedMapWorld: async (name: string) => { calls.authorizations.push(name); return allowed.has(name) ? { name, title: name, center: { x: 0, y: 64, z: 0 } } : null; },
-      listAuthorizedMapWorlds: async () => ["plotworld", ...allowed].map(name => ({ name, title: `T:${name}`, center: { x: 5, y: 64, z: 6 }, maps: [] })),
+      listAuthorizedMapWorlds: async () => { calls.lists++; return ["plotworld", ...allowed].map(name => ({ name, title: `T:${name}`, center: { x: 5, y: 64, z: 6 }, maps: [] })); },
       getSharedMapWorld: async (token: string) => {
         calls.shareLookups.push(token);
         const name = options.shares?.[token];
@@ -81,6 +84,7 @@ function harness(root: string, options: { enabled?: boolean; allowed?: string[];
       },
     },
     "@/lib/native-map/qos-viewer": { mapViewer: async (request: Request) => { calls.viewers++; return { key: request.headers.get("cookie") ? "account:profile-1" : "guest:shared", weight: 2 }; } },
+    "@/lib/presence": { getMapPresence: () => options.presence ?? { playersAvailable: false, players: [], updatedAt: null } },
     "@/lib/uploadThrottle": { openDownloadSession: (weight: number, key: string) => ({ gate: async (len: number) => { calls.gates.push({ weight, key, len }); }, end: () => { calls.ended++; } }) },
   };
   const load = (code: string) => {
@@ -544,5 +548,43 @@ test("a map share link opens its world to anyone with the link, and that world o
     assert.match(listed.headers.get("cache-control")!, /no-store/);
     const plain = await (await h.get("worlds", "/api/map-tiles/worlds")).json() as { worlds: { name: string }[] };
     assert.deepEqual(plain.worlds.map(w => w.name), ["plotworld"]);
+  } finally { await rm(f.root, { recursive: true, force: true }); }
+});
+
+test("online players: only in worlds the session may read, never through a share link, rounded, and none while the game server is quiet", async () => {
+  const f = await fixture();
+  try {
+    const at = (world: string, name: string, x: number, nick?: string) => ({ uuid: crypto.randomUUID(), name, ...(nick ? { nick } : {}), world, x, y: 64.04, z: -3.26 });
+    const presence: PresenceFixture = {
+      playersAvailable: true, updatedAt: 1,
+      players: [at("plotworld", "Zed", 10.123, "가나"), at("privateworld", "Amy", -5.55), at("hiddenworld", "Hid", 1), at("otherworld", "Out", 2), at("plotworld", "Bob", 0)],
+    };
+    const token = "k".repeat(32);
+    const h = harness(f.root, { allowed: ["privateworld"], shares: { [token]: "hiddenworld" }, presence });
+    const response = await h.get("players", "/api/map-tiles/players");
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("cache-control")!, /no-store/);
+    const body = await response.json() as { available: boolean; players: { name: string; label: string; world: string; x: number; y: number; z: number }[] };
+    assert.equal(body.available, true);
+    assert.deepEqual(body.players, [
+      { name: "Zed", label: "가나", world: "plotworld", x: 10.1, y: 64, z: -3.3 },
+      { name: "Amy", label: "Amy", world: "privateworld", x: -5.5, y: 64, z: -3.3 },
+      { name: "Bob", label: "Bob", world: "plotworld", x: 0, y: 64, z: -3.3 },
+    ].sort((a, b) => a.label.localeCompare(b.label, "ko") || a.name.localeCompare(b.name)), "a public world, a readable private world; not the linked or an unreadable one");
+    assert.ok(!JSON.stringify(body).includes("uuid"), "no account ids");
+    assert.deepEqual(h.calls.authorizations, [], "one lookup of every readable world, not one per world");
+    assert.equal(h.calls.lists, 1);
+    const linked = await (await h.get("players", "/api/map-tiles/players", {}, { "x-map-share": token })).json() as { players: { world: string }[] };
+    assert.ok(!linked.players.some(player => player.world === "hiddenworld"), "a share link opens the world's map, not who is in it");
+    assert.equal(h.calls.lists, 1, "the session's answer is cached (share links play no part in it)");
+    await h.get("players", "/api/map-tiles/players", {}, { cookie: "session=a" });
+    await h.get("players", "/api/map-tiles/players", {}, { cookie: "session=a" });
+    assert.equal(h.calls.lists, 2, "per session");
+    await h.get("players", "/api/map-tiles/players", {}, { cookie: "session=; session=a" });
+    assert.equal(h.calls.lists, 3, "never cached for a request with two session cookies (as tileWorldAccess)");
+
+    presence.playersAvailable = false; presence.players = [];
+    assert.deepEqual(await (await h.get("players", "/api/map-tiles/players")).json(), { available: false, players: [] });
+    assert.equal((await harness(f.root, { enabled: false, presence }).get("players", "/api/map-tiles/players")).status, 404);
   } finally { await rm(f.root, { recursive: true, force: true }); }
 });
