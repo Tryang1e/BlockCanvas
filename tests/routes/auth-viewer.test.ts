@@ -1,5 +1,6 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
@@ -16,7 +17,10 @@ async function compile(relative: string) {
   }).outputText
 }
 const productionSource = await compile('../../src/app/api/auth/viewer/route.ts')
-const previewSource = await compile('../../scratch/atlas-preview/app/api/auth/viewer/route.ts')
+// The preview bridge lives under scratch/, which git ignores. Test it only where that local preview exists,
+// so a checkout without it still runs the production route tests instead of failing the whole file.
+const previewPath = '../../scratch/atlas-preview/app/api/auth/viewer/route.ts'
+const previewSource = existsSync(new URL(previewPath, import.meta.url)) ? await compile(previewPath) : null
 
 type Profile = {
   creator_name: string
@@ -167,6 +171,7 @@ describe('GET /api/auth/viewer', () => {
 })
 
 function loadPreview(token?: string, fail = false) {
+  if (previewSource === null) throw new Error('scratch/atlas-preview is not present')
   let scopes = 0
   let calls = 0
   let inScope = false
@@ -199,7 +204,9 @@ function loadPreview(token?: string, fail = false) {
   return { get: exported.GET!, scopes: () => scopes, calls: () => calls }
 }
 
-describe('preview viewer bridge', () => {
+describe('preview viewer bridge', {
+  skip: previewSource === null && 'scratch/atlas-preview is git-ignored and not on this machine',
+}, () => {
   test('guests reuse the production handler without opening the main database scope', async () => {
     for (const token of [undefined, '']) {
       const route = loadPreview(token)
