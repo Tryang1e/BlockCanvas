@@ -12,14 +12,14 @@ import { evaluateQuota } from "@/lib/worldQuotaEnforcement";
 import { syncSubscription } from "@/lib/minecraft";
 import { pushWebRoleToLp } from "@/lib/roleSync";
 
-/** 부여할 구독 티어 — "full"=프리미엄(BLOCKCANVAS 구독) / "lite"=라이트(혜택 동일·용량 5GB·포트폴리오 없음). patreonOAuth.patreonTierFromCents 로 판정. */
+/** 부여할 구독 티어 — "full"=프리미엄(BLOCKCANVAS 구독) / "lite"=라이트(혜택 동일·용량 10GB·포트폴리오 없음). patreonOAuth.patreonTierFromCents 로 판정. */
 export type PatreonTier = "full" | "lite";
 
 /**
  * Patreon 활성 후원자 → BLOCKCANVAS 구독 부여(코인 차감 없음).
  *  - **티어 구분(2026-07-28)**: 후원 금액으로 라이트($1.5 Lite 등)/프리미엄을 가른다(patreonTierFromCents).
  *    · full  → subscription_until 연장 + role=user/lite 면 creator 승격(포트폴리오 포함 전체 혜택).
- *    · lite → lite_subscription_until 연장 + role=user 면 lite 승격(프리미엄과 동일 혜택, 용량만 5GB·포트폴리오 없음).
+ *    · lite → lite_subscription_until 연장 + role=user 면 lite 승격(프리미엄과 동일 혜택, 용량만 10GB·포트폴리오 없음).
  *    두 클럭은 독립이라 등급을 바꿔도 기존 잔여 기간이 사라지지 않는다(프리미엄 만료 후 라이트 잔여로 폴백).
  *  - 합산 정책(2026-07-20): Patreon 몫은 구독권(선물/상점구매)과 '합산'된다 — 단 실제 결제 1건당 1회만.
  *    · 가산 대상이면: extendSubscriptionUntil 로 기존 잔여 기간 위에 가산 → 소스·순서 무관 합산.

@@ -22,7 +22,8 @@ export async function POST(req: NextRequest) {
     }
     const profile = await prisma.profile.findFirst({
       where: { minecraft_uuid: { in: minecraftUuidVariants(uuid) } },
-      select: { id: true, role: true, minecraft_uuid: true, subscription_until: true, lite_subscription_until: true, plot_slot_bonus: true },
+      select: { id: true, role: true, minecraft_uuid: true, subscription_until: true, lite_subscription_until: true, plot_slot_bonus: true,
+        user_level: true, playtime_minutes_total: true, block_net_total: true },
     });
     if (!profile) {
       return NextResponse.json({ success: false, error: "연동된 웹 계정을 찾을 수 없습니다. 먼저 /웹연동 해주세요." }, { status: 404 });

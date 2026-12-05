@@ -24,7 +24,7 @@ export type WebRole = "user" | "lite" | "creator" | "official" | "manager" | "ad
 //     "결과가 정지/삭제인 액션"을 새로 만들면 대상 조회 직후 반드시 그 가드를 호출할 것.
 export const ROLE_RANK: Record<string, number> = {
   user: 1,
-  lite: 2,   // 라이트 구독 — creator 와 동일 혜택(용량만 5GB), 포트폴리오만 없음
+  lite: 2,   // 라이트 구독 — creator 와 동일 혜택(용량만 10GB), 포트폴리오만 없음
   creator: 3,
   official: 4,
   manager: 5, // 중간 관리자(staff) — 조정 권한

@@ -141,6 +141,7 @@ interface Quota {
   worldCount: number;
   worldBytes?: number; // 월드/스키매틱 공동 풀 분해 표시용
   schemBytes?: number;
+  level?: number | null; // 일반 사용자만 숫자, 그 외 null
 }
 interface PlotLite {
   id: string;
@@ -1172,7 +1173,10 @@ export default function ServerDashboard({
                       <HardDrive size={18} />
                     </span>
                     <div className="flex flex-col leading-none">
-                      <span className="text-[11px] font-bold uppercase tracking-wide text-neutral-500">클라우드</span>
+                      <span className="text-[11px] font-bold uppercase tracking-wide text-neutral-500">
+                        클라우드
+                        {quota?.level != null && <span className="ml-1.5 rounded-full normal-case bg-[#F1EFE8] px-1.5 py-0.5 text-neutral-900">Lv.{quota.level}</span>}
+                      </span>
                       <span className="mt-1 text-xl font-extrabold tabular-nums text-neutral-900 whitespace-nowrap">
                         {quota ? formatBytes(quota.usedBytes) : "0 B"}
                         <span className="text-sm font-bold text-neutral-400">
@@ -1181,6 +1185,9 @@ export default function ServerDashboard({
                         </span>
                       </span>
                       {quota && quota.totalBytes !== null && <HouseGauge pct={pct} className="mt-1.5 w-full min-w-[8rem]" />}
+                      {!readOnly && quota?.level != null && (
+                        <CreatorSiteLink href="/dashboard/shop" className="mt-1.5 text-[11px] font-bold text-neutral-500 underline hover:text-neutral-900">용량 늘리기</CreatorSiteLink>
+                      )}
                     </div>
                   </div>}
                   {statsBusy ? (

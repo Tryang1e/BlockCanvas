@@ -36,7 +36,7 @@ export function webImportHarness(options:{inspect?:(call:number,file:string)=>Pr
       findFirst:async({where}:{where:{import_key:string;owner_id:string}})=>done.get(`${where.owner_id}:${where.import_key}`),
       findMany:async({where}:{where:{owner_id?:string;backup_path?:string}})=>Array.from(done.values()).filter(world=>world.status==='provisioning'&&(!where.owner_id||world.owner_id===where.owner_id)&&(!where.backup_path||world.backup_path===where.backup_path)),
     }}},
-    '@/lib/worldQuota':{formatBytes:(n:number)=>String(n),getWorldQuotaBytes:()=>Infinity},
+    '@/lib/worldQuota':{formatBytes:(n:number)=>String(n),profileQuotaBytes:()=>Infinity},
     '@/lib/worldQuotaEnforcement':{getQuotaUsage:async()=>({usedBytes:0,totalBytes:100000}),evaluateQuota:async()=>{}},
     '@/lib/worldManage':{unverifiedResponse:()=>unverified?{success:false,error:'인증 필요'}:null,lockedResponse:()=>quotaLocked?{success:false,error:'용량 잠김'}:null,validateWorldName:(name:string)=>name.length>=2?{ok:true,name}:{ok:false,error:'이름이 짧습니다.'}},
     '@/lib/uploadChunk':{UPLOAD_CHUNK_SIZE:16},

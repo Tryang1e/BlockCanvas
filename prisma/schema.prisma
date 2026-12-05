@@ -54,7 +54,7 @@ model Profile {
   last_seen_at              DateTime? // 마지막 MC 접속(역동기화 role-sync). 스키매틱 90일 미접속 정리에 사용.
   world_quota_state         String              @default("ok") // 월드 클라우드 쿼터: ok | warned(90%+) | locked(초과→전 월드 비활성, 다운로드/삭제만)
   subscription_until        DateTime? // BLOCKCANVAS 구독(프리미엄) 만료 시각. null/과거=미구독. 코인 구매/Patreon 모두 이 필드를 max(now,until)+기간 으로 연장(소스 무관 누적).
-  lite_subscription_until   DateTime? // 라이트 구독 만료 시각(프리미엄과 독립 클럭). 활성 시 role=lite(클라우드 5GB·전송 2배, 포트폴리오 없음). 프리미엄 구매 시 이 클럭은 그대로 남아 프리미엄 만료 후 잔여 라이트로 폴백된다(subscriptionLifecycle).
+  lite_subscription_until   DateTime? // 라이트 구독 만료 시각(프리미엄과 독립 클럭). 활성 시 role=lite(클라우드 10GB·전송 2배, 포트폴리오 없음). 프리미엄 구매 시 이 클럭은 그대로 남아 프리미엄 만료 후 잔여 라이트로 폴백된다(subscriptionLifecycle).
   role_granted_by_sub       Boolean             @default(false) // role 이 구독 혜택으로 승격된 것인지(프리미엄 user→creator, 라이트 user→lite 공용 표식). 만료 스윕이 이 유저만 강등(게이트만 닫힘=데이터 보존). 원래 크리에이터(false)는 불변.
   block_invites             Boolean             @default(false) // 본인이 켜면 누구도 이 유저를 플롯/월드에 초대(trust)할 수 없음(웹+인게임 enforcement)
   block_whispers            Boolean             @default(false) // 귓속말 수신 거부(/설정 5번) — 서버-로컬 SettingsStore 의 웹 권위 사본. 크로스서버 귓속말 릴레이가 이 값으로 판정하고, 접속 시 role-sync 응답으로 각 서버에 시드된다.
@@ -62,6 +62,8 @@ model Profile {
   block_net_total           Int                 @default(0) // 누적 순설치 블록(설치−파괴). 플러그인이 델타 보고 → 웹 누적. 마일스톤 근거.
   block_units_paid          Int                 @default(0) // 보상 완료한 순설치 블록 '개수' 워터마크. 다음 보상 = floor((block_net_total − 이 값)/step)
   playtime_minutes_paid     Int                 @default(0) // 보상 완료한 누적접속 '분' 워터마크. 다음 보상 = floor((누적분 − 이 값)/step)
+  playtime_minutes_total    Int                 @default(0) // 레벨 자격용 누적 접속분(메인 서버·잠수 제외). 활동 보고의 누적값을 max 로만 따라간다(줄지 않음). 보상 워터마크(playtime_minutes_paid)와 별개.
+  user_level                Int                 @default(1) // 상점에서 산 클라우드 레벨 1~4(영구, 역할·구독과 무관). 용량 = max(역할, 레벨) — worldQuota.profileQuotaBytes
   block_milestones_paid     Int                 @default(0) // (레거시) 구 마일스톤 '횟수'. step 을 바꾸면 과거 이력이 재계산돼 소급 지급/보상 정지가 나서 워터마크로 대체됨. 백필 후 미사용.
   playtime_milestones_paid  Int                 @default(0) // (레거시) 구 마일스톤 '횟수'. 위와 동일 이유로 미사용(백필 근거로만 보존).
   plot_slot_bonus           Int                 @default(0) // 상점 '플롯 확장 구매권' 누적 구매 수 = 최대 플롯 claim 한도 개인 보너스(+N). 다음 가격 = base×2^plot_slot_bonus. 마크 서버에 claim 요청 시 함께 전달돼 한도에 가산.

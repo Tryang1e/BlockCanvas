@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { prisma } from "@/lib/prisma";
-import { getWorldQuotaBytes, formatBytes } from "@/lib/worldQuota";
+import { profileQuotaBytes, formatBytes } from "@/lib/worldQuota";
 import { minecraftUuidVariants } from "@/lib/minecraftUuid";
 
 // 인게임 상태창/카드 공용 데이터. uuid(마인크래프트) → 웹 Profile 매칭 → 요약.
@@ -35,7 +35,7 @@ export async function getMinecraftStatus(uuid: string): Promise<MinecraftStatus>
   const active = worlds.filter((w) => w.status !== "archived");
   const archived = worlds.filter((w) => w.status === "archived");
   const usedBytes = worlds.reduce((s, w) => s + Number(w.size_bytes), 0);
-  const total = getWorldQuotaBytes(profile.role);
+  const total = profileQuotaBytes(profile);
   const unlimited = !Number.isFinite(total);
 
   const [plotCount, invitedCount] = await Promise.all([

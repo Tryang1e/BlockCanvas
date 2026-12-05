@@ -59,12 +59,27 @@ const GROUPS: { group: string; note?: string; items: { key: keyof EconomyConfig;
     note: "변경 즉시 웹·인게임 상점 GUI에 함께 반영됩니다. (플롯 크기별 분양가는 플러그인 config.yml)",
     items: [
       { key: "subscriptionPrice", label: "구독 가격 (프리미엄 · BLOCKCANVAS 구독)", unit: "코인" },
-      { key: "liteSubscriptionPrice", label: "라이트 구독 가격 (프리미엄과 동일 혜택 · 클라우드 5GB · 포트폴리오 없음)", unit: "코인" },
+      { key: "liteSubscriptionPrice", label: "라이트 구독 가격 (프리미엄과 동일 혜택 · 클라우드 10GB · 포트폴리오 없음)", unit: "코인" },
       { key: "subscriptionDays", label: "구독 기간 (프리미엄·라이트 공용)", unit: "일" },
       { key: "nickPrice", label: "닉네임 변경권 가격", unit: "코인" },
       { key: "nickResetPrice", label: "닉네임 초기화권 가격", unit: "코인" },
       { key: "plotSlotBase", label: "플롯 확장 구매권 첫 가격 (구매마다 2배)", unit: "코인" },
       { key: "plotSlotMax", label: "플롯 확장 구매권 1인당 최대 개수 (0=무제한)", unit: "개" },
+    ],
+  },
+  {
+    group: "일반 사용자 레벨 해금",
+    note: "바꾼 값은 다음 구매부터 적용 · 이미 산 레벨은 유지 · 메인 서버 활동만 셈 · 블록은 손으로 놓은 것만(WorldEdit·Axiom 제외) · 접속시간은 잠수 제외 · 가격 0 = 조건만 채우면 무료 해금",
+    items: [
+      { key: "userLevel2Price", label: "Lv.2 해금 가격 (클라우드 3GB)", unit: "코인" },
+      { key: "userLevel2PlaytimeHours", label: "Lv.2 필요 접속시간", unit: "시간" },
+      { key: "userLevel2Blocks", label: "Lv.2 필요 블록 설치", unit: "개" },
+      { key: "userLevel3Price", label: "Lv.3 해금 가격 (클라우드 5GB)", unit: "코인" },
+      { key: "userLevel3PlaytimeHours", label: "Lv.3 필요 접속시간", unit: "시간" },
+      { key: "userLevel3Blocks", label: "Lv.3 필요 블록 설치", unit: "개" },
+      { key: "userLevel4Price", label: "Lv.4 해금 가격 (클라우드 10GB)", unit: "코인" },
+      { key: "userLevel4PlaytimeHours", label: "Lv.4 필요 접속시간", unit: "시간" },
+      { key: "userLevel4Blocks", label: "Lv.4 필요 블록 설치", unit: "개" },
     ],
   },
   {
@@ -114,6 +129,7 @@ const SOURCE_LABEL: Record<string, string> = {
   shop_nickname_reset: "닉네임 초기화",
   shop_item: "상점 구매",
   shop_plot_slot: "플롯 확장권",
+  shop_user_level: "레벨 해금",
   plot_claim: "플롯 분양",
   blueprint_sale_fee: "블루프린트 판매 수수료(소각)",
   // 이체(transfer)

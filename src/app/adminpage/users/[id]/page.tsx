@@ -4,12 +4,13 @@ import Link from 'next/link'
 import { ArrowLeft } from 'lucide-react'
 import { getEconomyBalance, getPlaytimeMinutes } from '@/lib/minecraft'
 import { playerSchematicsBytes, countSchematics } from '@/lib/schematics'
-import { getWorldQuotaBytes, formatBytes } from '@/lib/worldQuota'
+import { profileQuotaBytes, formatBytes } from '@/lib/worldQuota'
 import { getModerationState } from '@/lib/moderation'
 import { currentAdminRole } from '@/lib/admin-auth'
 import { isSuperAdmin } from '@/lib/roles'
 import UserManageClient from './UserManageClient'
 import UserEconomyControls from './UserEconomyControls'
+import UserLevelPanel from './UserLevelPanel'
 import UserSecurityPanels from './UserSecurityPanels'
 import UserSchematics from './UserSchematics'
 
@@ -82,7 +83,7 @@ export default async function AdminUserDetailPage({ params }: { params: Promise<
 
   const worldBytes = worlds.reduce((s, w) => s + Number(w.size_bytes), 0)
   const usedBytes = worldBytes + schemBytes
-  const quotaTotal = getWorldQuotaBytes(profile.role)
+  const quotaTotal = profileQuotaBytes(profile)
   const unlimited = !Number.isFinite(quotaTotal)
 
   const st = getModerationState(profile)
@@ -188,6 +189,15 @@ export default async function AdminUserDetailPage({ params }: { params: Promise<
           created_at: l.created_at.toISOString(),
         }))}
         ledger={ledger}
+      />
+
+      <UserLevelPanel
+        userId={data.id}
+        canSuper={canSuper}
+        role={profile.role}
+        level={profile.user_level}
+        playtimeMinutesTotal={profile.playtime_minutes_total}
+        blockNetTotal={profile.block_net_total}
       />
 
       <UserSecurityPanels
