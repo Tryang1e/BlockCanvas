@@ -9,6 +9,7 @@ import {
 } from "@/lib/minecraft";
 import { findShopItem, SHOP_ITEMS } from "@/lib/shop";
 import { validateNickname, NICK_MIN_LEN, NICK_MAX_LEN } from "@/lib/nicknameFilter";
+import { nicknameConflictReason } from "@/lib/nicknameAvailability";
 import {
   isSubscribed,
   extendSubscriptionUntil,
@@ -351,7 +352,7 @@ const nicknamePurchaseState = globalThis as typeof globalThis & { __bcNicknamePu
 
 /**
  * 닉네임 변경·초기화권 코어 — 웹 세션 액션과 인게임 상점 라우트가 공유하는 즉시 사용 상품.
- * 검증(길이/금지어) → 코인 차감 → CMI 닉 적용(실패 시 환불) → 기록.
+ * 검증(길이/금지어 + 다른 계정의 닉·계정명과 겹침) → 코인 차감 → CMI 닉 적용(실패 시 환불) → 기록.
  */
 export async function changeNicknameForProfile(
   profile: { id: string; creator_name: string; minecraft_uuid: string | null },
@@ -363,11 +364,16 @@ export async function changeNicknameForProfile(
   const pending = nicknamePurchaseState.__bcNicknamePurchases ??= new Set<string>();
   const key = normalizeMinecraftUuid(profile.minecraft_uuid) || profile.minecraft_uuid;
   if (pending.has(key)) return { success: false, error: "이전 닉네임 요청을 처리 중입니다." };
+  // 두 계정이 같은 닉을 동시에 사면 둘 다 중복 검사를 통과한다 — 적용이 끝날 때까지 그 닉도 잡아 둔다(단일 인스턴스).
+  const nickKey = typeof newNick === "string" ? `nick:${newNick.trim().toLowerCase()}` : null;
+  if (nickKey && pending.has(nickKey)) return { success: false, error: "다른 계정이 같은 닉네임을 신청하는 중이에요. 잠시 후 다시 시도해주세요." };
   pending.add(key);
+  if (nickKey) pending.add(nickKey);
   try {
     return await purchaseNickname({ ...profile, minecraft_uuid: profile.minecraft_uuid }, newNick);
   } finally {
     pending.delete(key);
+    if (nickKey) pending.delete(nickKey);
   }
 }
 
@@ -382,6 +388,9 @@ async function purchaseNickname(
     const v = validateNickname(newNick);
     if (!v.ok || !v.nick) return { success: false, error: v.reason || "사용할 수 없는 닉네임입니다." };
     nick = v.nick;
+    // 다른 계정의 닉·계정명과 겹치면 차감 전에 거부(CMI /nick 의 사용 중 검사를 거치지 않는 적용 경로라서).
+    const conflict = await nicknameConflictReason(nick, profile);
+    if (conflict) return { success: false, error: conflict };
   }
   const cfg = await getEconomyConfig();
   const price = reset ? cfg.nickResetPrice : cfg.nickPrice;
